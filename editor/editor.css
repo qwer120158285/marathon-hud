@@ -184,6 +184,21 @@ button.primary:hover { background: #2360a6; }
 }
 .message-list .meta { display: block; color: var(--muted); font-size: 11px; margin-bottom: 2px; }
 
+/* 渲染 CLI 的中文纯文本报告：等宽、可滚动，长报告不撑破侧栏。 */
+.report {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #0b1119;
+  color: var(--muted);
+  font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* 素材面板：目录项沿用既有列表观感，只补可选标记与越权错误态。 */
 #asset-dir-input { flex: 1; min-width: 0; }
 .asset-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
