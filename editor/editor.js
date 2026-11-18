@@ -12,6 +12,7 @@ import { BUILTIN_PRESETS, BUILTIN_PRESET_IDS, resolvePreset } from '../shared/pr
 import { drawFrame, prepareStatic } from '../shared/hud.js';
 import { describeOverflow, resolveComponentRect, safeAreaOverflow } from '../shared/layout.js';
 import { formatNumber } from '../shared/format.js';
+import { assetExtension, classifyAsset } from '../shared/asset-types.js';
 import { createCanvas, registerFonts } from './preview.js';
 import {
   changeLayer,
@@ -33,11 +34,6 @@ const COMPONENT_LABELS = {
   metrics: '指标卡',
   weather: '天气',
 };
-
-/** 素材面板可直接探测并写回的素材后缀。 */
-const VIDEO_ASSET_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm']);
-const TCX_ASSET_EXTENSIONS = new Set(['.tcx']);
-
 
 /** 编辑辅助线颜色（不进入预览像素）。 */
 const GRID_COLOR = 'rgba(255, 255, 255, 0.11)';
@@ -187,6 +183,8 @@ async function loadProject(projectPath) {
   ui.projectPath.value = body.path;
 
   refresh();
+  // 任务状态以服务端为准：刷新页面或重载项目后都要重新查一次，不能停在「尚未启动」。
+  await syncRenderTaskFromServer();
 }
 
 /**
@@ -720,6 +718,24 @@ function renderRenderPanel() {
   ui.renderReport.hidden = report.length === 0;
 }
 
+/**
+ * 从服务端恢复任务：页面初始化与项目重载都会走这里，服务端内存是唯一事实来源。
+ * 运行中的任务恢复轮询；终态任务直接展示保留的报告与退出码。
+ */
+async function syncRenderTaskFromServer() {
+  try {
+    const response = await fetch('/api/render');
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) return;
+    state.renderTask = body.task;
+    renderRenderPanel();
+    if (body.task?.status === 'running') startRenderPolling();
+  } catch (error) {
+    state.renderActionErrors = [`查询渲染任务失败：${error.message}`];
+    renderRenderPanel();
+  }
+}
+
 /** 每 1 s 查一次任务；终态后立即停表，保留最后一次报告直到下次启动。 */
 function startRenderPolling() {
   stopRenderPolling();
@@ -828,15 +844,10 @@ function renderAssets() {
 
     item.append(name, tag);
 
-    const dot = entry.name.lastIndexOf('.');
-    const extension = dot < 0 ? '' : entry.name.slice(dot).toLowerCase();
     if (entry.type === 'file' && entry.selectable) {
-      if (VIDEO_ASSET_EXTENSIONS.has(extension)) {
-        const probe = actionButton('probe-video', '选择/探测');
-        probe.className = 'asset-action';
-        item.append(probe);
-      } else if (TCX_ASSET_EXTENSIONS.has(extension)) {
-        const probe = actionButton('probe-tcx', '选择/探测');
+      const kind = classifyAsset(assetExtension(entry.name));
+      if (kind === 'video' || kind === 'tcx') {
+        const probe = actionButton(`probe-${kind}`, '选择/探测');
         probe.className = 'asset-action';
         item.append(probe);
       }
@@ -882,13 +893,15 @@ async function browseAsset(dir) {
 }
 
 /**
- * 选中源视频：探测规格 → 展示 → 写回 state.project → 复用 saveProject() 落盘。
+ * 素材探测的共用控制流：fetch → 解析 → 展示 → 写回 state.project → 复用 saveProject() →
+ * 失败时精确回滚。视频与 TCX 只在字段名、展示文本与写回形状上不同。
  *
- * saveProject() 返回 false 表示客户端联合校验或服务端校验拒绝；此时把 sourceVideo
- * 精确回滚到写回前的值并重绘，让「当前源视频」与磁盘上的配置保持一致。
- * 端点只读，探测失败时磁盘配置天然不变。
+ * saveProject() 返回 false 表示客户端联合校验或服务端校验拒绝；此时把字段回滚到
+ * 写回前的值并重绘，让面板与磁盘保持一致。端点只读，探测失败时磁盘天然不变。
  */
-async function probeAssetVideo(entryPath) {
+async function probeAsset(entryPath, {
+  field, specKey, displaySpec, writeBack, savedLabel,
+}) {
   if (state.project === null) return;
 
   state.assetErrors = [];
@@ -911,24 +924,22 @@ async function probeAssetVideo(entryPath) {
     }
 
     const { probed } = body;
-    state.assetProbeSpec = `规格：${probed.width}×${probed.height}`
-      + ` · SAR ${probed.sar} · DAR ${probed.dar}`
-      + ` · 旋转 ${probed.rotation}° · 时长 ${probed.durationSec} s`;
+    state[specKey] = displaySpec(probed);
 
-    const snapshot = state.project.sourceVideo;
+    const snapshot = state.project[field];
     state.project = {
       ...state.project,
-      sourceVideo: { ...(snapshot ?? {}), path: body.relativePath, probed },
+      [field]: writeBack(probed, body.relativePath, snapshot),
     };
     const saved = await saveProject();
     if (!saved) {
       // saveProject() 的校验摘要与错误列表已在界面上；这里只重绘素材面板，
       // 不能再调用 renderValidation()，否则会把「保存已拒绝」摘要覆盖掉。
-      state.project = { ...state.project, sourceVideo: snapshot };
+      state.project = { ...state.project, [field]: snapshot };
       renderAssets();
       return;
     }
-    state.assetStatus = `已写入源视频：${body.relativePath}`;
+    state.assetStatus = `已写入${savedLabel}：${body.relativePath}`;
     renderAssets();
   } catch (error) {
     state.assetErrors = [`探测请求失败：${error.message}`];
@@ -937,60 +948,38 @@ async function probeAssetVideo(entryPath) {
   }
 }
 
-/**
- * 选中运动记录文件（TCX）：探测统计 → 展示 → 写回 state.project.tcx → 复用 saveProject() 落盘。
- * 与视频一致：saveProject() 返回 false 时把 tcx 精确回滚到写回前的值，
- * 让「当前运动记录文件（TCX）」与磁盘配置保持一致；端点只读，探测失败天然不改盘。
- */
+/** 选中源视频：探测规格 → 展示 → 写回（保留原路径上的其他探测字段）→ 落盘。 */
+async function probeAssetVideo(entryPath) {
+  await probeAsset(entryPath, {
+    field: 'sourceVideo',
+    specKey: 'assetProbeSpec',
+    savedLabel: '源视频',
+    displaySpec: (probed) => `规格：${probed.width}×${probed.height}`
+      + ` · SAR ${probed.sar} · DAR ${probed.dar}`
+      + ` · 旋转 ${probed.rotation}° · 时长 ${probed.durationSec} s`,
+    writeBack: (probed, relativePath, snapshot) => ({
+      ...(snapshot ?? {}),
+      path: relativePath,
+      probed,
+    }),
+  });
+}
+
+/** 选中运动记录文件（TCX）：探测统计 → 展示 → 写回三个统计值 → 落盘。 */
 async function probeAssetTcx(entryPath) {
-  if (state.project === null) return;
-
-  state.assetErrors = [];
-  state.assetStatus = '探测中…';
-  renderAssets();
-
-  try {
-    const url = `/api/asset/probe?path=${encodeURIComponent(entryPath)}`
-      + `&project=${encodeURIComponent(state.projectPath)}`;
-    const response = await fetch(url);
-    const body = await response.json().catch(() => ({
-      ok: false,
-      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
-    }));
-    if (!response.ok || body.ok !== true) {
-      state.assetErrors = body.errors ?? [`HTTP ${response.status}`];
-      state.assetStatus = '';
-      renderAssets();
-      return;
-    }
-
-    const { probed } = body;
-    state.assetProbeTcxSpec = `距离：${probed.distanceMeters} m`
-      + ` · 采样点：${probed.trackpoints} · Lap：${probed.laps}`;
-
-    const snapshot = state.project.tcx;
-    state.project = {
-      ...state.project,
-      tcx: {
-        path: body.relativePath,
-        distanceMeters: probed.distanceMeters,
-        trackpoints: probed.trackpoints,
-        laps: probed.laps,
-      },
-    };
-    const saved = await saveProject();
-    if (!saved) {
-      state.project = { ...state.project, tcx: snapshot };
-      renderAssets();
-      return;
-    }
-    state.assetStatus = `已写入运动记录文件（TCX）：${body.relativePath}`;
-    renderAssets();
-  } catch (error) {
-    state.assetErrors = [`探测请求失败：${error.message}`];
-    state.assetStatus = '';
-    renderAssets();
-  }
+  await probeAsset(entryPath, {
+    field: 'tcx',
+    specKey: 'assetProbeTcxSpec',
+    savedLabel: '运动记录文件（TCX）',
+    displaySpec: (probed) => `距离：${probed.distanceMeters} m`
+      + ` · 采样点：${probed.trackpoints} · Lap：${probed.laps}`,
+    writeBack: (probed, relativePath) => ({
+      path: relativePath,
+      distanceMeters: probed.distanceMeters,
+      trackpoints: probed.trackpoints,
+      laps: probed.laps,
+    }),
+  });
 }
 
 // ---------------------------------------------------------------------------

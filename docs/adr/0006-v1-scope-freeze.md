@@ -151,7 +151,8 @@ GET /api/render
 - [ ] `editor/index.html`：侧栏增加「素材」「渲染」两个面板。
 - [ ] `editor/editor.js`：登记新增 DOM 与 state，接 browse / probe、写回 state 后复用 `saveProject()`、启动与轮询任务、展示三态与最终报告。
 - [ ] `tests/editor-server.test.mjs`：越权 403、`..` 规范化与符号链接逃逸、输出越界、409 / 202 / GET 任务契约。
-- [ ] `tests/editor-browser.test.mjs`：素材面板与渲染面板的冒烟用例。
+  > 注：落地时按接缝拆分为 `editor-server.test.mjs`、`asset-browse.test.mjs`、`asset-probe*.test.mjs`、`render-task.test.mjs` 等文件，覆盖等价。
+- [ ] `tests/editor-browser.test.mjs`：素材面板与渲染面板的冒烟用例（页面驱动复用 `tests/helpers/editor-page.mjs`）。
 - [ ] `docs/ACCEPTANCE-v1.md`：补新工作流的验收条目。
 - [ ] `README.md`：用法改为编辑器入口（并修掉 `r横屏素材`、`ns ode` 两处笔误）。
 - [ ] `cli/render.mjs`、`docs/schema/project.schema.json`：无需改动；保留单一渲染入口与现有路径字符串契约。
