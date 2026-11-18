@@ -77,3 +77,86 @@ HTML + Canvas 编辑器（原生、无构建）
 ## 备选方案与代价
 
 先做完整的视频处理平台（断点续跑、PTS 校验、编码器基准、实时预览）。不选原因：这些能力都依赖一条已经跑通的渲染链路，提前做会把首版反馈链路拉长。代价是首版对异常中断与编码性能没有内建观测，只能靠重跑与 FFmpeg 自带日志。
+
+---
+
+## 修订 1（2026-11-18）：编辑器轻量工作流
+
+原决策不变：仍然只有「编辑器出布局 → CLI 逐帧出 RGBA → FFmpeg 合成」这一条链路。本次修订只补一个轻量操作入口，消除 README 流程里两处摩擦：换素材要手改 `project.json`、出片要记 CLI 参数。渲染职责、渲染逻辑与画幅约束均不改变。
+
+### 范围
+
+| 项目 | 本轮处理 |
+| --- | --- |
+| 更换视频 / TCX 要手改 JSON | 纳入：编辑器选择素材，写回配置 |
+| 记 CLI 参数、预设与输出路径 | 纳入：编辑器渲染面板，一键启动 CLI |
+| 出片前看不到效果 | 不纳入：仍是离线渲染，无实时预览 |
+| 素材画幅要预处理 | 不纳入：ADR 0003 不变，工具不做 scale / crop / pad |
+
+同样不引入 FIT / GPX、AI 跑者追踪、CLI 进度协议改造，以及取消 / 队列 / 任务 ID。
+
+### 职责边界
+
+- **单服务、单端口**：扩展现有 `editor/serve.mjs`，不新增服务或进程；服务只负责 HTTP 接口、素材授权与浏览、配置校验、任务状态管理。
+- **CLI 保持独立**：服务端 spawn 现有 `cli/render.mjs`，以参数数组调用且 `shell: false`，绝不拼接 shell 字符串；不复制、不迁移渲染逻辑。
+- **任务状态在服务端内存**：页面刷新后可查询；服务进程重启后清空，不落盘。
+- **进度只做三态**：`running` / `success` / `failure`，不伪造百分比。CLI 报告结束时一次性呈现，但服务端必须持续 drain `stdout` 与 `stderr`，防止管道缓冲区填满导致子进程阻塞。
+
+### 并发与任务状态
+
+- 服务进程级单例渲染任务；启动前原子检查并占用，已有任务运行时返回 `409`。
+- 后到请求拒绝，不排队；任务结束后保留最近一次报告，直到下一次任务启动才覆盖。
+- 单例只保证单进程内；多实例部署需要额外的跨进程锁，首版不引入。
+
+### 路径授权
+
+| 对象 | 规则 |
+| --- | --- |
+| 服务文件访问 | 仅授权根目录范围内 |
+| 素材文件 | 在授权目录内选择，写入相对 `project.json` 所在目录的路径，允许 `..` |
+| 输出文件 | 规范化后必须最终落在仓库根目录内 |
+
+- `--allow-root <目录>` 可重复传入，启动时解析为 realpath；默认只有仓库根目录。
+- 访问文件时同时校验规范化路径与 realpath，防止符号链接绕过授权。
+- 素材选择端点只浏览授权目录，不提供任意路径读取；素材授权与渲染校验是两个独立环节——渲染时仍由 CLI / ffprobe 执行画幅校验（ADR 0003）。
+- 写回 `project.json` 的相对路径以配置文件所在目录为基准，不以服务进程 cwd 为基准。
+- `POST /api/render` 的 `out` 同样以 `project.json` 所在目录解析为绝对路径、校验落在仓库根内后再传给 CLI，避免 cwd 口径分歧。
+
+### HTTP 契约
+
+错误形状统一为 `{ok:false,errors:[...]}`；越权返回 `403`。
+
+```
+GET /api/asset/browse?dir=<授权根内相对目录>
+  → {ok, roots, dir, entries:[{name,path,type:'dir'|'file',selectable}]}
+
+GET /api/asset/probe?path=<授权根内相对路径>
+  → {ok, path, relativePath, kind:'video'|'tcx',
+     probed:{width,height,sar,dar,rotation,durationSec} | {distanceMeters,trackpoints,laps}}
+
+POST /api/render  {project, preset, out?}
+  → 202 {ok:true, task:{status:'running',project,preset,out,startedAt}}
+  → 409 {ok:false, errors:[...], task}
+
+GET /api/render
+  → {ok:true, task:{status:'running'|'success'|'failure',
+       project,preset,out,startedAt,finishedAt,exitCode,report,error?}}
+```
+
+素材选择端点只读，不修改配置。选中素材后由编辑器更新 state，再走现有 `saveProject()` → `PUT /api/project`，复用同一套 Schema、联合校验与原子落盘；不新增写接口。preset 必须属于 `project.targetPresets`。
+
+### 落地清单
+
+- [ ] `editor/serve.mjs`：`--allow-root` 解析（可重复、realpath）、授权路径守卫（`path.resolve` + realpath 双重检查）、`browse` / `probe` / `POST|GET /api/render`、spawn 与流 drain、单例任务状态。
+- [ ] `editor/index.html`：侧栏增加「素材」「渲染」两个面板。
+- [ ] `editor/editor.js`：登记新增 DOM 与 state，接 browse / probe、写回 state 后复用 `saveProject()`、启动与轮询任务、展示三态与最终报告。
+- [ ] `tests/editor-server.test.mjs`：越权 403、`..` 规范化与符号链接逃逸、输出越界、409 / 202 / GET 任务契约。
+- [ ] `tests/editor-browser.test.mjs`：素材面板与渲染面板的冒烟用例。
+- [ ] `docs/ACCEPTANCE-v1.md`：补新工作流的验收条目。
+- [ ] `README.md`：用法改为编辑器入口（并修掉 `r横屏素材`、`ns ode` 两处笔误）。
+- [ ] `cli/render.mjs`、`docs/schema/project.schema.json`：无需改动；保留单一渲染入口与现有路径字符串契约。
+- [x] `GLOSSARY.md`：补「运动记录文件（TCX）」「渲染任务」「授权根目录」。
+
+### 代价
+
+服务端多了一层任务与路径状态，且需要为每个素材端点写授权测试；换来的是使用者不再手改 JSON、不再记 CLI 参数，而渲染仍只有一个实现。

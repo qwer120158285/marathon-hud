@@ -65,7 +65,7 @@ npm install     # 只装一个运行时依赖 @napi-rs/canvas
 
 **为什么有两个 project 文件**：工具不做 scale / crop / pad（ADR 0003），源视频画幅必须与画布预设一致。
 竖屏素材配 `project.json`（`targetPresets` 同时列出两个预设，用同一份布局跑联合校验），
-横屏素材配 `project.landscape.json`（布局按横屏安全区摆放）。两份配置引用同一条 TCX 与同一份天气快照
+r横屏素材配 `project.landscape.json`（布局按横屏安全区摆放）。两份配置引用同一条 TCX 与同一份天气快照
 （快照由 `npm run weather -- --project project.json` 真实取数后写入；同一活动、同一坐标，取数结果相同）。
 
 ## 用法
@@ -81,7 +81,7 @@ npm run editor          # 默认 http://127.0.0.1:8000/
 越界或非法字段会被拒绝并列出预设、组件与越界量，磁盘文件保持不变。
 
 ```bash
-node editor/serve.mjs --port 8080 --host 127.0.0.1
+ns ode editor/serve.mjs --port 8080 --host 127.0.0.1
 ```
 
 ### 2. 只校验配置与数据源
