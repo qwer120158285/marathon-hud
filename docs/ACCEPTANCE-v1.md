@@ -42,7 +42,7 @@ node --test tests/editor-server.test.mjs tests/editor-browser.test.mjs
 - 浏览器侧（Chrome headless）：`编辑器页面载入示例配置：无 console 报错、预览有像素、预设与组件正确渲染`（通过）、
   `载入示例配置、切换组件显隐后保存，落盘 JSON 通过 Schema 校验`（通过）。
 - 非法配置返回 422、错误文本回传、磁盘文件不被覆盖；横屏越界的候选布局同样 422 且点名预设 / 组件 / 越界量。
-- `tests/editor-server.test.mjs` 9 个用例、`tests/editor-browser.test.mjs` 4 个用例，全部通过。
+- `tests/editor-server.test.mjs` 9 个用例、`tests/editor-browser.test.mjs` 7 个用例，全部通过。
 
 ## 2. 网格布局、拖动、整数 Resize 与联合预设校验
 
@@ -258,6 +258,47 @@ npm run accept:video                          # 两段真实素材的完整链�
   ffprobe 规格与 HUD 位置见第 5、6 条。
 - 天气是真实取数结果（2026-11-17 实跑 `npm run weather -- --project project.json`）：
   22 °C / 89% / 0.1 mm / WMO 51（DRIZZLE），ERA5 网格 22.952547 / 115.36534。
+
+---
+
+## 9. 编辑器轻量工作流验收（素材面板与渲染面板）
+
+对应 #12 的浏览器轻量工作流，作为 ADR 0006 修订 1 的逐项核对。证据全部来自进程内启动的本地 HTTP 服务与
+Chrome headless 自动断言；只记录已实现的行为——本版不提供实时预览、百分比进度与素材预处理
+（画幅不符仍由现有 ffprobe 校验链拒绝导出）。
+
+**怎么验证**
+
+```bash
+npm run editor        # http://127.0.0.1:8000/ → 素材面板浏览/探测 → 写回 → 渲染面板选预设/定输出 → 出片
+node --test tests/asset-browse.test.mjs tests/asset-probe.test.mjs tests/asset-probe-tcx.test.mjs \
+  tests/render-task.test.mjs tests/editor-browser.test.mjs
+npm test              # 全量回归（本票不改测试，基线 314 通过）
+```
+
+**实测结论（headless 自动断言，均通过）**
+
+- [x] **授权根浏览 + 越权 403（含符号链接逃逸）**：`GET /api/asset/browse` 从授权根列目录，表项带 `type`
+  与 `selectable` 标记；默认只授权仓库根，`--allow-root` 可重复声明并在启动时 realpath 解析。
+  `..` 归一化、绝对路径、指向授权外的符号链接都返回 403、不泄漏外部内容，配置只读。
+  覆盖：`tests/asset-browse.test.mjs`、`tests/editor-browser.test.mjs`。
+- [x] **源视频与运动记录文件（TCX）写回**：探测返回源视频宽 / 高 / SAR / DAR / 旋转 / 时长、TCX
+  距离 / 采样点 / Lap；`relativePath` 以项目配置所在目录为基准（授权根在仓库外时可含 `..`）；写回经现有
+  `PUT /api/project` 落盘、通过 CLI Schema 校验，探测失败保留原配置。
+  覆盖：`tests/asset-probe.test.mjs`、`tests/asset-probe-tcx.test.mjs`、`tests/editor-browser.test.mjs`。
+- [x] **三态渲染任务与最终 CLI 报告**：`POST /api/render` 立即 202 → `running`，进程结束后转 `success` /
+  `failure`，带回退出码与 stdout 报告、失败时附错误文本；CLI 以参数数组、`shell: false` 启动，两个输出流
+  持续 drain。覆盖：`tests/render-task.test.mjs`、`tests/editor-browser.test.mjs`。
+- [x] **刷新页面仍可查任务**：`GET /api/render` 从服务进程内存返回当前或最近任务；重复 GET 不清空报告。
+  覆盖：`tests/render-task.test.mjs`（成功用例里重复 GET 比对报告）、`tests/editor-browser.test.mjs`（轮询
+  持续查询任务状态）。
+- [x] **服务重启清空任务**：任务只存在进程内存，重启后 `GET /api/render` 返回 `task: null`。
+  覆盖：`tests/render-task.test.mjs`（`任务只在服务进程内存：服务重启后查不到旧任务`）。
+- [x] **409 忙冲突**：已有 `running` 任务时新请求 409 并带回当前任务，不排队。
+  覆盖：`tests/render-task.test.mjs`（`已有任务运行时新请求 409 并带回当前运行中任务`）。
+- [x] **输出越界拒绝（`..` 但仍落在仓库内则接受）**：解析后落在仓库外的输出路径返回 403 且不占用单例任务；
+  含 `..` 但最终仍在仓库内的写法接受并成功出片。覆盖：`tests/render-task.test.mjs`
+  （`POST /api/render 输出落在仓库根外时 403，且不占用单例任务`、`输出路径含 .. 但最终落在仓库内时接受并成功出片`）。
 
 ---
 
