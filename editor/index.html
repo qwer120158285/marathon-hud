@@ -53,6 +53,19 @@
       <ul id="errors" class="message-list error"></ul>
     </section>
 
+    <section class="panel" id="asset-panel">
+      <h2>素材</h2>
+      <div class="row">
+        <button id="asset-up" type="button">上级</button>
+        <input id="asset-dir-input" type="text" value="" spellcheck="false" aria-label="浏览目录（相对授权根）">
+        <button id="asset-go" type="button">浏览</button>
+      </div>
+      <p class="hint" id="asset-roots">授权根目录：加载中…</p>
+      <ul id="asset-entries" class="asset-list"></ul>
+      <p class="hint" id="asset-status"></p>
+      <!-- #15 / #16 将在此处加入「探测 / 选为源视频 / 选为运动记录文件（TCX）」控件。 -->
+    </section>
+
     <section class="panel" id="render-panel">
       <h2>渲染</h2>
       <div class="row">

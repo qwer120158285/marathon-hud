@@ -9,7 +9,9 @@
  * 所有路径都限定在 `root` 内：`..` 与绝对路径一律拒绝，防止目录穿越读取仓库外文件。
  */
 import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  createReadStream, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -35,6 +37,41 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 /** 渲染 CLI 只有这一份实现；与注入的文档根无关，始终指向仓库里的 cli/render.mjs。 */
 const RENDER_CLI = path.join(REPO_ROOT, 'cli/render.mjs');
+
+/** 素材面板认为「可选」的素材后缀：源视频与运动记录文件（TCX）。 */
+const ASSET_FILE_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm', '.tcx']);
+
+/**
+ * 从启动参数解析可重复的 `--allow-root <目录>`，统一解析为真实路径。
+ * 未声明时回落到 `defaultRoots`（CLI 分支传入当前文档根，默认即仓库根）。
+ *
+ * @param {string[]} argv
+ * @param {string[]} [defaultRoots]
+ * @returns {string[]} 去重后的真实路径
+ */
+export function parseAllowRoots(argv, defaultRoots = [REPO_ROOT]) {
+  const values = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] !== '--allow-root') continue;
+    const value = argv[index + 1];
+    if (value === undefined || value.startsWith('--')) {
+      throw new Error('--allow-root 需要一个目录参数');
+    }
+    values.push(value);
+    index += 1;
+  }
+
+  const source = values.length > 0 ? values : defaultRoots;
+  return [...new Set(source.map((value) => {
+    const absolute = path.resolve(value);
+    try {
+      return realpathSync(absolute);
+    } catch {
+      // 目录尚不存在时保留词法形式，访问时仍会按真实路径复核。
+      return absolute;
+    }
+  }))];
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -261,11 +298,115 @@ async function handlePutProject(root, requested, request, { sendJson, sendErrors
 }
 
 /**
- * 创建 HTTP 服务（不监听端口）。
- * @param {{ root?: string }} [options]
+ * 把浏览请求里的相对目录解析到某个授权根内。
+ *
+ * 词法归一化与 realpath 双重判定，与 #13 的路径守卫同口径：
+ * `..` 跑出所有根、绝对路径、以及真实路径落在授权范围外的符号链接都判越界。
+ * 多个根依次尝试，因此某个根下不存在的相对目录可以命中另一个根。
+ *
+ * @returns {{ok:true, absoluteDir:string, dir:string} | {ok:false, message:string}}
  */
-export function createEditorServer({ root = REPO_ROOT } = {}) {
+function resolveAssetDir(assetRoots, realRoots, requestedDir) {
+  const value = requestedDir === null || requestedDir === undefined || String(requestedDir).trim() === ''
+    ? ''
+    : String(requestedDir).trim();
+
+  if (path.isAbsolute(value) || /^[a-zA-Z]:[\\/]/.test(value)) {
+    return { ok: false, message: `浏览路径越界：${JSON.stringify(value)} 不是授权根内的相对路径` };
+  }
+  if (value.includes('\0')) {
+    return { ok: false, message: '浏览路径不能包含空字符' };
+  }
+
+  for (const root of assetRoots) {
+    const absoluteDir = path.resolve(root.lexical, value);
+    if (!isInsideRoots([root.lexical], absoluteDir)) continue;
+
+    let realDir;
+    try {
+      realDir = realpathSync(absoluteDir);
+    } catch {
+      // 该根下不存在这个目录，继续尝试下一个授权根。
+      continue;
+    }
+    if (!isInsideRoots(realRoots, realDir)) {
+      return {
+        ok: false,
+        message: `浏览路径越界：${JSON.stringify(value)} 经真实路径解析后不在授权目录内`,
+      };
+    }
+
+    return {
+      ok: true,
+      absoluteDir,
+      dir: path.relative(root.lexical, absoluteDir).split(path.sep).join('/'),
+    };
+  }
+
+  return { ok: false, message: `浏览路径越界：${JSON.stringify(value)} 不在授权目录内` };
+}
+
+/** `GET /api/asset/browse`：只读列举授权根内的目录项，不触碰项目配置。 */
+function handleAssetBrowse(assetRoots, realRoots, requestedDir, { sendJson, sendErrors }) {
+  const resolved = resolveAssetDir(assetRoots, realRoots, requestedDir);
+  if (!resolved.ok) {
+    sendErrors(403, requestedDir ?? undefined, [resolved.message]);
+    return;
+  }
+
+  let names;
+  try {
+    names = readdirSync(resolved.absoluteDir);
+  } catch (error) {
+    sendErrors(404, resolved.dir, [`目录读取失败：${error.message}`]);
+    return;
+  }
+
+  const entries = names.map((name) => {
+    const absolutePath = path.join(resolved.absoluteDir, name);
+    const entryPath = path.join(resolved.dir, name).split(path.sep).join('/');
+    let stats;
+    try {
+      stats = lstatSync(absolutePath);
+    } catch {
+      return null;
+    }
+    // 符号链接等特殊项也列出来（不让人以为被漏掉），但永不可选、不可进入。
+    const isDir = stats.isDirectory();
+    const isFile = stats.isFile();
+    return {
+      name,
+      path: entryPath,
+      type: isDir ? 'dir' : 'file',
+      selectable: isFile && ASSET_FILE_EXTENSIONS.has(path.extname(name).toLowerCase()),
+    };
+  }).filter((entry) => entry !== null);
+
+  entries.sort((left, right) => {
+    if (left.type !== right.type) return left.type === 'dir' ? -1 : 1;
+    return left.name.localeCompare(right.name, 'zh-CN');
+  });
+
+  sendJson(200, { ok: true, roots: realRoots, dir: resolved.dir, entries });
+}
+
+/**
+ * 创建 HTTP 服务（不监听端口）。
+ * @param {{ root?: string, allowRoots?: string[] }} [options]
+ */
+export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   const absoluteRoot = path.resolve(root);
+  const assetRoots = (allowRoots === undefined ? [absoluteRoot] : allowRoots).map((value) => {
+    const lexical = path.resolve(value);
+    let real = lexical;
+    try {
+      real = realpathSync(lexical);
+    } catch {
+      // 授权根可能尚未创建；访问时仍按真实路径复核。
+    }
+    return { lexical, real };
+  });
+  const realRoots = [...new Set(assetRoots.map((entry) => entry.real))];
   const { isInside } = createPathGuard([absoluteRoot]);
 
   /** 服务进程级单例渲染任务；进程重启即清空，结束后的报告保留到下一次启动。 */
@@ -416,6 +557,15 @@ export function createEditorServer({ root = REPO_ROOT } = {}) {
         return;
       }
 
+      if (url.pathname === '/api/asset/browse') {
+        if (request.method !== 'GET') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET`]);
+          return;
+        }
+        handleAssetBrowse(assetRoots, realRoots, url.searchParams.get('dir'), responder);
+        return;
+      }
+
       if (url.pathname === '/api/render') {
         if (request.method === 'GET') {
           handleGetRender(responder);
@@ -456,12 +606,14 @@ export function createEditorServer({ root = REPO_ROOT } = {}) {
 
 /**
  * 启动服务。
- * @param {{ root?: string, port?: number, host?: string }} [options]
+ * @param {{ root?: string, allowRoots?: string[], port?: number, host?: string }} [options]
  * @returns {Promise<{ server: import('node:http').Server, port: number, host: string,
  *                     url: string, close: () => Promise<void> }>}
  */
-export async function startEditorServer({ root = REPO_ROOT, port = 0, host = '127.0.0.1' } = {}) {
-  const server = createEditorServer({ root });
+export async function startEditorServer({
+  root = REPO_ROOT, allowRoots, port = 0, host = '127.0.0.1',
+} = {}) {
+  const server = createEditorServer({ root, allowRoots });
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -489,7 +641,7 @@ if (invokedDirectly) {
   };
 
   if (args.includes('--help')) {
-    console.log('用法：node editor/serve.mjs [--port 8000] [--host 127.0.0.1] [--root .]');
+    console.log('用法：node editor/serve.mjs [--port 8000] [--host 127.0.0.1] [--root .] [--allow-root <目录>]…');
     process.exit(0);
   }
 
@@ -501,8 +653,11 @@ if (invokedDirectly) {
   }
 
   const root = path.resolve(valueOf('--root') ?? REPO_ROOT);
+  const allowRoots = parseAllowRoots(args, [root]);
   try {
-    const handle = await startEditorServer({ root, port, host: valueOf('--host') ?? '127.0.0.1' });
+    const handle = await startEditorServer({
+      root, allowRoots, port, host: valueOf('--host') ?? '127.0.0.1',
+    });
     console.log(`编辑器已启动：${handle.url}/（文档根 ${root}）`);
     console.log('按 Ctrl+C 停止。');
   } catch (error) {

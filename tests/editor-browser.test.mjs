@@ -279,7 +279,7 @@ test(
   '渲染面板：目标预设来自项目，启动后先显示渲染中再显示成功、退出码与 CLI 报告',
   { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false, timeout: 120000 },
   async (t) => {
-    // 3 s 竖屏视频 + 同时含横屏目标预设：真实出片留出足够时间观察运行中与忙冲突。
+    // 3 s 竖屏视频 + 同时含横屏目标预设：真实出片留出足够时间观察运行中的三态转换。
     const video = makeVideo({
       key: 'editor-render-panel-success', width: 1080, height: 1920, seconds: 3, color: '0x2E8B57',
     });
@@ -335,7 +335,7 @@ test(
         `document.getElementById('render-out').value`);
       assert.match(outDefault, /final\.mp4$/);
 
-      // 在页面内高频采样状态文本：运行中只持续几秒，CDP 轮询可能刚好错过。
+      // 在页面内高频采样状态文本：渲染中只持续几秒，CDP 轮询可能刚好错过。
       await evaluate(cdp, sessionId, `(() => {
         window.__renderStatusLog = [];
         window.__renderStatusTimer = setInterval(() => {
@@ -395,6 +395,96 @@ test(
       assert.match(afterReject.status, /成功/);
       assert.match(afterReject.report, /成片/);
       assert.equal(afterReject.consoleErrors, '0');
+    });
+  },
+);
+
+/** 素材面板的可观测快照；每个冒烟用例都复用同一组选择器。 */
+const ASSET_SNAPSHOT = `(() => ({
+  headings: [...document.querySelectorAll('.sidebar section.panel h2')].map((h) => h.textContent),
+  roots: document.getElementById('asset-roots')?.textContent ?? '',
+  dir: document.getElementById('asset-dir-input')?.value ?? '',
+  entries: [...document.querySelectorAll('#asset-entries li')].map((li) => ({
+    name: li.dataset.name, path: li.dataset.path, type: li.dataset.type, selectable: li.dataset.selectable,
+  })),
+  status: document.getElementById('asset-status')?.textContent ?? '',
+  statusBad: document.getElementById('asset-status')?.classList.contains('bad') ?? false,
+  consoleErrors: document.body.dataset.consoleErrors,
+}))()`;
+
+test(
+  '素材面板：列出授权根与目录项，进入子目录后可返回上级',
+  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false },
+  async (t) => {
+    await withEditorPage(t, async ({ cdp, sessionId }) => {
+      const initial = await waitFor(
+        cdp,
+        sessionId,
+        ASSET_SNAPSHOT,
+        (value) => (value?.entries?.length ?? 0) > 0,
+        '素材面板列出授权根目录项',
+      );
+      assert.ok(initial.headings.indexOf('素材') > initial.headings.indexOf('联合校验'));
+      assert.match(initial.roots, /授权根目录/);
+      assert.ok(initial.entries.some((entry) => entry.name === 'editor' && entry.type === 'dir'));
+      assert.ok(initial.entries.some((entry) => entry.type === 'file'));
+      assert.equal(initial.consoleErrors, '0');
+
+      await evaluate(cdp, sessionId, `(() => {
+        const item = [...document.querySelectorAll('#asset-entries li[data-type="dir"]')]
+          .find((li) => li.dataset.name === 'editor');
+        item.click();
+        return true;
+      })()`);
+
+      const inside = await waitFor(
+        cdp,
+        sessionId,
+        ASSET_SNAPSHOT,
+        (value) => value?.dir === 'editor',
+        '进入素材子目录',
+      );
+      assert.ok(inside.entries.some((entry) => entry.name === 'serve.mjs'
+        && entry.type === 'file' && entry.selectable === 'false'));
+      assert.equal(inside.consoleErrors, '0');
+
+      await evaluate(cdp, sessionId, 'document.getElementById("asset-up").click()');
+
+      const back = await waitFor(
+        cdp,
+        sessionId,
+        ASSET_SNAPSHOT,
+        (value) => value?.dir === '',
+        '返回上级授权根',
+      );
+      assert.ok(back.entries.some((entry) => entry.name === 'editor' && entry.type === 'dir'));
+      assert.equal(back.consoleErrors, '0');
+    });
+  },
+);
+
+test(
+  '素材面板越权时在面板内显示具体原因，不弹错也不崩溃',
+  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false },
+  async (t) => {
+    await withEditorPage(t, async ({ cdp, sessionId }) => {
+      await evaluate(cdp, sessionId, `(() => {
+        const input = document.getElementById('asset-dir-input');
+        input.value = '../../etc';
+        document.getElementById('asset-go').click();
+        return true;
+      })()`);
+
+      const snapshot = await waitFor(
+        cdp,
+        sessionId,
+        ASSET_SNAPSHOT,
+        (value) => value?.statusBad === true && /越界|授权/.test(value.status),
+        '越权错误显示在素材面板',
+      );
+      assert.match(snapshot.status, /越界|授权/);
+      assert.equal(snapshot.entries.length, 0);
+      assert.equal(snapshot.consoleErrors, '0');
     });
   },
 );
