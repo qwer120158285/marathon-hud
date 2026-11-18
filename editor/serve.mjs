@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
+import { probeVideo } from '../cli/ffprobe.mjs';
 import { jointValidate } from '../shared/layout.js';
 import { resolvePreset } from '../shared/presets.js';
 
@@ -36,6 +37,9 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 /** 素材面板认为「可选」的素材后缀：源视频与运动记录文件（TCX）。 */
 const ASSET_FILE_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm', '.tcx']);
+
+/** 探测端点已实现的素材类型；TCX 由后续票在同一端点接入。 */
+const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm']);
 
 /**
  * 从启动参数解析可重复的 `--allow-root <目录>`，统一解析为真实路径。
@@ -337,6 +341,109 @@ function handleAssetBrowse(assetRoots, realRoots, requestedDir, { sendJson, send
 }
 
 /**
+ * 把探测请求里的素材相对路径解析到某个授权根内的文件。
+ *
+ * 与浏览端点共用「词法归一化 + realpath」双检：绝对路径、`..` 跑出所有根、
+ * 以及真实路径落在授权范围外的符号链接都判越界（403）。文件不存在时不在此判越界，
+ * 而是交给调用方的探测步骤报「无法读取」——那属于探测失败，不是授权失败。
+ *
+ * @returns {{ok:true, absolutePath:string, path:string}
+ *          | {ok:false, status:number, message:string}}
+ */
+function resolveAssetFile(assetRoots, realRoots, requestedPath) {
+  const value = requestedPath === null || requestedPath === undefined
+    || String(requestedPath).trim() === '' ? '' : String(requestedPath).trim();
+
+  if (value === '') {
+    return { ok: false, status: 403, message: '素材路径不能为空' };
+  }
+  if (path.isAbsolute(value) || /^[a-zA-Z]:[\\/]/.test(value)) {
+    return { ok: false, status: 403, message: `素材路径越界：${JSON.stringify(value)} 不是授权根内的相对路径` };
+  }
+  if (value.includes('\0')) {
+    return { ok: false, status: 403, message: '素材路径不能包含空字符' };
+  }
+
+  // realpath 成功且落在授权根内的命中优先；若文件在所有根下都不存在，退回第一个
+  // 词法命中，让探测步骤报「文件不存在」——那属于探测失败，不是授权失败。
+  let hit = null;
+  let found = null;
+  for (const root of assetRoots) {
+    const absolutePath = path.resolve(root.lexical, value);
+    if (!isInsideRoots([root.lexical], absolutePath)) continue;
+    if (hit === null) hit = { root, absolutePath };
+    try {
+      const realPath = realpathSync(absolutePath);
+      if (!isInsideRoots(realRoots, realPath)) {
+        return {
+          ok: false,
+          status: 403,
+          message: `素材路径越界：${JSON.stringify(value)} 经真实路径解析后不在授权目录内`,
+        };
+      }
+      found = { root, absolutePath };
+      break;
+    } catch {
+      // 该根下不存在这个文件，继续尝试下一个授权根。
+    }
+  }
+  const chosen = found ?? hit;
+  if (chosen === null) {
+    return { ok: false, status: 403, message: `素材路径越界：${JSON.stringify(value)} 不在授权目录内` };
+  }
+
+  return {
+    ok: true,
+    absolutePath: chosen.absolutePath,
+    path: path.relative(chosen.root.lexical, chosen.absolutePath).split(path.sep).join('/'),
+  };
+}
+
+/**
+ * `GET /api/asset/probe`：只读探测授权根内的素材，返回规格与相对项目配置的路径。
+ *
+ * 规格直接复用 `cli/ffprobe.mjs` 的 `probeVideo`，服务端不另造一套探测实现；
+ * `relativePath` 以「当前项目配置所在目录」为基准（项目路径由 `project` 查询参数给出，
+ * 缺省 `project.json`），允许向上回退，因此素材可以来自仓库之外的授权根。
+ * 端点完全不写项目配置——写回仍走编辑器现有的 `saveProject()` → `PUT /api/project`。
+ */
+function handleAssetProbe(
+  assetRoots, realRoots, root, requestedAsset, requestedProject, { sendJson, sendErrors },
+) {
+  const resolved = resolveAssetFile(assetRoots, realRoots, requestedAsset);
+  if (!resolved.ok) {
+    sendErrors(resolved.status, requestedAsset ?? undefined, [resolved.message]);
+    return;
+  }
+
+  const projectResolved = resolveProjectPath(root, requestedProject);
+  if (!projectResolved.ok) {
+    sendErrors(projectResolved.status, requestedProject ?? undefined, [projectResolved.message]);
+    return;
+  }
+  const relativePath = path
+    .relative(path.dirname(projectResolved.absolutePath), resolved.absolutePath)
+    .split(path.sep).join('/');
+
+  const extension = path.extname(resolved.absolutePath).toLowerCase();
+
+  // #16 将在此处加入 TCX 探测分支：同一个端点、同一套路径守卫，仅规格字段不同。
+  if (VIDEO_EXTENSIONS.has(extension)) {
+    let probed;
+    try {
+      probed = probeVideo(resolved.absolutePath);
+    } catch (error) {
+      sendErrors(422, resolved.path, [`源视频探测失败：${error.message}`]);
+      return;
+    }
+    sendJson(200, { ok: true, path: resolved.path, relativePath, kind: 'video', probed });
+    return;
+  }
+
+  sendErrors(422, resolved.path, [`暂不支持探测这种素材类型：${extension || '未知'}`]);
+}
+
+/**
  * 创建 HTTP 服务（不监听端口）。
  * @param {{ root?: string, allowRoots?: string[] }} [options]
  */
@@ -381,6 +488,18 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
           return;
         }
         handleAssetBrowse(assetRoots, realRoots, url.searchParams.get('dir'), responder);
+        return;
+      }
+
+      if (url.pathname === '/api/asset/probe') {
+        if (request.method !== 'GET') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET`]);
+          return;
+        }
+        handleAssetProbe(
+          assetRoots, realRoots, absoluteRoot,
+          url.searchParams.get('path'), url.searchParams.get('project'), responder,
+        );
         return;
       }
 

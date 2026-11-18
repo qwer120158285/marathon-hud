@@ -34,6 +34,9 @@ const COMPONENT_LABELS = {
   weather: '天气',
 };
 
+/** 素材面板可直接探测并写回的源视频后缀（TCX 由 #16 接入同一面板）。 */
+const VIDEO_ASSET_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm']);
+
 
 /** 编辑辅助线颜色（不进入预览像素）。 */
 const GRID_COLOR = 'rgba(255, 255, 255, 0.11)';
@@ -69,6 +72,8 @@ const ui = {
   assetUp: document.getElementById('asset-up'),
   assetEntries: document.getElementById('asset-entries'),
   assetStatus: document.getElementById('asset-status'),
+  assetSourceVideo: document.getElementById('asset-source-video'),
+  assetProbeSpec: document.getElementById('asset-probe-spec'),
 };
 
 const state = {
@@ -101,6 +106,8 @@ const state = {
   assetEntries: [],
   assetStatus: '',
   assetErrors: [],
+  /** 最近一次探测到的规格（纯展示；是否被写回以 project.sourceVideo 为准）。 */
+  assetProbeSpec: '',
 };
 
 const components = () => state.project?.layout?.components ?? [];
@@ -150,6 +157,8 @@ async function loadProject(projectPath) {
   state.dirty = false;
   state.lastSavedAt = null;
   state.pixelProbePending = true;
+  state.assetErrors = [];
+  state.assetProbeSpec = '';
   ui.projectPath.value = body.path;
 
   refresh();
@@ -160,7 +169,7 @@ async function loadProject(projectPath) {
  * 任何一步失败都把错误文本留在界面上，不静默吞掉。
  */
 async function saveProject() {
-  if (state.project === null) return;
+  if (state.project === null) return false;
 
   const presets = BUILTIN_PRESET_IDS.map(resolvePreset);
   const result = validateCandidate(state.project, presets);
@@ -174,7 +183,7 @@ async function saveProject() {
     ui.summary.textContent = `保存已拒绝：${result.errors.length} 处越界（${result.errors
       .map((error) => `${error.presetId ?? '布局'} / ${error.componentId ?? '—'}`)
       .join('、')}）`;
-    return;
+    return false;
   }
 
   ui.save.disabled = true;
@@ -195,7 +204,7 @@ async function saveProject() {
       ui.summary.classList.remove('good');
       ui.summary.classList.add('bad');
       ui.summary.textContent = `保存被服务端拒绝（HTTP ${response.status}）`;
-      return;
+      return false;
     }
 
     state.project = body.project;
@@ -205,9 +214,11 @@ async function saveProject() {
     ui.summary.classList.remove('bad');
     ui.summary.classList.add('good');
     ui.summary.textContent = `已保存 ${body.path}：全部目标预设联合校验通过（${components().length} 个组件）`;
+    return true;
   } catch (error) {
     state.serverErrors = [`保存请求失败：${error.message}`];
     renderValidation();
+    return false;
   } finally {
     ui.save.disabled = false;
   }
@@ -632,6 +643,9 @@ function renderAssets() {
   ui.assetRoots.textContent = state.assetRoots.length > 0
     ? `授权根目录：${state.assetRoots.join('、')}`
     : '授权根目录：—';
+  // 当前源视频路径始终来自项目状态，因此载入与保存后都会随 refresh() 一起刷新。
+  ui.assetSourceVideo.textContent = `当前源视频：${state.project?.sourceVideo?.path ?? '—'}`;
+  ui.assetProbeSpec.textContent = state.assetProbeSpec;
 
   ui.assetEntries.replaceChildren(...state.assetEntries.map((entry) => {
     const item = document.createElement('li');
@@ -658,6 +672,15 @@ function renderAssets() {
     }
 
     item.append(name, tag);
+
+    // #16 将在此处为可选的 TCX 文件加入「选为运动记录文件」按钮。
+    const dot = entry.name.lastIndexOf('.');
+    const extension = dot < 0 ? '' : entry.name.slice(dot).toLowerCase();
+    if (entry.type === 'file' && entry.selectable && VIDEO_ASSET_EXTENSIONS.has(extension)) {
+      const probe = actionButton('probe-video', '选择/探测');
+      probe.className = 'asset-action';
+      item.append(probe);
+    }
     return item;
   }));
 
@@ -696,6 +719,62 @@ async function browseAsset(dir) {
     state.assetStatus = '';
   }
   renderAssets();
+}
+
+/**
+ * 选中源视频：探测规格 → 展示 → 写回 state.project → 复用 saveProject() 落盘。
+ *
+ * saveProject() 返回 false 表示客户端联合校验或服务端校验拒绝；此时把 sourceVideo
+ * 精确回滚到写回前的值并重绘，让「当前源视频」与磁盘上的配置保持一致。
+ * 端点只读，探测失败时磁盘配置天然不变。
+ */
+async function probeAssetVideo(entryPath) {
+  if (state.project === null) return;
+
+  state.assetErrors = [];
+  state.assetStatus = '探测中…';
+  renderAssets();
+
+  try {
+    const url = `/api/asset/probe?path=${encodeURIComponent(entryPath)}`
+      + `&project=${encodeURIComponent(state.projectPath)}`;
+    const response = await fetch(url);
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (!response.ok || body.ok !== true) {
+      state.assetErrors = body.errors ?? [`HTTP ${response.status}`];
+      state.assetStatus = '';
+      renderAssets();
+      return;
+    }
+
+    const { probed } = body;
+    state.assetProbeSpec = `规格：${probed.width}×${probed.height}`
+      + ` · SAR ${probed.sar} · DAR ${probed.dar}`
+      + ` · 旋转 ${probed.rotation}° · 时长 ${probed.durationSec} s`;
+
+    const snapshot = state.project.sourceVideo;
+    state.project = {
+      ...state.project,
+      sourceVideo: { ...(snapshot ?? {}), path: body.relativePath, probed },
+    };
+    const saved = await saveProject();
+    if (!saved) {
+      // saveProject() 的校验摘要与错误列表已在界面上；这里只重绘素材面板，
+      // 不能再调用 renderValidation()，否则会把「保存已拒绝」摘要覆盖掉。
+      state.project = { ...state.project, sourceVideo: snapshot };
+      renderAssets();
+      return;
+    }
+    state.assetStatus = `已写入源视频：${body.relativePath}`;
+    renderAssets();
+  } catch (error) {
+    state.assetErrors = [`探测请求失败：${error.message}`];
+    state.assetStatus = '';
+    renderAssets();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -928,6 +1007,13 @@ ui.assetUp.addEventListener('click', () => {
 });
 
 ui.assetEntries.addEventListener('click', (event) => {
+  const action = event.target.closest('button')?.dataset.action;
+  if (action === 'probe-video') {
+    const item = event.target.closest('li[data-path]');
+    if (item !== null) probeAssetVideo(item.dataset.path);
+    return;
+  }
+  if (action !== undefined) return;
   const item = event.target.closest('li[data-type="dir"]');
   if (item === null) return;
   browseAsset(item.dataset.path);

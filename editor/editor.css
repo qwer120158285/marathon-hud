@@ -203,6 +203,7 @@ button.primary:hover { background: #2360a6; }
 .asset-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asset-tag { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
 .asset-tag.selectable { color: #9bd8b4; }
+.asset-entry .asset-action { flex: 0 0 auto; padding: 2px 8px; font-size: 11px; }
 #asset-status.bad { color: #ffc9c9; }
 
 .stage {
