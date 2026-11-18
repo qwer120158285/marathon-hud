@@ -8,6 +8,7 @@
  *
  * 所有路径都限定在 `root` 内：`..` 与绝对路径一律拒绝，防止目录穿越读取仓库外文件。
  */
+import { spawn } from 'node:child_process';
 import {
   createReadStream, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync,
 } from 'node:fs';
@@ -33,6 +34,9 @@ const INDEX_PATH = '/editor/index.html';
 
 /** 请求体上限：project.json 正常只有几 KB，给 4 MB 足够且能挡住误传的大文件。 */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+/** 渲染 CLI 只有这一份实现；与注入的文档根无关，始终指向仓库里的 cli/render.mjs。 */
+const RENDER_CLI = path.join(REPO_ROOT, 'cli/render.mjs');
 
 /** 素材面板认为「可选」的素材后缀：源视频与运动记录文件（TCX）。 */
 const ASSET_FILE_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm', '.tcx']);
@@ -104,6 +108,56 @@ export function resolveProjectPath(root, requested) {
     return { ok: false, status: 400, message: `项目路径必须是 .json 文件，实际为 ${JSON.stringify(value)}` };
   }
   return resolved;
+}
+
+/**
+ * 把成片路径按「项目配置所在目录」解析成绝对路径，并要求最终落在服务根内。
+ *
+ * 含 `..` 但落点仍在根内的写法照常接受；越界（含符号链接逃逸）返回 403。
+ * 成片文件通常还不存在，真实路径检查退到最近的已存在父目录，仍取 realpath 双检。
+ *
+ * @param {string} root 服务根（仓库根）
+ * @param {string} projectDir 项目配置所在目录
+ * @param {unknown} requested 请求里的 out（缺省时用配置的 output.path）
+ * @returns {{ ok: true, absolutePath: string } | { ok: false, status: number, message: string }}
+ */
+function resolveRenderOut(root, projectDir, requested) {
+  const value = typeof requested === 'string' ? requested.trim() : '';
+  if (value === '') {
+    return { ok: false, status: 422, message: '未指定成片输出路径：请填写输出路径或在项目配置里设置 output.path' };
+  }
+  if (value.includes('\0')) {
+    return { ok: false, status: 400, message: '输出路径不能包含空字符' };
+  }
+
+  const absolutePath = path.resolve(projectDir, value);
+  if (!isInsideRoots([root], absolutePath)) {
+    return { ok: false, status: 403, message: `输出路径越界：${JSON.stringify(value)} 解析后不在仓库目录内` };
+  }
+
+  try {
+    const realRoot = realpathSync(root);
+    let existing = absolutePath;
+    while (!existsSync(existing)) {
+      const parent = path.dirname(existing);
+      if (parent === existing) break;
+      existing = parent;
+    }
+    if (existsSync(existing)) {
+      const realExisting = realpathSync(existing);
+      if (!isInsideRoots([realRoot], realExisting)) {
+        return {
+          ok: false,
+          status: 403,
+          message: `输出路径越界：${JSON.stringify(value)} 经真实路径解析后不在仓库目录内`,
+        };
+      }
+    }
+  } catch (error) {
+    return { ok: false, status: 403, message: `输出路径校验失败：${error.message}` };
+  }
+
+  return { ok: true, absolutePath };
 }
 
 /** 读取请求体文本；超限或读失败时抛带中文原因的错误。 */
@@ -355,6 +409,134 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   const realRoots = [...new Set(assetRoots.map((entry) => entry.real))];
   const { isInside } = createPathGuard([absoluteRoot]);
 
+  /** 服务进程级单例渲染任务；进程重启即清空，结束后的报告保留到下一次启动。 */
+  let renderTask = null;
+
+  /** GET /api/render：没有任务时明确返回 null；三态之外的进度字段一律不提供。 */
+  function handleGetRender({ sendJson }) {
+    sendJson(200, { ok: true, task: renderTask });
+  }
+
+  /**
+   * 以参数数组启动真正出片的 CLI，并持续消费两个输出流，避免长报告填满管道缓冲后卡死。
+   * 进程 close 后才把报告、退出码与三态一次性写回任务；不复制、不迁移任何渲染逻辑。
+   */
+  function launchRender(task, absoluteProjectPath, absoluteOut) {
+    const child = spawn(process.execPath, [
+      RENDER_CLI,
+      '--project', absoluteProjectPath,
+      '--preset', task.preset,
+      '--out', absoluteOut,
+    ], { shell: false, cwd: REPO_ROOT });
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+
+    function settle(exitCode, fallbackError) {
+      task.report = stdout;
+      task.exitCode = exitCode;
+      task.finishedAt = new Date().toISOString();
+      if (exitCode === 0) {
+        task.status = 'success';
+      } else {
+        task.status = 'failure';
+        task.error = fallbackError || stderr.trim() || `渲染 CLI 以退出码 ${exitCode} 结束`;
+      }
+    }
+
+    child.on('error', (error) => settle(null, `渲染 CLI 启动失败：${error.message}`));
+    child.on('close', (code) => {
+      // 启动失败时 error 会先落定一次，紧随其后的 close 不再覆盖结果。
+      if (task.status === 'running') settle(code, '');
+    });
+  }
+
+  /** POST /api/render：先校验项目 / 预设 / 输出，再原子占用单例并启动 CLI。 */
+  async function handlePostRender(payload, { sendJson, sendErrors }) {
+    let body;
+    try {
+      body = JSON.parse(payload);
+    } catch (error) {
+      sendErrors(422, undefined, [`请求体不是合法 JSON：${error.message}`]);
+      return;
+    }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      sendErrors(422, undefined, ['请求体必须是 JSON 对象']);
+      return;
+    }
+
+    const resolved = resolveProjectPath(absoluteRoot, body.project ?? null);
+    if (!resolved.ok) {
+      sendErrors(resolved.status, body.project, [resolved.message]);
+      return;
+    }
+    if (!existsSync(resolved.absolutePath) || !statSync(resolved.absolutePath).isFile()) {
+      sendErrors(404, resolved.relativePath, [`文件不存在：${resolved.relativePath}`]);
+      return;
+    }
+    let project;
+    try {
+      project = JSON.parse(readFileSync(resolved.absolutePath, 'utf8'));
+    } catch (error) {
+      sendErrors(422, resolved.relativePath, [`project.json 不是合法 JSON：${error.message}`]);
+      return;
+    }
+
+    const preset = typeof body.preset === 'string' ? body.preset.trim() : '';
+    const targets = Array.isArray(project.targetPresets) ? project.targetPresets : [];
+    if (preset === '') {
+      sendErrors(422, resolved.relativePath, ['缺少目标预设：请指定 preset']);
+      return;
+    }
+    if (!targets.includes(preset)) {
+      sendErrors(422, resolved.relativePath, [
+        `目标预设 ${JSON.stringify(preset)} 不属于项目的目标预设集合：${targets.join('、') || '（空）'}`,
+      ]);
+      return;
+    }
+
+    const requestedOut = body.out === undefined || body.out === null || body.out === ''
+      ? project.output?.path
+      : body.out;
+    const out = resolveRenderOut(absoluteRoot, path.dirname(resolved.absolutePath), requestedOut);
+    if (!out.ok) {
+      sendErrors(out.status, resolved.relativePath, [out.message]);
+      return;
+    }
+
+    // 检查与占用之间没有 await：singleton 原子占用；已有 running 任务直接 409、不排队。
+    if (renderTask !== null && renderTask.status === 'running') {
+      sendJson(409, {
+        ok: false,
+        errors: ['已有渲染任务正在运行，请等待当前任务结束后再启动'],
+        task: renderTask,
+      });
+      return;
+    }
+
+    const task = {
+      status: 'running',
+      project: resolved.relativePath,
+      preset,
+      out: out.absolutePath,
+      startedAt: new Date().toISOString(),
+      finishedAt: undefined,
+      exitCode: undefined,
+      report: '',
+    };
+    const accepted = { ...task };
+    renderTask = task;
+    try {
+      launchRender(task, resolved.absolutePath, out.absolutePath);
+    } catch (error) {
+      renderTask = null;
+      throw error;
+    }
+    sendJson(202, { ok: true, task: accepted });
+  }
+
   return createServer(async (request, response) => {
     const responder = createResponder(response);
     const { sendErrors } = responder;
@@ -381,6 +563,26 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
           return;
         }
         handleAssetBrowse(assetRoots, realRoots, url.searchParams.get('dir'), responder);
+        return;
+      }
+
+      if (url.pathname === '/api/render') {
+        if (request.method === 'GET') {
+          handleGetRender(responder);
+          return;
+        }
+        if (request.method === 'POST') {
+          let payload;
+          try {
+            payload = await readBody(request);
+          } catch (error) {
+            sendErrors(413, undefined, [error.message]);
+            return;
+          }
+          await handlePostRender(payload, responder);
+          return;
+        }
+        sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET / POST`]);
         return;
       }
 

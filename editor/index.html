@@ -65,6 +65,24 @@
       <p class="hint" id="asset-status"></p>
       <!-- #15 / #16 将在此处加入「探测 / 选为源视频 / 选为运动记录文件（TCX）」控件。 -->
     </section>
+
+    <section class="panel" id="render-panel">
+      <h2>渲染</h2>
+      <div class="row">
+        <label class="hint" for="render-preset">目标预设</label>
+        <select id="render-preset" aria-label="渲染目标预设"></select>
+      </div>
+      <div class="row">
+        <input id="render-out" type="text" spellcheck="false" aria-label="成片输出路径">
+      </div>
+      <p class="hint">输出路径相对项目配置所在目录解析，最终必须落在仓库内。</p>
+      <div class="row row-between">
+        <div id="render-status" class="summary">尚未启动</div>
+        <button id="render-start" type="button" class="primary">开始渲染</button>
+      </div>
+      <ul id="render-errors" class="message-list error"></ul>
+      <pre id="render-report" class="report" hidden></pre>
+    </section>
   </aside>
 
   <section class="stage" id="stage">

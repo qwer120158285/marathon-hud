@@ -63,6 +63,12 @@ const ui = {
   warnings: document.getElementById('warnings'),
   errors: document.getElementById('errors'),
   consoleErrors: document.getElementById('console-errors'),
+  renderPreset: document.getElementById('render-preset'),
+  renderOut: document.getElementById('render-out'),
+  renderStart: document.getElementById('render-start'),
+  renderStatus: document.getElementById('render-status'),
+  renderErrors: document.getElementById('render-errors'),
+  renderReport: document.getElementById('render-report'),
   assetRoots: document.getElementById('asset-roots'),
   assetDirInput: document.getElementById('asset-dir-input'),
   assetGo: document.getElementById('asset-go'),
@@ -95,6 +101,15 @@ const state = {
   runtimeErrors: [],
   serverErrors: [],
   actionError: null,
+  /** 渲染任务来自 GET /api/render；null 表示本服务进程还没有任务。 */
+  renderTask: null,
+  /** 轮询定时器与在途请求标记；切换项目时必须清掉，避免旧任务覆盖新页面。 */
+  renderPollingTimer: null,
+  renderPollingInFlight: false,
+  /** 启动请求被拒（409 / 403 / 422）的原因，保留到下一次启动。 */
+  renderActionErrors: [],
+  /** 输出框被用户改过后，不再用项目配置的默认值覆盖。 */
+  renderOutTouched: false,
   /** 素材面板：授权根（真实路径）、当前相对目录、表项与只读浏览的结果/错误。 */
   assetRoots: [],
   assetDir: '',
@@ -130,6 +145,11 @@ async function loadSample() {
 }
 
 async function loadProject(projectPath) {
+  stopRenderPolling();
+  state.renderTask = null;
+  state.renderActionErrors = [];
+  state.renderOutTouched = false;
+
   const response = await fetch(projectApiUrl(projectPath));
   const body = await response.json().catch(() => ({
     ok: false,
@@ -493,6 +513,7 @@ function refresh() {
   renderComponentList();
   renderValidation();
   renderAssets();
+  renderRenderPanel();
   applyScale();
   draw();
 }
@@ -621,6 +642,133 @@ function messageItem(meta, message, isError) {
   item.append(metaLine, document.createTextNode(message));
   if (!isError) item.classList.add('warning');
   return item;
+}
+
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 渲染面板：启动任务 → 轮询三态 → 展示退出码与 CLI 报告
+// ---------------------------------------------------------------------------
+
+/** 切换项目或重新启动前停掉旧轮询，防止旧任务结果覆盖新页面。 */
+function stopRenderPolling() {
+  if (state.renderPollingTimer !== null) {
+    clearInterval(state.renderPollingTimer);
+    state.renderPollingTimer = null;
+  }
+  state.renderPollingInFlight = false;
+}
+
+/** 三态展示只认服务端的 task.status，不自己推算百分比或阶段。 */
+function renderRenderPanel() {
+  if (state.project === null) return;
+
+  const targets = state.project.targetPresets ?? [];
+  const previous = ui.renderPreset.value;
+  ui.renderPreset.replaceChildren(...targets.map((id) => {
+    const option = document.createElement('option');
+    option.value = id;
+    option.textContent = `${presetName(id)}（${id}）`;
+    return option;
+  }));
+  if (targets.includes(previous)) ui.renderPreset.value = previous;
+  else if (targets.length > 0) ui.renderPreset.value = targets[0];
+
+  if (!state.renderOutTouched) {
+    ui.renderOut.value = state.project.output?.path ?? '';
+  }
+
+  const task = state.renderTask;
+  ui.renderStatus.classList.remove('good', 'bad');
+  if (task === null) {
+    ui.renderStatus.textContent = '尚未启动';
+  } else if (task.status === 'running') {
+    ui.renderStatus.textContent = `渲染中：${task.preset} → ${task.out}`;
+  } else if (task.status === 'success') {
+    ui.renderStatus.classList.add('good');
+    ui.renderStatus.textContent = `成功（退出码 ${task.exitCode}）：${task.out}`;
+  } else {
+    ui.renderStatus.classList.add('bad');
+    ui.renderStatus.textContent = `失败（退出码 ${task.exitCode}）：${String(task.error ?? '').split('\n')[0]}`;
+  }
+
+  const cliError = task?.status === 'failure' && task.error
+    ? [messageItem('渲染 CLI', task.error, true)]
+    : [];
+  ui.renderErrors.replaceChildren(
+    ...state.renderActionErrors.map((message) => messageItem('启动被拒绝', message, true)),
+    ...cliError,
+  );
+
+  const report = task?.report ?? '';
+  ui.renderReport.textContent = report;
+  ui.renderReport.hidden = report.length === 0;
+}
+
+/** 每 1 s 查一次任务；终态后立即停表，保留最后一次报告直到下次启动。 */
+function startRenderPolling() {
+  stopRenderPolling();
+  state.renderPollingTimer = setInterval(async () => {
+    if (state.renderPollingInFlight) return;
+    state.renderPollingInFlight = true;
+    try {
+      const response = await fetch('/api/render');
+      const body = await response.json().catch(() => null);
+      if (body?.ok === true && body.task !== null) {
+        state.renderTask = body.task;
+        renderRenderPanel();
+        if (body.task.status !== 'running') stopRenderPolling();
+      }
+    } catch (error) {
+      state.renderActionErrors = [`查询渲染任务失败：${error.message}`];
+      renderRenderPanel();
+    } finally {
+      state.renderPollingInFlight = false;
+    }
+  }, 1000);
+}
+
+/** 启动：POST 成功后立刻显示渲染中，再交给轮询推进到终态。 */
+async function startRender() {
+  if (state.project === null) return;
+  const preset = ui.renderPreset.value;
+  const out = ui.renderOut.value.trim();
+  if (preset === '') {
+    state.renderActionErrors = ['请先选择目标预设'];
+    renderRenderPanel();
+    return;
+  }
+
+  const payload = { project: state.projectPath, preset };
+  if (out !== '') payload.out = out;
+
+  state.renderActionErrors = [];
+  ui.renderStart.disabled = true;
+  try {
+    const response = await fetch('/api/render', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+
+    if (response.status === 202 && body.ok === true) {
+      state.renderTask = body.task;
+      renderRenderPanel();
+      startRenderPolling();
+      return;
+    }
+    if (body.task) state.renderTask = body.task;
+    state.renderActionErrors = body.errors ?? [`HTTP ${response.status}`];
+    renderRenderPanel();
+  } catch (error) {
+    state.renderActionErrors = [`渲染请求失败：${error.message}`];
+    renderRenderPanel();
+  } finally {
+    ui.renderStart.disabled = false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -910,6 +1058,14 @@ ui.projectPath.addEventListener('keydown', (event) => {
 
 ui.save.addEventListener('click', () => {
   saveProject();
+});
+
+ui.renderStart.addEventListener('click', () => {
+  startRender();
+});
+
+ui.renderOut.addEventListener('input', () => {
+  state.renderOutTouched = true;
 });
 
 ui.assetGo.addEventListener('click', () => {
