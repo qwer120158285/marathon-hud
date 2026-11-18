@@ -18,7 +18,7 @@ import { probeVideo } from '../cli/ffprobe.mjs';
 import { loadSchema, validateProject } from '../cli/project.mjs';
 import { readTcx } from '../data/tcx.mjs';
 import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
-import { findChrome, launchChrome } from './golden-browser.mjs';
+import { chrome, evaluate, waitFor, withEditorPage } from './helpers/editor-page.mjs';
 import { makeVideo } from './helpers/video.mjs';
 
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url));
@@ -177,54 +177,9 @@ test('写回后的项目经现有 PUT 落盘，能通过 CLI Schema 校验且探
 
 // ---------------------------------------------------------------------------
 // 浏览器冒烟：点击视频条目 → 展示规格 → 写回磁盘 → 保存被拒时回滚
-// 沿用 editor-browser.test.mjs 的 withEditorPage 接缝，不新增 seam。
+// 复用 tests/helpers/editor-page.mjs 的共享浏览器接缝（与 editor-browser 同一个 seam）。
 // ---------------------------------------------------------------------------
 
-const chrome = findChrome();
-const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-
-async function evaluate(cdp, sessionId, expression) {
-  const { result } = await cdp.send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
-  return result?.value;
-}
-
-async function waitFor(cdp, sessionId, expression, predicate, label) {
-  const deadline = Date.now() + 15000;
-  let value;
-  while (Date.now() < deadline) {
-    value = await evaluate(cdp, sessionId, expression);
-    if (predicate(value)) return value;
-    await delay(100);
-  }
-  throw new Error(`${label} 等待超时，最后取值：${JSON.stringify(value)}`);
-}
-
-async function withEditorPage(t, run) {
-  const handle = await startEditorServer({ root: REPO_ROOT });
-  t.after(() => handle.close());
-  const profileDir = mkdtempSync(path.join(tmpdir(), 'hud-asset-probe-chrome-'));
-  const { child, cdp, socket } = await launchChrome({ chrome, profileDir });
-  try {
-    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-    await cdp.send('Page.enable', {}, sessionId);
-    await cdp.send('Page.navigate', { url: `${handle.url}/` }, sessionId);
-    await waitFor(cdp, sessionId, 'document.body.dataset.editorReady',
-      (value) => value === 'true', '编辑器就绪信号');
-    return await run({ cdp, sessionId, url: handle.url });
-  } finally {
-    try { await cdp.send('Browser.close'); } catch { /* 浏览器已退出 */ }
-    socket.close();
-    if (child.exitCode === null && child.signalCode === null) {
-      await new Promise((resolve) => {
-        const timer = setTimeout(resolve, 2000);
-        child.once('close', () => { clearTimeout(timer); resolve(); });
-        child.kill('SIGKILL');
-      });
-    }
-    rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
-}
 
 test(
   '浏览器：点击视频条目显示规格并写回磁盘；保存被拒时源视频路径回滚',

@@ -7,90 +7,15 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { loadSchema, validateProject } from '../cli/project.mjs';
-import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
+import { REPO_ROOT } from '../editor/serve.mjs';
 import { readValidProject } from './helpers/cli.mjs';
+import { chrome, evaluate, waitFor, withEditorPage } from './helpers/editor-page.mjs';
 import { makeVideo } from './helpers/video.mjs';
-import { findChrome, launchChrome } from './golden-browser.mjs';
-
-const chrome = findChrome();
-const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-
-/** 在页面里执行表达式并取回可序列化结果。 */
-async function evaluate(cdp, sessionId, expression) {
-  const { result } = await cdp.send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
-  return result?.value;
-}
-
-/** 轮询页面状态，直到条件满足或超时。 */
-async function waitFor(cdp, sessionId, expression, predicate, label) {
-  const deadline = Date.now() + 15000;
-  let value;
-  while (Date.now() < deadline) {
-    value = await evaluate(cdp, sessionId, expression);
-    if (predicate(value)) return value;
-    await delay(100);
-  }
-  throw new Error(`${label} 等待超时，最后取值：${JSON.stringify(value)}`);
-}
-
-/** 关闭 Chrome，并等进程真正退出后再删临时 profile，避免与 Chrome 的写入抢文件。 */
-async function stopChrome({ child, cdp, socket }) {
-  try {
-    await cdp.send('Browser.close');
-  } catch {
-    // 浏览器已退出时忽略。
-  }
-  socket.close();
-
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  await new Promise((resolve) => {
-    const timer = setTimeout(resolve, 2000);
-    child.once('close', () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    child.kill('SIGKILL');
-  });
-}
-
-/** 打开页面、等就绪信号，然后把页面交给回调。 */
-async function withEditorPage(t, run) {
-  const handle = await startEditorServer({ root: REPO_ROOT });
-  t.after(() => handle.close());
-
-  const profileDir = mkdtempSync(path.join(tmpdir(), 'hud-editor-chrome-'));
-  const { child, cdp, socket } = await launchChrome({ chrome, profileDir });
-  try {
-    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-    await cdp.send('Page.enable', {}, sessionId);
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1000,
-      deviceScaleFactor: 1,
-      mobile: false,
-    }, sessionId);
-    await cdp.send('Page.navigate', { url: `${handle.url}/` }, sessionId);
-
-    await waitFor(
-      cdp,
-      sessionId,
-      'document.body.dataset.editorReady',
-      (value) => value === 'true',
-      '编辑器就绪信号',
-    );
-
-    return await run({ cdp, sessionId, url: handle.url });
-  } finally {
-    await stopChrome({ child, cdp, socket });
-    rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
-}
 
 test(
   '编辑器页面载入示例配置：无 console 报错、预览有像素、预设与组件正确渲染',
@@ -395,6 +320,99 @@ test(
       assert.match(afterReject.status, /成功/);
       assert.match(afterReject.report, /成片/);
       assert.equal(afterReject.consoleErrors, '0');
+    });
+  },
+);
+
+test(
+  '页面刷新后仍从服务端恢复渲染任务：三态与 CLI 报告不会丢失',
+  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false, timeout: 120000 },
+  async (t) => {
+    const video = makeVideo({
+      key: 'editor-render-reload', width: 1080, height: 1920, seconds: 3, color: '0x2E8B57',
+    });
+    const outDir = path.join(REPO_ROOT, 'out');
+    mkdirSync(outDir, { recursive: true });
+    const renderOutDir = path.join(outDir, 'editor-reload-out');
+    mkdirSync(renderOutDir, { recursive: true });
+    const finalVideo = path.join(renderOutDir, 'final.mp4');
+    const target = path.join(outDir, `editor-reload-${process.pid}.json`);
+    const project = readValidProject();
+    project.targetPresets = ['douyin-portrait'];
+    project.sourceVideo = { path: path.relative(outDir, video) };
+    project.tcx = { path: path.relative(outDir, path.join(REPO_ROOT, 'activity_662602587.tcx')) };
+    project.output = { ...project.output, path: './editor-reload-out/final.mp4' };
+    writeFileSync(target, JSON.stringify(project, null, 2));
+    t.after(() => {
+      rmSync(target, { force: true });
+      rmSync(finalVideo, { force: true });
+    });
+    const relative = path.relative(REPO_ROOT, target);
+
+    await withEditorPage(t, async ({ cdp, sessionId, url }) => {
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('project-path').value = ${JSON.stringify(relative)};
+        document.getElementById('load').click();
+        return true;
+      })()`);
+      await waitFor(
+        cdp,
+        sessionId,
+        'document.getElementById("project-meta").textContent',
+        (value) => typeof value === 'string' && value.includes(relative),
+        '刷新用例载入项目',
+      );
+
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('render-preset').value = 'douyin-portrait';
+        document.getElementById('render-out').value = './editor-reload-out/final.mp4';
+        document.getElementById('render-start').click();
+        return true;
+      })()`);
+      await waitFor(
+        cdp,
+        sessionId,
+        'document.getElementById("render-status").textContent',
+        (value) => /渲染中/.test(value ?? ''),
+        '渲染任务已启动',
+      );
+
+      // 刷新会重建整个页面状态；只有服务端内存里还留着任务。
+      await cdp.send('Page.navigate', { url: `${url}/` }, sessionId);
+      await waitFor(
+        cdp,
+        sessionId,
+        'document.body.dataset.editorReady',
+        (value) => value === 'true',
+        '刷新后编辑器就绪',
+      );
+
+      const restored = await waitFor(
+        cdp,
+        sessionId,
+        `(() => ({
+          status: document.getElementById('render-status').textContent,
+          consoleErrors: document.body.dataset.consoleErrors,
+        }))()`,
+        (value) => /渲染中|成功|失败/.test(value?.status ?? ''),
+        '刷新后任务状态可见',
+      );
+      assert.doesNotMatch(restored.status, /尚未启动/);
+      assert.equal(restored.consoleErrors, '0');
+
+      // 刷新时无论任务仍在运行还是已结束，都应推进到终态并带回 CLI 报告。
+      const finished = await waitFor(
+        cdp,
+        sessionId,
+        `(() => ({
+          status: document.getElementById('render-status').textContent,
+          report: document.getElementById('render-report').textContent,
+        }))()`,
+        (value) => /成功|失败/.test(value?.status ?? ''),
+        '刷新后任务推进到终态',
+      );
+      assert.match(finished.status, /成功/);
+      assert.match(finished.report, /成片/);
     });
   },
 );

@@ -94,15 +94,36 @@ test('进入子目录：表项 path 仍以授权根为基准，视频可选、�
   });
 });
 
-test('parseAllowRoots 把可重复参数去重并解析为真实路径', (t) => {
+test('parseAllowRoots 可重复参数去重解析为真实路径，且始终保留默认仓库根', (t) => {
   const { root, outside } = browseFixture(t);
   const argv = [
     '--port', '8000', '--allow-root', root, '--allow-root', outside, '--allow-root', root,
   ];
 
-  assert.deepEqual(parseAllowRoots(argv, ['/ignored']), [realpathSync(root), realpathSync(outside)]);
+  assert.deepEqual(parseAllowRoots(argv, [root]), [realpathSync(root), realpathSync(outside)]);
+  // 关键回归：只声明一个外部根时，默认仓库根不能被替换掉。
+  assert.deepEqual(
+    parseAllowRoots(['--allow-root', outside], [root]),
+    [realpathSync(root), realpathSync(outside)],
+  );
   assert.deepEqual(parseAllowRoots([], [root]), [realpathSync(root)]);
   assert.throws(() => parseAllowRoots(['--allow-root']), /需要一个目录参数/);
+});
+
+test('外部 --allow-root 追加到默认根：仓库内外目录都能浏览', async (t) => {
+  const { root, outside } = browseFixture(t);
+  const allowRoots = parseAllowRoots(['--allow-root', outside], [root]);
+  assert.deepEqual(allowRoots, [realpathSync(root), realpathSync(outside)]);
+
+  await withServer(t, { root, allowRoots }, async (server) => {
+    const inside = await fetch(browseUrl(server, 'clips'));
+    assert.equal(inside.status, 200, '仓库根内的目录在追加外部根后仍应可浏览');
+    assert.equal((await inside.json()).dir, 'clips');
+
+    const external = await fetch(browseUrl(server, 'recordings'));
+    assert.equal(external.status, 200, '新声明的外部根应可浏览');
+    assert.equal((await external.json()).dir, 'recordings');
+  });
 });
 
 test('多个授权根都出现在真实路径列表里，可浏览只存在于另一根下的目录', async (t) => {

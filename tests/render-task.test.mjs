@@ -201,6 +201,35 @@ test('已有任务运行时新请求 409 并带回当前运行中任务', { time
   });
 });
 
+test('已有任务运行时，校验非法的第二个请求也先返回 409 而不是 422', { timeout: 120000 }, async (t) => {
+  const video = makeVideo({
+    key: 'render-task-busy-invalid', width: 1080, height: 1920, seconds: 2, color: '0x2E8B57',
+  });
+  const root = renderRoot(t, { video });
+  await withServer(t, { root }, async (server) => {
+    const started = await postRender(server, {
+      project: 'project.json', preset: 'douyin-portrait', out: './out/busy-invalid.mp4',
+    });
+    assert.equal(started.status, 202);
+
+    // 预设根本不存在：忙检查必须先于 project / preset / out 的校验。
+    const busy = await postRender(server, {
+      project: 'project.json', preset: 'not-a-real-preset', out: './out/busy-invalid.mp4',
+    });
+    assert.equal(
+      busy.status,
+      409,
+      `已有任务在跑时应先返回 409，实际 ${busy.status}：${JSON.stringify(busy.body)}`,
+    );
+    assert.equal(busy.body.ok, false);
+    assert.equal(busy.body.task.status, 'running');
+    assert.equal(busy.body.task.out, started.body.task.out);
+
+    const finished = (await waitTerminal(server)).task;
+    assert.equal(finished.status, 'success');
+  });
+});
+
 test('画幅与画布预设不符：真实 CLI 校验失败，三态为失败并带回退出码、错误与报告', { timeout: 120000 }, async (t) => {
   const video = makeVideo({
     key: 'render-task-mismatch', width: 1080, height: 1920, seconds: 1, color: '0x2E8B57',
@@ -220,6 +249,13 @@ test('画幅与画布预设不符：真实 CLI 校验失败，三态为失败并
     assert.equal(finished.exitCode, 2, `配置/校验失败应为退出码 2，实际报告：${finished.report}`);
     assert.match(finished.error, /错误：/);
     assert.equal(typeof finished.report, 'string');
+    // 画幅不符的报告写在 stderr；仅捕获 stdout 会让 report 变成空字符串。
+    assert.notEqual(finished.report.trim(), '', '失败任务必须带回非空 CLI 报告');
+    assert.match(
+      finished.report,
+      /源视频[^\n]*期望|画幅|SAR|DAR/,
+      `失败报告应包含画幅不符原因，实际：${JSON.stringify(finished.report)}`,
+    );
     assert.ok(finished.finishedAt);
     assert.equal(existsSync(first.body.task.out), false, '校验失败不应写出成片');
 

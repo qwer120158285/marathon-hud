@@ -10,7 +10,7 @@
  */
 import { spawn } from 'node:child_process';
 import {
-  createReadStream, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync,
+  createReadStream, existsSync, lstatSync, readFileSync, readdirSync, statSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -19,11 +19,19 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
 import { probeVideo } from '../cli/ffprobe.mjs';
 import { readTcx } from '../data/tcx.mjs';
+import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
 import { resolvePreset } from '../shared/presets.js';
 
 import { createResponder } from './http-response.mjs';
-import { createPathGuard, isInsideRoots } from './path-guard.mjs';
+import {
+  checkRealAncestor,
+  createPathGuard,
+  isInsideRoots,
+  normalizeRoots,
+  resolveInRoots,
+  uniqueRealRoots,
+} from './path-guard.mjs';
 
 /** 仓库根目录（文档根）。 */
 export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -39,13 +47,6 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 /** 渲染 CLI 只有这一份实现；与注入的文档根无关，始终指向仓库里的 cli/render.mjs。 */
 const RENDER_CLI = path.join(REPO_ROOT, 'cli/render.mjs');
-
-/** 素材面板认为「可选」的素材后缀：源视频与运动记录文件（TCX）。 */
-const ASSET_FILE_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm', '.tcx']);
-
-/** 探测端点已实现的素材类型：源视频与运动记录文件（TCX）共用同一端点。 */
-const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm']);
-const TCX_EXTENSIONS = new Set(['.tcx']);
 
 /**
  * 从启动参数解析可重复的 `--allow-root <目录>`，统一解析为真实路径。
@@ -67,16 +68,9 @@ export function parseAllowRoots(argv, defaultRoots = [REPO_ROOT]) {
     index += 1;
   }
 
-  const source = values.length > 0 ? values : defaultRoots;
-  return [...new Set(source.map((value) => {
-    const absolute = path.resolve(value);
-    try {
-      return realpathSync(absolute);
-    } catch {
-      // 目录尚不存在时保留词法形式，访问时仍会按真实路径复核。
-      return absolute;
-    }
-  }))];
+  // 显式声明的根是「额外授权」：追加到默认列表之后，绝不替换默认仓库根。
+  const source = [...defaultRoots, ...values];
+  return uniqueRealRoots(normalizeRoots(source));
 }
 
 const MIME_TYPES = {
@@ -141,26 +135,15 @@ function resolveRenderOut(root, projectDir, requested) {
     return { ok: false, status: 403, message: `输出路径越界：${JSON.stringify(value)} 解析后不在仓库目录内` };
   }
 
-  try {
-    const realRoot = realpathSync(root);
-    let existing = absolutePath;
-    while (!existsSync(existing)) {
-      const parent = path.dirname(existing);
-      if (parent === existing) break;
-      existing = parent;
-    }
-    if (existsSync(existing)) {
-      const realExisting = realpathSync(existing);
-      if (!isInsideRoots([realRoot], realExisting)) {
-        return {
-          ok: false,
-          status: 403,
-          message: `输出路径越界：${JSON.stringify(value)} 经真实路径解析后不在仓库目录内`,
-        };
+  const realCheck = checkRealAncestor(root, absolutePath);
+  if (!realCheck.ok) {
+    return realCheck.reason === 'escape'
+      ? {
+        ok: false,
+        status: 403,
+        message: `输出路径越界：${JSON.stringify(value)} ${realCheck.message}`,
       }
-    }
-  } catch (error) {
-    return { ok: false, status: 403, message: `输出路径校验失败：${error.message}` };
+      : { ok: false, status: 403, message: `输出路径校验失败：${realCheck.message}` };
   }
 
   return { ok: true, absolutePath };
@@ -312,7 +295,7 @@ async function handlePutProject(root, requested, request, { sendJson, sendErrors
  *
  * @returns {{ok:true, absoluteDir:string, dir:string} | {ok:false, message:string}}
  */
-function resolveAssetDir(assetRoots, realRoots, requestedDir) {
+function resolveAssetDir(assetRoots, requestedDir) {
   const value = requestedDir === null || requestedDir === undefined || String(requestedDir).trim() === ''
     ? ''
     : String(requestedDir).trim();
@@ -324,37 +307,25 @@ function resolveAssetDir(assetRoots, realRoots, requestedDir) {
     return { ok: false, message: '浏览路径不能包含空字符' };
   }
 
-  for (const root of assetRoots) {
-    const absoluteDir = path.resolve(root.lexical, value);
-    if (!isInsideRoots([root.lexical], absoluteDir)) continue;
-
-    let realDir;
-    try {
-      realDir = realpathSync(absoluteDir);
-    } catch {
-      // 该根下不存在这个目录，继续尝试下一个授权根。
-      continue;
-    }
-    if (!isInsideRoots(realRoots, realDir)) {
-      return {
-        ok: false,
-        message: `浏览路径越界：${JSON.stringify(value)} 经真实路径解析后不在授权目录内`,
-      };
-    }
-
-    return {
-      ok: true,
-      absoluteDir,
-      dir: path.relative(root.lexical, absoluteDir).split(path.sep).join('/'),
-    };
+  // 目录必须真实存在；多个根依次尝试，词法命中后还要过 realpath 复核。
+  const resolved = resolveInRoots(assetRoots, value, { requireReal: true });
+  if (!resolved.ok) {
+    const reason = resolved.reason === 'escape'
+      ? '经真实路径解析后不在授权目录内'
+      : '不在授权目录内';
+    return { ok: false, message: `浏览路径越界：${JSON.stringify(value)} ${reason}` };
   }
 
-  return { ok: false, message: `浏览路径越界：${JSON.stringify(value)} 不在授权目录内` };
+  return {
+    ok: true,
+    absoluteDir: resolved.absolutePath,
+    dir: resolved.relativePath.split(path.sep).join('/'),
+  };
 }
 
 /** `GET /api/asset/browse`：只读列举授权根内的目录项，不触碰项目配置。 */
 function handleAssetBrowse(assetRoots, realRoots, requestedDir, { sendJson, sendErrors }) {
-  const resolved = resolveAssetDir(assetRoots, realRoots, requestedDir);
+  const resolved = resolveAssetDir(assetRoots, requestedDir);
   if (!resolved.ok) {
     sendErrors(403, requestedDir ?? undefined, [resolved.message]);
     return;
@@ -384,7 +355,7 @@ function handleAssetBrowse(assetRoots, realRoots, requestedDir, { sendJson, send
       name,
       path: entryPath,
       type: isDir ? 'dir' : 'file',
-      selectable: isFile && ASSET_FILE_EXTENSIONS.has(path.extname(name).toLowerCase()),
+      selectable: isFile && isSelectableAsset(path.extname(name).toLowerCase()),
     };
   }).filter((entry) => entry !== null);
 
@@ -406,7 +377,7 @@ function handleAssetBrowse(assetRoots, realRoots, requestedDir, { sendJson, send
  * @returns {{ok:true, absolutePath:string, path:string}
  *          | {ok:false, status:number, message:string}}
  */
-function resolveAssetFile(assetRoots, realRoots, requestedPath) {
+function resolveAssetFile(assetRoots, requestedPath) {
   const value = requestedPath === null || requestedPath === undefined
     || String(requestedPath).trim() === '' ? '' : String(requestedPath).trim();
 
@@ -420,38 +391,20 @@ function resolveAssetFile(assetRoots, realRoots, requestedPath) {
     return { ok: false, status: 403, message: '素材路径不能包含空字符' };
   }
 
-  // realpath 成功且落在授权根内的命中优先；若文件在所有根下都不存在，退回第一个
-  // 词法命中，让探测步骤报「文件不存在」——那属于探测失败，不是授权失败。
-  let hit = null;
-  let found = null;
-  for (const root of assetRoots) {
-    const absolutePath = path.resolve(root.lexical, value);
-    if (!isInsideRoots([root.lexical], absolutePath)) continue;
-    if (hit === null) hit = { root, absolutePath };
-    try {
-      const realPath = realpathSync(absolutePath);
-      if (!isInsideRoots(realRoots, realPath)) {
-        return {
-          ok: false,
-          status: 403,
-          message: `素材路径越界：${JSON.stringify(value)} 经真实路径解析后不在授权目录内`,
-        };
-      }
-      found = { root, absolutePath };
-      break;
-    } catch {
-      // 该根下不存在这个文件，继续尝试下一个授权根。
-    }
-  }
-  const chosen = found ?? hit;
-  if (chosen === null) {
-    return { ok: false, status: 403, message: `素材路径越界：${JSON.stringify(value)} 不在授权目录内` };
+  // realpath 成功且落在授权根内的命中优先；若所有根下都不存在，退回首个词法命中，
+  // 让探测步骤报「文件不存在」——那属于探测失败，不是授权失败。
+  const resolved = resolveInRoots(assetRoots, value, { fallbackToLexical: true });
+  if (!resolved.ok) {
+    const reason = resolved.reason === 'escape'
+      ? '经真实路径解析后不在授权目录内'
+      : '不在授权目录内';
+    return { ok: false, status: 403, message: `素材路径越界：${JSON.stringify(value)} ${reason}` };
   }
 
   return {
     ok: true,
-    absolutePath: chosen.absolutePath,
-    path: path.relative(chosen.root.lexical, chosen.absolutePath).split(path.sep).join('/'),
+    absolutePath: resolved.absolutePath,
+    path: resolved.relativePath.split(path.sep).join('/'),
   };
 }
 
@@ -465,9 +418,9 @@ function resolveAssetFile(assetRoots, realRoots, requestedPath) {
  * 端点完全不写项目配置——写回仍走编辑器现有的 `saveProject()` → `PUT /api/project`。
  */
 function handleAssetProbe(
-  assetRoots, realRoots, root, requestedAsset, requestedProject, { sendJson, sendErrors },
+  assetRoots, root, requestedAsset, requestedProject, { sendJson, sendErrors },
 ) {
-  const resolved = resolveAssetFile(assetRoots, realRoots, requestedAsset);
+  const resolved = resolveAssetFile(assetRoots, requestedAsset);
   if (!resolved.ok) {
     sendErrors(resolved.status, requestedAsset ?? undefined, [resolved.message]);
     return;
@@ -483,8 +436,9 @@ function handleAssetProbe(
     .split(path.sep).join('/');
 
   const extension = path.extname(resolved.absolutePath).toLowerCase();
+  const kind = classifyAsset(extension);
 
-  if (VIDEO_EXTENSIONS.has(extension)) {
+  if (kind === 'video') {
     let probed;
     try {
       probed = probeVideo(resolved.absolutePath);
@@ -497,7 +451,7 @@ function handleAssetProbe(
   }
 
   // TCX 复用现有解析链，只取写回项目所需的三个统计值，不做 buildMotion。
-  if (TCX_EXTENSIONS.has(extension)) {
+  if (kind === 'tcx') {
     let activity;
     try {
       activity = readTcx(resolved.absolutePath);
@@ -523,17 +477,8 @@ function handleAssetProbe(
  */
 export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   const absoluteRoot = path.resolve(root);
-  const assetRoots = (allowRoots === undefined ? [absoluteRoot] : allowRoots).map((value) => {
-    const lexical = path.resolve(value);
-    let real = lexical;
-    try {
-      real = realpathSync(lexical);
-    } catch {
-      // 授权根可能尚未创建；访问时仍按真实路径复核。
-    }
-    return { lexical, real };
-  });
-  const realRoots = [...new Set(assetRoots.map((entry) => entry.real))];
+  const assetRoots = normalizeRoots(allowRoots === undefined ? [absoluteRoot] : allowRoots);
+  const realRoots = uniqueRealRoots(assetRoots);
   const { isInside } = createPathGuard([absoluteRoot]);
 
   /** 服务进程级单例渲染任务；进程重启即清空，结束后的报告保留到下一次启动。 */
@@ -562,12 +507,16 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     child.stderr.on('data', (chunk) => { stderr += chunk; });
 
     function settle(exitCode, fallbackError) {
-      task.report = stdout;
       task.exitCode = exitCode;
       task.finishedAt = new Date().toISOString();
       if (exitCode === 0) {
+        // 成功报告沿用 stdout（stderr 只可能有「提示」等非报告内容）。
+        task.report = stdout;
         task.status = 'success';
       } else {
+        // 配置 / 画幅校验失败时 CLI 把报告写在 stderr，stdout 可能完全为空；
+        // 两流都 drain 后合并呈现，失败报告才不会变成空字符串。
+        task.report = [stdout.trim(), stderr.trim()].filter(Boolean).join('\n');
         task.status = 'failure';
         task.error = fallbackError || stderr.trim() || `渲染 CLI 以退出码 ${exitCode} 结束`;
       }
@@ -580,7 +529,10 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     });
   }
 
-  /** POST /api/render：先校验项目 / 预设 / 输出，再原子占用单例并启动 CLI。 */
+  /**
+   * POST /api/render：忙检查与原子占用必须 FIRST——在 JSON 解析后、任何校验之前。
+   * 校验拒绝时归还占用并恢复原有任务（上一次的报告不能被清掉）。
+   */
   async function handlePostRender(payload, { sendJson, sendErrors }) {
     let body;
     try {
@@ -594,46 +546,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       return;
     }
 
-    const resolved = resolveProjectPath(absoluteRoot, body.project ?? null);
-    if (!resolved.ok) {
-      sendErrors(resolved.status, body.project, [resolved.message]);
-      return;
-    }
-    if (!existsSync(resolved.absolutePath) || !statSync(resolved.absolutePath).isFile()) {
-      sendErrors(404, resolved.relativePath, [`文件不存在：${resolved.relativePath}`]);
-      return;
-    }
-    let project;
-    try {
-      project = JSON.parse(readFileSync(resolved.absolutePath, 'utf8'));
-    } catch (error) {
-      sendErrors(422, resolved.relativePath, [`project.json 不是合法 JSON：${error.message}`]);
-      return;
-    }
-
-    const preset = typeof body.preset === 'string' ? body.preset.trim() : '';
-    const targets = Array.isArray(project.targetPresets) ? project.targetPresets : [];
-    if (preset === '') {
-      sendErrors(422, resolved.relativePath, ['缺少目标预设：请指定 preset']);
-      return;
-    }
-    if (!targets.includes(preset)) {
-      sendErrors(422, resolved.relativePath, [
-        `目标预设 ${JSON.stringify(preset)} 不属于项目的目标预设集合：${targets.join('、') || '（空）'}`,
-      ]);
-      return;
-    }
-
-    const requestedOut = body.out === undefined || body.out === null || body.out === ''
-      ? project.output?.path
-      : body.out;
-    const out = resolveRenderOut(absoluteRoot, path.dirname(resolved.absolutePath), requestedOut);
-    if (!out.ok) {
-      sendErrors(out.status, resolved.relativePath, [out.message]);
-      return;
-    }
-
-    // 检查与占用之间没有 await：singleton 原子占用；已有 running 任务直接 409、不排队。
+    // 已有 running 任务：直接 409 并带回当前任务；校验非法与否都不重要。
     if (renderTask !== null && renderTask.status === 'running') {
       sendJson(409, {
         ok: false,
@@ -643,25 +556,76 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       return;
     }
 
-    const task = {
-      status: 'running',
-      project: resolved.relativePath,
-      preset,
-      out: out.absolutePath,
-      startedAt: new Date().toISOString(),
-      finishedAt: undefined,
-      exitCode: undefined,
-      report: '',
-    };
-    const accepted = { ...task };
+    // 检查与占用之间没有 await：singleton 原子占用，后到请求立刻看到 running。
+    const previousTask = renderTask;
+    const task = { status: 'running' };
     renderTask = task;
+    const reject = (status, requestedPath, errors) => {
+      renderTask = previousTask;
+      sendErrors(status, requestedPath, errors);
+    };
+
     try {
-      launchRender(task, resolved.absolutePath, out.absolutePath);
+      const resolved = resolveProjectPath(absoluteRoot, body.project ?? null);
+      if (!resolved.ok) {
+        reject(resolved.status, body.project, [resolved.message]);
+        return;
+      }
+      if (!existsSync(resolved.absolutePath) || !statSync(resolved.absolutePath).isFile()) {
+        reject(404, resolved.relativePath, [`文件不存在：${resolved.relativePath}`]);
+        return;
+      }
+      let project;
+      try {
+        project = JSON.parse(readFileSync(resolved.absolutePath, 'utf8'));
+      } catch (error) {
+        reject(422, resolved.relativePath, [`project.json 不是合法 JSON：${error.message}`]);
+        return;
+      }
+
+      const preset = typeof body.preset === 'string' ? body.preset.trim() : '';
+      const targets = Array.isArray(project.targetPresets) ? project.targetPresets : [];
+      if (preset === '') {
+        reject(422, resolved.relativePath, ['缺少目标预设：请指定 preset']);
+        return;
+      }
+      if (!targets.includes(preset)) {
+        reject(422, resolved.relativePath, [
+          `目标预设 ${JSON.stringify(preset)} 不属于项目的目标预设集合：${targets.join('、') || '（空）'}`,
+        ]);
+        return;
+      }
+
+      const requestedOut = body.out === undefined || body.out === null || body.out === ''
+        ? project.output?.path
+        : body.out;
+      const out = resolveRenderOut(absoluteRoot, path.dirname(resolved.absolutePath), requestedOut);
+      if (!out.ok) {
+        reject(out.status, resolved.relativePath, [out.message]);
+        return;
+      }
+
+      Object.assign(task, {
+        project: resolved.relativePath,
+        preset,
+        out: out.absolutePath,
+        startedAt: new Date().toISOString(),
+        finishedAt: undefined,
+        exitCode: undefined,
+        report: '',
+      });
+      const accepted = { ...task };
+      try {
+        launchRender(task, resolved.absolutePath, out.absolutePath);
+      } catch (error) {
+        renderTask = previousTask;
+        throw error;
+      }
+      sendJson(202, { ok: true, task: accepted });
     } catch (error) {
-      renderTask = null;
+      renderTask = previousTask;
       throw error;
     }
-    sendJson(202, { ok: true, task: accepted });
   }
 
   return createServer(async (request, response) => {
@@ -699,7 +663,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
           return;
         }
         handleAssetProbe(
-          assetRoots, realRoots, absoluteRoot,
+          assetRoots, absoluteRoot,
           url.searchParams.get('path'), url.searchParams.get('project'), responder,
         );
         return;
