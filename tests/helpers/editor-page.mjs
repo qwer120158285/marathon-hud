@@ -83,6 +83,12 @@ export async function withEditorPage(t, run) {
     return await run({ cdp, sessionId, url: handle.url });
   } finally {
     await stopChrome({ child, cdp, socket });
-    rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    // 临时 Chrome profile 的清理是尽力而为：受限沙箱可能拒绝成批删除（例如对单轮
+    // 删除数量设阈值），清理失败不应把已经通过的用例判为失败，也不该掩盖断言本身。
+    try {
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {
+      // 遗留的临时目录交给系统清理。
+    }
   }
 }
