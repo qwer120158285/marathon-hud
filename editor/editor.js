@@ -63,6 +63,12 @@ const ui = {
   warnings: document.getElementById('warnings'),
   errors: document.getElementById('errors'),
   consoleErrors: document.getElementById('console-errors'),
+  assetRoots: document.getElementById('asset-roots'),
+  assetDirInput: document.getElementById('asset-dir-input'),
+  assetGo: document.getElementById('asset-go'),
+  assetUp: document.getElementById('asset-up'),
+  assetEntries: document.getElementById('asset-entries'),
+  assetStatus: document.getElementById('asset-status'),
 };
 
 const state = {
@@ -89,6 +95,12 @@ const state = {
   runtimeErrors: [],
   serverErrors: [],
   actionError: null,
+  /** 素材面板：授权根（真实路径）、当前相对目录、表项与只读浏览的结果/错误。 */
+  assetRoots: [],
+  assetDir: '',
+  assetEntries: [],
+  assetStatus: '',
+  assetErrors: [],
 };
 
 const components = () => state.project?.layout?.components ?? [];
@@ -480,6 +492,7 @@ function refresh() {
   renderProjectMeta();
   renderComponentList();
   renderValidation();
+  renderAssets();
   applyScale();
   draw();
 }
@@ -608,6 +621,81 @@ function messageItem(meta, message, isError) {
   item.append(metaLine, document.createTextNode(message));
   if (!isError) item.classList.add('warning');
   return item;
+}
+
+// ---------------------------------------------------------------------------
+// 素材面板：只读浏览授权根目录（#15 / #16 的选择控件插入到本段之后）
+// ---------------------------------------------------------------------------
+
+/** 素材面板的失败只在面板内展示：不弹 toast，也不冒泡成未捕获异常。 */
+function renderAssets() {
+  ui.assetRoots.textContent = state.assetRoots.length > 0
+    ? `授权根目录：${state.assetRoots.join('、')}`
+    : '授权根目录：—';
+
+  ui.assetEntries.replaceChildren(...state.assetEntries.map((entry) => {
+    const item = document.createElement('li');
+    item.className = `asset-entry ${entry.type}`;
+    item.dataset.name = entry.name;
+    item.dataset.path = entry.path;
+    item.dataset.type = entry.type;
+    item.dataset.selectable = String(entry.selectable);
+
+    const name = document.createElement('span');
+    name.className = 'asset-name';
+    name.textContent = entry.name;
+
+    const tag = document.createElement('span');
+    if (entry.type === 'dir') {
+      tag.className = 'asset-tag';
+      tag.textContent = '目录';
+    } else if (entry.selectable) {
+      tag.className = 'asset-tag selectable';
+      tag.textContent = '可选';
+    } else {
+      tag.className = 'asset-tag muted';
+      tag.textContent = '不可选';
+    }
+
+    item.append(name, tag);
+    return item;
+  }));
+
+  ui.assetStatus.classList.toggle('bad', state.assetErrors.length > 0);
+  ui.assetStatus.textContent = state.assetErrors.length > 0
+    ? state.assetErrors.join('；')
+    : state.assetStatus;
+}
+
+/** 异步浏览；所有失败都收进面板状态，保证 consoleErrors 保持为 0。 */
+async function browseAsset(dir) {
+  state.assetErrors = [];
+  state.assetStatus = '浏览中…';
+  renderAssets();
+  try {
+    const response = await fetch(`/api/asset/browse?dir=${encodeURIComponent(dir)}`);
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (!response.ok || body.ok !== true) {
+      state.assetErrors = body.errors ?? [`HTTP ${response.status}`];
+      state.assetEntries = [];
+      state.assetStatus = '';
+    } else {
+      state.assetRoots = body.roots ?? [];
+      state.assetDir = body.dir ?? '';
+      state.assetEntries = body.entries ?? [];
+      state.assetStatus = `${state.assetEntries.length} 项`;
+      // 越权时保留用户输入的路径，方便看清是哪个路径被拒；成功时才同步回真实目录。
+      ui.assetDirInput.value = state.assetDir;
+    }
+  } catch (error) {
+    state.assetErrors = [`浏览请求失败：${error.message}`];
+    state.assetEntries = [];
+    state.assetStatus = '';
+  }
+  renderAssets();
 }
 
 // ---------------------------------------------------------------------------
@@ -824,6 +912,27 @@ ui.save.addEventListener('click', () => {
   saveProject();
 });
 
+ui.assetGo.addEventListener('click', () => {
+  browseAsset(ui.assetDirInput.value.trim());
+});
+
+ui.assetDirInput.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter') return;
+  ui.assetGo.click();
+});
+
+ui.assetUp.addEventListener('click', () => {
+  const { assetDir } = state;
+  const parent = assetDir.includes('/') ? assetDir.slice(0, assetDir.lastIndexOf('/')) : '';
+  browseAsset(parent);
+});
+
+ui.assetEntries.addEventListener('click', (event) => {
+  const item = event.target.closest('li[data-type="dir"]');
+  if (item === null) return;
+  browseAsset(item.dataset.path);
+});
+
 window.addEventListener('resize', () => {
   if (state.project === null) return;
   applyScale();
@@ -869,6 +978,7 @@ async function main() {
   await registerFonts();
   await loadSample();
   await loadProject(state.projectPath);
+  await browseAsset('');
 
   document.body.dataset.editorReady = 'true';
   document.title = 'hud-editor-ready';
