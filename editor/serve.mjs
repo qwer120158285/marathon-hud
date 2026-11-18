@@ -17,6 +17,9 @@ import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
 import { jointValidate } from '../shared/layout.js';
 import { resolvePreset } from '../shared/presets.js';
 
+import { createResponder } from './http-response.mjs';
+import { createPathGuard } from './path-guard.mjs';
+
 /** 仓库根目录（文档根）。 */
 export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -42,29 +45,10 @@ const MIME_TYPES = {
   '.map': 'application/json; charset=utf-8',
 };
 
-/** 统一的 JSON 响应。 */
-function sendJson(response, status, payload) {
-  const body = Buffer.from(JSON.stringify(payload), 'utf8');
-  response.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': body.length,
-    'cache-control': 'no-store',
-  });
-  response.end(body);
-}
-
-/** 错误响应形态：`{ ok: false, path, errors: string[] }`，编辑器直接展示 errors。 */
-function sendErrors(response, status, requestedPath, errors) {
-  sendJson(response, status, { ok: false, path: requestedPath, errors });
-}
-
-/** 判断绝对路径是否落在根目录内（根自身也算）。 */
-function isInsideRoot(root, absolutePath) {
-  return absolutePath === root || absolutePath.startsWith(root + path.sep);
-}
-
 /**
  * 把请求里的项目相对路径解析成绝对路径，并做越界与类型检查。
+ * 越界判定复用共享路径守卫（词法归一化 + realpath 双重检查），
+ * 响应形状与错误文案保持原样，避免影响现有编辑器与测试。
  *
  * @param {string} root 文档根
  * @param {string | null} requested 请求参数 `path`
@@ -72,24 +56,17 @@ function isInsideRoot(root, absolutePath) {
  *          | { ok: false, status: number, message: string }}
  */
 export function resolveProjectPath(root, requested) {
-  const value = requested === null || requested.trim() === '' ? 'project.json' : requested.trim();
-
-  if (path.isAbsolute(value) || /^[a-zA-Z]:[\\/]/.test(value)) {
-    return { ok: false, status: 400, message: `项目路径必须是相对于仓库根的路径，实际为 ${JSON.stringify(value)}` };
+  const resolved = createPathGuard([root]).resolve(requested);
+  if (!resolved.ok) {
+    return resolved;
   }
-  if (value.includes('\0')) {
-    return { ok: false, status: 400, message: '项目路径不能包含空字符' };
-  }
-
-  const absolutePath = path.resolve(root, value);
-  if (!isInsideRoot(root, absolutePath)) {
-    return { ok: false, status: 400, message: `项目路径越界：${JSON.stringify(value)} 不在仓库目录内` };
-  }
-  if (path.extname(absolutePath) !== '.json') {
+  if (path.extname(resolved.absolutePath) !== '.json') {
+    const value = requested === null || requested === undefined || String(requested).trim() === ''
+      ? 'project.json'
+      : String(requested).trim();
     return { ok: false, status: 400, message: `项目路径必须是 .json 文件，实际为 ${JSON.stringify(value)}` };
   }
-
-  return { ok: true, absolutePath, relativePath: path.relative(root, absolutePath) };
+  return resolved;
 }
 
 /** 读取请求体文本；超限或读失败时抛带中文原因的错误。 */
@@ -113,7 +90,7 @@ function readBody(request) {
 }
 
 /** 静态文件响应。 */
-function serveStatic(root, pathname, response) {
+function serveStatic(root, pathname, response, isInside) {
   const target = pathname === '/' ? INDEX_PATH : pathname;
 
   if (!STATIC_PREFIXES.some((prefix) => target.startsWith(prefix))) {
@@ -131,11 +108,11 @@ function serveStatic(root, pathname, response) {
     return;
   }
 
-  if (!isInsideRoot(root, absolutePath) || !existsSync(absolutePath) || !statSync(absolutePath).isFile()) {
-    response.writeHead(!isInsideRoot(root, absolutePath) ? 400 : 404, {
-      'content-type': 'text/plain; charset=utf-8',
-    });
-    response.end(`${!isInsideRoot(root, absolutePath) ? 400 : 404} ${pathname}`);
+  const inside = isInside(absolutePath);
+  if (!inside || !existsSync(absolutePath) || !statSync(absolutePath).isFile()) {
+    const status = inside ? 404 : 400;
+    response.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+    response.end(`${status} ${pathname}`);
     return;
   }
 
@@ -147,15 +124,15 @@ function serveStatic(root, pathname, response) {
 }
 
 /** `/api/project` 的 GET：读取并原样返回。 */
-function handleGetProject(root, requested, response) {
+function handleGetProject(root, requested, { sendJson, sendErrors }) {
   const resolved = resolveProjectPath(root, requested);
   if (!resolved.ok) {
-    sendErrors(response, resolved.status, requested, [resolved.message]);
+    sendErrors(resolved.status, requested, [resolved.message]);
     return;
   }
 
   if (!existsSync(resolved.absolutePath) || !statSync(resolved.absolutePath).isFile()) {
-    sendErrors(response, 404, resolved.relativePath, [`文件不存在：${resolved.relativePath}`]);
+    sendErrors(404, resolved.relativePath, [`文件不存在：${resolved.relativePath}`]);
     return;
   }
 
@@ -163,11 +140,11 @@ function handleGetProject(root, requested, response) {
   try {
     project = JSON.parse(readFileSync(resolved.absolutePath, 'utf8'));
   } catch (error) {
-    sendErrors(response, 422, resolved.relativePath, [`project.json 不是合法 JSON：${error.message}`]);
+    sendErrors(422, resolved.relativePath, [`project.json 不是合法 JSON：${error.message}`]);
     return;
   }
 
-  sendJson(response, 200, { ok: true, path: resolved.relativePath, project });
+  sendJson(200, { ok: true, path: resolved.relativePath, project });
 }
 
 /**
@@ -178,10 +155,10 @@ function handleGetProject(root, requested, response) {
  * 编辑器侧不需要两套展示逻辑。落盘复用 `cli/project.mjs` 的 `saveProject`（临时文件 + rename），
  * 不在 HTTP 层写第二套覆盖式写入。
  */
-async function handlePutProject(root, requested, request, response) {
+async function handlePutProject(root, requested, request, { sendJson, sendErrors }) {
   const resolved = resolveProjectPath(root, requested);
   if (!resolved.ok) {
-    sendErrors(response, resolved.status, requested, [resolved.message]);
+    sendErrors(resolved.status, requested, [resolved.message]);
     return;
   }
 
@@ -189,7 +166,7 @@ async function handlePutProject(root, requested, request, response) {
   try {
     text = await readBody(request);
   } catch (error) {
-    sendErrors(response, 413, resolved.relativePath, [error.message]);
+    sendErrors(413, resolved.relativePath, [error.message]);
     return;
   }
 
@@ -197,13 +174,13 @@ async function handlePutProject(root, requested, request, response) {
   try {
     project = JSON.parse(text);
   } catch (error) {
-    sendErrors(response, 422, resolved.relativePath, [`project.json 不是合法 JSON：${error.message}`]);
+    sendErrors(422, resolved.relativePath, [`project.json 不是合法 JSON：${error.message}`]);
     return;
   }
 
   const errors = validateProject(project, loadSchema());
   if (errors.length > 0) {
-    sendErrors(response, 422, resolved.relativePath, errors);
+    sendErrors(422, resolved.relativePath, errors);
     return;
   }
 
@@ -215,18 +192,18 @@ async function handlePutProject(root, requested, request, response) {
     presets: targetPresets.map((id) => resolvePreset(id)),
   });
   if (!joint.ok) {
-    sendErrors(response, 422, resolved.relativePath, joint.errors.map((error) => error.message));
+    sendErrors(422, resolved.relativePath, joint.errors.map((error) => error.message));
     return;
   }
 
   try {
     saveProject(resolved.absolutePath, project);
   } catch (error) {
-    sendErrors(response, 500, resolved.relativePath, [`写入失败：${error.message}`]);
+    sendErrors(500, resolved.relativePath, [`写入失败：${error.message}`]);
     return;
   }
 
-  sendJson(response, 200, { ok: true, path: resolved.relativePath, project });
+  sendJson(200, { ok: true, path: resolved.relativePath, project });
 }
 
 /**
@@ -235,27 +212,30 @@ async function handlePutProject(root, requested, request, response) {
  */
 export function createEditorServer({ root = REPO_ROOT } = {}) {
   const absoluteRoot = path.resolve(root);
+  const { isInside } = createPathGuard([absoluteRoot]);
 
   return createServer(async (request, response) => {
+    const responder = createResponder(response);
+    const { sendErrors } = responder;
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
 
       if (url.pathname === '/api/project') {
         const requested = url.searchParams.get('path');
         if (request.method === 'GET') {
-          handleGetProject(absoluteRoot, requested, response);
+          handleGetProject(absoluteRoot, requested, responder);
           return;
         }
         if (request.method === 'PUT') {
-          await handlePutProject(absoluteRoot, requested, request, response);
+          await handlePutProject(absoluteRoot, requested, request, responder);
           return;
         }
-        sendErrors(response, 405, requested, [`不支持的请求方法 ${request.method}，只允许 GET / PUT`]);
+        sendErrors(405, requested, [`不支持的请求方法 ${request.method}，只允许 GET / PUT`]);
         return;
       }
 
       if (url.pathname.startsWith('/api/')) {
-        sendErrors(response, 404, undefined, [`没有这个接口：${url.pathname}`]);
+        sendErrors(404, undefined, [`没有这个接口：${url.pathname}`]);
         return;
       }
 
@@ -265,9 +245,9 @@ export function createEditorServer({ root = REPO_ROOT } = {}) {
         return;
       }
 
-      serveStatic(absoluteRoot, url.pathname, response);
+      serveStatic(absoluteRoot, url.pathname, response, isInside);
     } catch (error) {
-      sendErrors(response, 500, undefined, [`服务内部错误：${error.message}`]);
+      sendErrors(500, undefined, [`服务内部错误：${error.message}`]);
     }
   });
 }
