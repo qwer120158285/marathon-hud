@@ -184,6 +184,27 @@ button.primary:hover { background: #2360a6; }
 }
 .message-list .meta { display: block; color: var(--muted); font-size: 11px; margin-bottom: 2px; }
 
+/* 素材面板：目录项沿用既有列表观感，只补可选标记与越权错误态。 */
+#asset-dir-input { flex: 1; min-width: 0; }
+.asset-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.asset-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #0e1520;
+  font-size: 12px;
+}
+.asset-entry.dir { cursor: pointer; }
+.asset-entry.dir:hover { border-color: #3a4c68; }
+.asset-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-tag { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
+.asset-tag.selectable { color: #9bd8b4; }
+#asset-status.bad { color: #ffc9c9; }
+
 .stage {
   position: relative;
   flex: 1;
