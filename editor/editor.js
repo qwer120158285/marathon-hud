@@ -34,8 +34,9 @@ const COMPONENT_LABELS = {
   weather: '天气',
 };
 
-/** 素材面板可直接探测并写回的源视频后缀（TCX 由 #16 接入同一面板）。 */
+/** 素材面板可直接探测并写回的素材后缀。 */
 const VIDEO_ASSET_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm']);
+const TCX_ASSET_EXTENSIONS = new Set(['.tcx']);
 
 
 /** 编辑辅助线颜色（不进入预览像素）。 */
@@ -79,7 +80,9 @@ const ui = {
   assetEntries: document.getElementById('asset-entries'),
   assetStatus: document.getElementById('asset-status'),
   assetSourceVideo: document.getElementById('asset-source-video'),
+  assetSourceTcx: document.getElementById('asset-source-tcx'),
   assetProbeSpec: document.getElementById('asset-probe-spec'),
+  assetProbeTcxSpec: document.getElementById('asset-probe-tcx-spec'),
 };
 
 const state = {
@@ -121,8 +124,9 @@ const state = {
   assetEntries: [],
   assetStatus: '',
   assetErrors: [],
-  /** 最近一次探测到的规格（纯展示；是否被写回以 project.sourceVideo 为准）。 */
+  /** 最近一次探测到的规格（纯展示；是否被写回以 project.sourceVideo / project.tcx 为准）。 */
   assetProbeSpec: '',
+  assetProbeTcxSpec: '',
 };
 
 const components = () => state.project?.layout?.components ?? [];
@@ -179,6 +183,7 @@ async function loadProject(projectPath) {
   state.pixelProbePending = true;
   state.assetErrors = [];
   state.assetProbeSpec = '';
+  state.assetProbeTcxSpec = '';
   ui.projectPath.value = body.path;
 
   refresh();
@@ -791,9 +796,11 @@ function renderAssets() {
   ui.assetRoots.textContent = state.assetRoots.length > 0
     ? `授权根目录：${state.assetRoots.join('、')}`
     : '授权根目录：—';
-  // 当前源视频路径始终来自项目状态，因此载入与保存后都会随 refresh() 一起刷新。
+  // 当前素材路径始终来自项目状态，因此载入与保存后都会随 refresh() 一起刷新。
   ui.assetSourceVideo.textContent = `当前源视频：${state.project?.sourceVideo?.path ?? '—'}`;
+  ui.assetSourceTcx.textContent = `当前运动记录文件（TCX）：${state.project?.tcx?.path ?? '—'}`;
   ui.assetProbeSpec.textContent = state.assetProbeSpec;
+  ui.assetProbeTcxSpec.textContent = state.assetProbeTcxSpec;
 
   ui.assetEntries.replaceChildren(...state.assetEntries.map((entry) => {
     const item = document.createElement('li');
@@ -821,13 +828,18 @@ function renderAssets() {
 
     item.append(name, tag);
 
-    // #16 将在此处为可选的 TCX 文件加入「选为运动记录文件」按钮。
     const dot = entry.name.lastIndexOf('.');
     const extension = dot < 0 ? '' : entry.name.slice(dot).toLowerCase();
-    if (entry.type === 'file' && entry.selectable && VIDEO_ASSET_EXTENSIONS.has(extension)) {
-      const probe = actionButton('probe-video', '选择/探测');
-      probe.className = 'asset-action';
-      item.append(probe);
+    if (entry.type === 'file' && entry.selectable) {
+      if (VIDEO_ASSET_EXTENSIONS.has(extension)) {
+        const probe = actionButton('probe-video', '选择/探测');
+        probe.className = 'asset-action';
+        item.append(probe);
+      } else if (TCX_ASSET_EXTENSIONS.has(extension)) {
+        const probe = actionButton('probe-tcx', '选择/探测');
+        probe.className = 'asset-action';
+        item.append(probe);
+      }
     }
     return item;
   }));
@@ -917,6 +929,62 @@ async function probeAssetVideo(entryPath) {
       return;
     }
     state.assetStatus = `已写入源视频：${body.relativePath}`;
+    renderAssets();
+  } catch (error) {
+    state.assetErrors = [`探测请求失败：${error.message}`];
+    state.assetStatus = '';
+    renderAssets();
+  }
+}
+
+/**
+ * 选中运动记录文件（TCX）：探测统计 → 展示 → 写回 state.project.tcx → 复用 saveProject() 落盘。
+ * 与视频一致：saveProject() 返回 false 时把 tcx 精确回滚到写回前的值，
+ * 让「当前运动记录文件（TCX）」与磁盘配置保持一致；端点只读，探测失败天然不改盘。
+ */
+async function probeAssetTcx(entryPath) {
+  if (state.project === null) return;
+
+  state.assetErrors = [];
+  state.assetStatus = '探测中…';
+  renderAssets();
+
+  try {
+    const url = `/api/asset/probe?path=${encodeURIComponent(entryPath)}`
+      + `&project=${encodeURIComponent(state.projectPath)}`;
+    const response = await fetch(url);
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (!response.ok || body.ok !== true) {
+      state.assetErrors = body.errors ?? [`HTTP ${response.status}`];
+      state.assetStatus = '';
+      renderAssets();
+      return;
+    }
+
+    const { probed } = body;
+    state.assetProbeTcxSpec = `距离：${probed.distanceMeters} m`
+      + ` · 采样点：${probed.trackpoints} · Lap：${probed.laps}`;
+
+    const snapshot = state.project.tcx;
+    state.project = {
+      ...state.project,
+      tcx: {
+        path: body.relativePath,
+        distanceMeters: probed.distanceMeters,
+        trackpoints: probed.trackpoints,
+        laps: probed.laps,
+      },
+    };
+    const saved = await saveProject();
+    if (!saved) {
+      state.project = { ...state.project, tcx: snapshot };
+      renderAssets();
+      return;
+    }
+    state.assetStatus = `已写入运动记录文件（TCX）：${body.relativePath}`;
     renderAssets();
   } catch (error) {
     state.assetErrors = [`探测请求失败：${error.message}`];
@@ -1167,6 +1235,11 @@ ui.assetEntries.addEventListener('click', (event) => {
   if (action === 'probe-video') {
     const item = event.target.closest('li[data-path]');
     if (item !== null) probeAssetVideo(item.dataset.path);
+    return;
+  }
+  if (action === 'probe-tcx') {
+    const item = event.target.closest('li[data-path]');
+    if (item !== null) probeAssetTcx(item.dataset.path);
     return;
   }
   if (action !== undefined) return;

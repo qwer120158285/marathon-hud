@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import { probeVideo } from '../cli/ffprobe.mjs';
 import { loadSchema, validateProject } from '../cli/project.mjs';
+import { readTcx } from '../data/tcx.mjs';
 import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
 import { findChrome, launchChrome } from './golden-browser.mjs';
 import { makeVideo } from './helpers/video.mjs';
@@ -311,6 +312,106 @@ test(
       }))()`,
       (value) => /保存已拒绝/.test(value?.summary ?? ''), '保存被拒提示');
       assert.match(rejected.source, /assets\/run\.mp4/);
+      assert.match(rejected.errors.join('\n'), /bilibili-landscape/);
+      assert.equal(rejected.consoleErrors, '0');
+      assert.equal(readFileSync(overflow, 'utf8'), overflowBefore);
+    });
+  },
+);
+
+// ---------------------------------------------------------------------------
+// 浏览器冒烟：点击运动记录文件（TCX）条目 → 展示统计 → 写回磁盘 → 保存被拒时回滚
+// ---------------------------------------------------------------------------
+
+test(
+  '浏览器：点击 TCX 条目显示统计并写回磁盘；保存被拒时 TCX 路径回滚',
+  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false },
+  async (t) => {
+    const dir = path.join(REPO_ROOT, 'out', `editor-probe-tcx-${process.pid}`);
+    mkdirSync(dir, { recursive: true });
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    const tcx = path.join(dir, 'run.tcx');
+    copyFileSync(path.join(REPO_ROOT, 'activity_662602587.tcx'), tcx);
+    const expectedActivity = readTcx(tcx);
+
+    const projectFile = path.join(dir, 'tcx-project.json');
+    const project = JSON.parse(VALID_PROJECT);
+    project.tcx = { path: './original.tcx', distanceMeters: 1, trackpoints: 1, laps: 1 };
+    writeFileSync(projectFile, JSON.stringify(project, null, 2));
+    const relativeProject = path.relative(REPO_ROOT, projectFile).split(path.sep).join('/');
+    const relativeDir = path.relative(REPO_ROOT, dir).split(path.sep).join('/');
+
+    await withEditorPage(t, async ({ cdp, sessionId }) => {
+      // 载入临时项目，素材面板应显示当前 TCX 路径。
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('project-path').value = ${JSON.stringify(relativeProject)};
+        document.getElementById('load').click();
+        return true;
+      })()`);
+      await waitFor(cdp, sessionId, 'document.getElementById("asset-source-tcx").textContent',
+        (value) => /original\.tcx/.test(value ?? ''), '素材面板显示当前 TCX');
+
+      // 浏览临时目录，点选 TCX 条目。
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('asset-dir-input').value = ${JSON.stringify(relativeDir)};
+        document.getElementById('asset-go').click();
+        return true;
+      })()`);
+      await waitFor(cdp, sessionId,
+        '!!document.querySelector(\'#asset-entries li[data-name="run.tcx"] button[data-action="probe-tcx"]\')',
+        (value) => value === true, 'TCX 条目出现探测按钮');
+
+      await evaluate(cdp, sessionId,
+        'document.querySelector(\'#asset-entries li[data-name="run.tcx"] button[data-action="probe-tcx"]\').click()');
+
+      const success = await waitFor(cdp, sessionId, `(() => ({
+        spec: document.getElementById('asset-probe-tcx-spec').textContent,
+        tcx: document.getElementById('asset-source-tcx').textContent,
+        summary: document.getElementById('validation-summary').textContent,
+        consoleErrors: document.body.dataset.consoleErrors,
+      }))()`,
+      (value) => /4828/.test(value?.spec ?? '') && /run\.tcx/.test(value?.tcx ?? ''),
+      'TCX 统计与写回后的路径');
+      assert.match(success.spec, /距离/);
+      assert.match(success.spec, /采样点/);
+      assert.match(success.spec, /Lap/);
+      assert.match(success.spec, /19/);
+      assert.match(success.summary, /已保存/);
+      assert.equal(success.consoleErrors, '0');
+
+      const saved = JSON.parse(readFileSync(projectFile, 'utf8'));
+      assert.deepEqual(validateProject(saved, loadSchema()), []);
+      assert.equal(saved.tcx.path, 'run.tcx');
+      assert.equal(saved.tcx.distanceMeters, expectedActivity.totalDistanceM);
+      assert.equal(saved.tcx.trackpoints, expectedActivity.trackpointCount);
+      assert.equal(saved.tcx.laps, expectedActivity.laps.length);
+
+      // 载入布局越界项目：写回会被联合校验拒绝，界面回滚到上次成功保存的配置。
+      const overflow = path.join(REPO_ROOT, 'tests/fixtures/project.landscape-overflow.json');
+      const overflowBefore = readFileSync(overflow, 'utf8');
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('project-path').value = 'tests/fixtures/project.landscape-overflow.json';
+        document.getElementById('load').click();
+        document.getElementById('asset-go').click();
+        return true;
+      })()`);
+      await waitFor(cdp, sessionId, 'document.getElementById("asset-source-tcx").textContent',
+        (value) => /activity_662602587\.tcx/.test(value ?? ''), '越界项目载入后 TCX 行刷新');
+      await waitFor(cdp, sessionId,
+        '!!document.querySelector(\'#asset-entries li[data-name="run.tcx"] button[data-action="probe-tcx"]\')',
+        (value) => value === true, '越界项目下 TCX 条目出现探测按钮');
+
+      await evaluate(cdp, sessionId,
+        'document.querySelector(\'#asset-entries li[data-name="run.tcx"] button[data-action="probe-tcx"]\').click()');
+      const rejected = await waitFor(cdp, sessionId, `(() => ({
+        tcx: document.getElementById('asset-source-tcx').textContent,
+        summary: document.getElementById('validation-summary').textContent,
+        errors: [...document.querySelectorAll('#errors li')].map((li) => li.textContent),
+        consoleErrors: document.body.dataset.consoleErrors,
+      }))()`,
+      (value) => /保存已拒绝/.test(value?.summary ?? ''), 'TCX 保存被拒提示');
+      assert.match(rejected.tcx, /activity_662602587\.tcx/);
       assert.match(rejected.errors.join('\n'), /bilibili-landscape/);
       assert.equal(rejected.consoleErrors, '0');
       assert.equal(readFileSync(overflow, 'utf8'), overflowBefore);

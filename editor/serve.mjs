@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
 import { probeVideo } from '../cli/ffprobe.mjs';
+import { readTcx } from '../data/tcx.mjs';
 import { jointValidate } from '../shared/layout.js';
 import { resolvePreset } from '../shared/presets.js';
 
@@ -42,8 +43,9 @@ const RENDER_CLI = path.join(REPO_ROOT, 'cli/render.mjs');
 /** 素材面板认为「可选」的素材后缀：源视频与运动记录文件（TCX）。 */
 const ASSET_FILE_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm', '.tcx']);
 
-/** 探测端点已实现的素材类型；TCX 由后续票在同一端点接入。 */
+/** 探测端点已实现的素材类型：源视频与运动记录文件（TCX）共用同一端点。 */
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.webm']);
+const TCX_EXTENSIONS = new Set(['.tcx']);
 
 /**
  * 从启动参数解析可重复的 `--allow-root <目录>`，统一解析为真实路径。
@@ -456,7 +458,8 @@ function resolveAssetFile(assetRoots, realRoots, requestedPath) {
 /**
  * `GET /api/asset/probe`：只读探测授权根内的素材，返回规格与相对项目配置的路径。
  *
- * 规格直接复用 `cli/ffprobe.mjs` 的 `probeVideo`，服务端不另造一套探测实现；
+ * 规格直接复用 `cli/ffprobe.mjs` 的 `probeVideo` 与 `data/tcx.mjs` 的 `readTcx`，
+ * 服务端不另造一套探测实现；
  * `relativePath` 以「当前项目配置所在目录」为基准（项目路径由 `project` 查询参数给出，
  * 缺省 `project.json`），允许向上回退，因此素材可以来自仓库之外的授权根。
  * 端点完全不写项目配置——写回仍走编辑器现有的 `saveProject()` → `PUT /api/project`。
@@ -481,7 +484,6 @@ function handleAssetProbe(
 
   const extension = path.extname(resolved.absolutePath).toLowerCase();
 
-  // #16 将在此处加入 TCX 探测分支：同一个端点、同一套路径守卫，仅规格字段不同。
   if (VIDEO_EXTENSIONS.has(extension)) {
     let probed;
     try {
@@ -491,6 +493,24 @@ function handleAssetProbe(
       return;
     }
     sendJson(200, { ok: true, path: resolved.path, relativePath, kind: 'video', probed });
+    return;
+  }
+
+  // TCX 复用现有解析链，只取写回项目所需的三个统计值，不做 buildMotion。
+  if (TCX_EXTENSIONS.has(extension)) {
+    let activity;
+    try {
+      activity = readTcx(resolved.absolutePath);
+    } catch (error) {
+      sendErrors(422, resolved.path, [`运动记录文件（TCX）探测失败：${error.message}`]);
+      return;
+    }
+    const probed = {
+      distanceMeters: activity.totalDistanceM,
+      trackpoints: activity.trackpointCount,
+      laps: activity.laps.length,
+    };
+    sendJson(200, { ok: true, path: resolved.path, relativePath, kind: 'tcx', probed });
     return;
   }
 
