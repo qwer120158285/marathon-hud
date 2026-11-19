@@ -55,15 +55,16 @@ export const METRICS_CARD = {
 export const ROUTE = {
   /** 轨迹到组件矩形四边的内边距。 */
   padding: 18,
-  /** 完整路线（整场不变，属于静态层）。 */
+  /** 完整路线（整场不变，属于静态层）：未完成部分低对比，让已完成段跳出来。 */
   lineWidth: 4,
-  baseColor: 'rgba(255, 255, 255, 0.42)',
-  /** 已完成的一段（每帧变化，属于动态层）。 */
+  baseColor: 'rgba(255, 255, 255, 0.28)',
+  /** 已完成的一段（每帧变化，属于动态层）：亮绿，一眼看出跑过的轨迹。 */
   doneWidth: 5,
-  doneColor: '#FFFFFF',
-  /** 方向箭头：沿当前行进方向的三角形。 */
+  doneColor: '#2ECC71',
+  /** 方向箭头：沿当前行进方向的三角形，红色与绿色轨迹明确区分。 */
   arrowLength: 18,
   arrowWidth: 14,
+  arrowColor: '#FF4D4F',
 };
 
 /** 进度组件在 1080 短边下的样式。 */
@@ -168,6 +169,7 @@ export function resolveTheme(preset) {
       doneColor: ROUTE.doneColor,
       arrowLength: px(ROUTE.arrowLength),
       arrowWidth: px(ROUTE.arrowWidth),
+      arrowColor: ROUTE.arrowColor,
     },
     progress: {
       paddingX: px(PROGRESS_CARD.paddingX),
