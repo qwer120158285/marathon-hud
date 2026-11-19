@@ -96,18 +96,48 @@ function parseLap(openTag, body) {
 }
 
 /**
+ * 规范化采样点（GLOSSARY：采样点）。时间 `tMs` 相对活动首点；缺失指标保留 null。
+ * @typedef {object} Sample
+ * @property {number} tMs 相对活动首点的毫秒偏移
+ * @property {number|null} distanceM 累计距离（米）
+ * @property {number|null} speedMps 速度（米/秒）
+ * @property {number|null} heartRateBpm 心率
+ * @property {number|null} cadenceSpm 双脚步频（已 ×2）
+ * @property {number|null} altitudeM 海拔（米）
+ * @property {number|null} powerWatts 功率
+ * @property {number|null} lat 纬度，GPS 缺失为 null
+ * @property {number|null} lon 经度，GPS 缺失为 null
+ */
+
+/**
+ * Lap 分段：`startTimeMs` / `distanceM` 相对活动起点。
+ * @typedef {object} Lap
+ * @property {number} index
+ * @property {number|null} startTimeMs
+ * @property {number|null} durationMs
+ * @property {number|null} distanceM
+ * @property {number} startDistanceM
+ */
+
+/**
+ * 整场活动数据契约（GLOSSARY：ActivityData）。`parseTcx` / `readTcx` 的产物，
+ * 由数据层规范化产生，供渲染端读取；只在此处命名，不引入运行时对象或类型文件。
+ * @typedef {object} ActivityData
+ * @property {string} startTimeUtc 首个 Trackpoint 的 UTC 时间（ISO 8601）
+ * @property {number} durationMs 活动时长
+ * @property {number} totalDistanceM 活动总距离（米）
+ * @property {number} trackpointCount 原始 Trackpoint 数
+ * @property {number} duplicateTimestamps 去重掉的重复时间戳数
+ * @property {Sample[]} samples 规范化采样点
+ * @property {Lap[]} laps Lap 分段
+ * @property {{ lapIndex: number, distanceM: number }[]} kmMarkers 公里刻度
+ * @property {object} availability 各指标可用性
+ */
+
+/**
  * 解析 TCX 文本。
  * @param {string} xml
- * @returns {{
- *   startTimeUtc: string,
- *   durationMs: number,
- *   totalDistanceM: number,
- *   trackpointCount: number,
- *   duplicateTimestamps: number,
- *   samples: object[],
- *   laps: object[],
- *   kmMarkers: object[],
- * }}
+ * @returns {ActivityData}
  */
 export function parseTcx(xml) {
   if (typeof xml !== 'string' || xml.trim() === '') {
@@ -219,7 +249,7 @@ function deriveKmMarkers(laps) {
 /**
  * 读取并解析 TCX 文件。
  * @param {string} filePath
- * @returns {ReturnType<typeof parseTcx>}
+ * @returns {ActivityData}
  */
 export function readTcx(filePath) {
   let xml;
