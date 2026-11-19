@@ -6,7 +6,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
@@ -74,6 +74,31 @@ async function waitTerminal(server, timeoutMs = 90000) {
     await new Promise((resolve) => { setTimeout(resolve, 250); });
   }
   throw new Error(`渲染任务未在 ${timeoutMs} ms 内结束：${JSON.stringify(latest)}`);
+}
+
+/** 仓库 out/ 下服务自建的临时进度目录名；用于断言按任务清理。 */
+function progressTempDirs() {
+  return readdirSync(OUT_BASE).filter((name) => name.startsWith('render-progress-'));
+}
+
+/** 进度快照是 #24 的完整三阶段结构；这里只校验机器可读契约的字段与取值范围。 */
+function assertProgressSnapshot(snapshot, label) {
+  assert.equal(snapshot.type, 'progress', `${label}：type`);
+  assert.ok(
+    ['hud-frame', 'ffmpeg-encode', 'done'].includes(snapshot.stage),
+    `${label}：stage 取值越界：${snapshot.stage}`,
+  );
+  assert.equal(typeof snapshot.hud.currentFrame, 'number', `${label}：hud.currentFrame`);
+  assert.equal(typeof snapshot.hud.totalFrames, 'number', `${label}：hud.totalFrames`);
+  assert.ok(snapshot.hud.currentFrame <= snapshot.hud.totalFrames, `${label}：帧数不得超过总数`);
+  assert.equal(typeof snapshot.hud.pct, 'number', `${label}：hud.pct`);
+  assert.equal(typeof snapshot.ffmpeg.processedTimeMs, 'number', `${label}：ffmpeg.processedTimeMs`);
+  assert.equal(typeof snapshot.ffmpeg.totalTimeMs, 'number', `${label}：ffmpeg.totalTimeMs`);
+  assert.equal(typeof snapshot.ffmpeg.pct, 'number', `${label}：ffmpeg.pct`);
+  assert.ok(
+    Number.isFinite(snapshot.overallPct) && snapshot.overallPct >= 0 && snapshot.overallPct <= 100,
+    `${label}：overallPct 应在 0–100，实际 ${snapshot.overallPct}`,
+  );
 }
 
 test('GET /api/render 在无任务时返回 task:null', async (t) => {
@@ -288,4 +313,106 @@ test('输出路径含 .. 但最终落在仓库内时接受并成功出片', { ti
     assert.equal(finished.exitCode, 0);
     assert.ok(existsSync(started.body.task.out));
   });
+});
+
+test('任务携带可选 progress 快照：服务端取值单调不减，成功为 done/100，临时进度文件按任务清理', { timeout: 180000 }, async (t) => {
+  const video = makeVideo({
+    key: 'render-task-progress', width: 1080, height: 1920, seconds: 3, color: '0x2E8B57',
+  });
+  const root = renderRoot(t, { video });
+  const before = progressTempDirs();
+
+  await withServer(t, { root }, async (server) => {
+    const started = await postRender(server, {
+      project: 'project.json', preset: 'douyin-portrait', out: './out/progress.mp4',
+    });
+    assert.equal(started.status, 202);
+    assert.equal('progress' in started.body.task, false, '刚启动的任务不该带任何旧进度快照');
+
+    const observations = [];
+    const deadline = Date.now() + 150000;
+    let latest = null;
+    while (Date.now() < deadline) {
+      latest = (await getRender(server)).body.task;
+      if (latest?.progress) observations.push({ status: latest.status, snapshot: latest.progress });
+      if (latest !== null && latest.status !== 'running') break;
+      await new Promise((resolve) => { setTimeout(resolve, 60); });
+    }
+
+    assert.equal(latest.status, 'success', `任务未成功结束：${JSON.stringify(latest)}`);
+    assert.equal(latest.exitCode, 0);
+    assert.ok(
+      observations.some((entry) => entry.status === 'running'),
+      '轮询应在运行中读到至少一份进度快照（进度字段不是只在终态才出现）',
+    );
+
+    let previousPct = -1;
+    for (const { status, snapshot } of observations) {
+      assertProgressSnapshot(snapshot, `status=${status}`);
+      assert.ok(
+        snapshot.overallPct >= previousPct,
+        `服务端返回的 overallPct 不得倒退：${previousPct} → ${snapshot.overallPct}`,
+      );
+      previousPct = snapshot.overallPct;
+      if (status === 'running') {
+        assert.ok(
+          snapshot.overallPct < 100 || snapshot.stage === 'done',
+          `运行中不得提前展示 100%（只有 done 事件可以）：${JSON.stringify(snapshot)}`,
+        );
+      }
+    }
+
+    assert.equal(latest.progress?.stage, 'done');
+    assert.equal(latest.progress?.overallPct, 100);
+    assert.equal(latest.progress?.hud.pct, 100);
+  });
+
+  assert.deepEqual(
+    progressTempDirs().filter((name) => !before.includes(name)),
+    [],
+    '成功任务必须清理自己创建的临时进度目录',
+  );
+});
+
+test('失败任务也清理临时进度目录；新任务不继承上一次渲染的 done 快照', { timeout: 180000 }, async (t) => {
+  const video = makeVideo({
+    key: 'render-task-progress-isolation', width: 1080, height: 1920, seconds: 2, color: '0x2E8B57',
+  });
+  const root = renderRoot(t, { video, presetIds: ['douyin-portrait', 'bilibili-landscape'] });
+  const before = progressTempDirs();
+  const leftover = () => progressTempDirs().filter((name) => !before.includes(name));
+
+  await withServer(t, { root }, async (server) => {
+    // 第一次成功：终态带有 done/100 快照。
+    const first = await postRender(server, {
+      project: 'project.json', preset: 'douyin-portrait', out: './out/first.mp4',
+    });
+    assert.equal(first.status, 202);
+    const firstDone = (await waitTerminal(server)).task;
+    assert.equal(firstDone.status, 'success');
+    assert.equal(firstDone.progress?.stage, 'done');
+    assert.equal(firstDone.progress?.overallPct, 100);
+    assert.deepEqual(leftover(), [], '成功任务应清理临时进度目录');
+
+    // 第二次：画幅不符，快速失败；启动响应里绝不能带上一任务的 done 快照。
+    const second = await postRender(server, {
+      project: 'project.json', preset: 'bilibili-landscape', out: './out/second.mp4',
+    });
+    assert.equal(second.status, 202);
+    assert.equal(
+      'progress' in second.body.task,
+      false,
+      `新任务不得继承上一次渲染的进度：${JSON.stringify(second.body.task.progress)}`,
+    );
+
+    const failed = (await waitTerminal(server)).task;
+    assert.equal(failed.status, 'failure');
+    assert.equal(failed.exitCode, 2);
+    if (failed.progress !== undefined) {
+      assert.notEqual(failed.progress.stage, 'done', '失败任务不得出现 done 阶段');
+      assert.ok(failed.progress.overallPct < 100, '失败任务不得出现 100%');
+    }
+  });
+
+  assert.deepEqual(leftover(), [], '失败任务也必须清理临时进度目录');
 });
