@@ -23,7 +23,7 @@ import {
 } from './helpers/render-task.mjs';
 import { makeVideo } from './helpers/video.mjs';
 
-test('任务携带可选 progress 快照：服务端取值单调不减，成功为 done/100，临时进度文件按任务清理', { timeout: 180000 }, async (t) => {
+test('任务携带可选 progress 快照：快照单调不减，成功为 done/100，临时进度文件按任务清理', { timeout: 180000 }, async (t) => {
   const video = makeVideo({
     key: 'render-task-progress', width: 1080, height: 1920, seconds: 3, color: '0x2E8B57',
   });
