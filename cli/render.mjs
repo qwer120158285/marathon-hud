@@ -341,6 +341,8 @@ async function renderVideo({ args, loaded }) {
     totalFrames,
     codec: project.output?.codec ?? 'libx264',
     pixFmt: project.output?.pixFmt ?? 'yuv420p',
+    crf: project.output?.crf ?? 19,
+    preset: project.output?.preset ?? 'medium',
   });
 
   const ffmpeg = startFfmpeg({

@@ -11,7 +11,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -253,6 +253,45 @@ test('--out 覆盖 output.path，报告里给出实际写出的路径', { timeou
     assertDecodable(custom);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('output.crf / output.preset 进入 FFmpeg 参数：高 CRF + ultrafast 成片明显小于默认档', { timeout: 180000 }, async () => {
+  const videoPath = makeVideo({
+    key: 'e2e-encode-config',
+    width: PRESET.width,
+    height: PRESET.height,
+    seconds: 1,
+    fps: 30,
+    color: '0x2E8B57',
+  });
+  const baseline = makeProject({ videoPath });
+  const custom = makeProject({
+    videoPath,
+    mutate: (project) => {
+      project.output.crf = 51;
+      project.output.preset = 'ultrafast';
+    },
+  });
+
+  try {
+    const baselineRun = await runCliAsync(['--project', baseline.projectPath, '--preset', 'douyin-portrait']);
+    assert.equal(baselineRun.code, 0, baselineRun.stderr);
+    const customRun = await runCliAsync(['--project', custom.projectPath, '--preset', 'douyin-portrait']);
+    assert.equal(customRun.code, 0, customRun.stderr);
+
+    const baselineBytes = statSync(baseline.outputPath).size;
+    const customBytes = statSync(custom.outputPath).size;
+    // 期望方向来自编码语义（更高 CRF + 更快档位 → 更小体积），与实现无关；
+    // 若配置没有进入 FFmpeg 参数，两次渲染会逐字节相同（比值 1）。
+    assert.ok(
+      customBytes < baselineBytes * 0.8,
+      `自定义 CRF 的成片没有变小：默认 ${baselineBytes} B，CRF 51/ultrafast ${customBytes} B`,
+    );
+    assertDecodable(custom.outputPath);
+  } finally {
+    rmSync(baseline.dir, { recursive: true, force: true });
+    rmSync(custom.dir, { recursive: true, force: true });
   }
 });
 

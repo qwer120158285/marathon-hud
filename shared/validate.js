@@ -3,7 +3,7 @@
  *
  * 只实现 docs/schema/project.schema.json 用到的子集：type / const / enum / required /
  * properties / additionalProperties / items / minItems / uniqueItems / minLength /
- * minimum / exclusiveMinimum / $ref（仅同文档 `#/$defs/...`）。
+ * minimum / maximum / exclusiveMinimum / $ref（仅同文档 `#/$defs/...`）。
  * 不引入 ajv 等运行时依赖；Schema 文件本身是契约，只能用真实文件驱动。
  */
 
@@ -48,6 +48,10 @@ function visit(value, schema, path, root, errors) {
 
   if (typeof value === 'number' && schema.minimum !== undefined && value < schema.minimum) {
     errors.push(`${pathLabel(path)} 不能小于 ${schema.minimum}，实际为 ${formatValue(value)}`);
+  }
+
+  if (typeof value === 'number' && schema.maximum !== undefined && value > schema.maximum) {
+    errors.push(`${pathLabel(path)} 不能大于 ${schema.maximum}，实际为 ${formatValue(value)}`);
   }
 
   if (
