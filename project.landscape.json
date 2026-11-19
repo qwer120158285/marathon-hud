@@ -53,6 +53,16 @@
         "rowSpan": 5,
         "zIndex": 2,
         "visible": true
+      },
+      {
+        "id": "time",
+        "anchor": "top-right",
+        "col": 2,
+        "row": 10,
+        "colSpan": 8,
+        "rowSpan": 3,
+        "zIndex": 2,
+        "visible": false
       }
     ]
   },

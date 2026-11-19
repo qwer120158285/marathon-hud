@@ -7,7 +7,8 @@
  * 结构：
  * - `prepareStatic` 预绘一次静态层（底板、标签、单位、完整路线、进度轨道与刻度）到离屏位图，并返回绘制计划；
  * - `drawFrame` 每帧只做一次 `drawImage` 合成 + 只画会变的部分（数值、路线高亮与箭头、进度填充）；
- * - `DRAWERS` 按组件 id 分派；weather 是纯静态覆盖（整场不变，`dynamic` 恒为空）。
+ * - `DRAWERS` 按组件 id 分派；weather 是纯静态覆盖（整场不变，`dynamic` 恒为空），
+ *   time 的两个读数每帧由当前快照的 `tMs` 与活动起始 UTC 现算。
  */
 import {
   isBottomAnchor,
@@ -21,6 +22,7 @@ import {
   weatherPhrase,
 } from './weather.js';
 import { shouldRender } from './policy.js';
+import { formatElapsedHms, wallClockAt } from './time.js';
 
 /** 数字等宽检测：只有阿拉伯数字按固定步进，冒号 / 小数点仍用字形自身宽度。 */
 function isDigit(char) {
@@ -851,6 +853,92 @@ function planWeather(ctx, { preset, component, activity, weatherSnapshot, timezo
 }
 
 /**
+ * 时间组件：同一块显示墙钟与已用时间（GLOSSARY「墙钟」）。
+ *
+ * 两个时间都从同一份运动指标快照派生：墙钟 = `activity.startTimeUtc + metrics.tMs`
+ * 再按工程时区格式化，已用时间 = `metrics.tMs`；绝不使用渲染机器的当前时间。
+ * 缺可靠起始时间或相对时间时整块不画（数据可用性门控）。
+ */
+function planTime(ctx, { preset, component, metrics, activity, timezone }) {
+  if (component.visible !== true) return null;
+
+  const tz = timezone ?? DEFAULT_TIMEZONE;
+  const startTimeUtc = activity?.startTimeUtc;
+  // 标签与取值一一对应；两个时间同源，行的顺序即绘制顺序。
+  const rows = [
+    { rowId: 'wallClock', label: 'CLOCK', compute: (frame) => wallClockAt(startTimeUtc, frame?.tMs, tz) },
+    { rowId: 'elapsed', label: 'ELAPSED', compute: (frame) => formatElapsedHms(frame?.tMs) },
+  ];
+
+  const theme = resolveTheme(preset);
+  const style = theme.time;
+  const rect = resolveComponentRect(component, preset);
+  const valueLine = Math.round(style.value.size * style.value.lineHeight);
+
+  // 数据可用性门控：起始 UTC 与相对时间缺一不可，缺了就整块不画（连底板一起），
+  // 绝不退回渲染机器的当前时间，也不把缺值画成 00:00:00。
+  const values = rows.map((row) => row.compute(metrics));
+  if (values.some((value) => value === null)) return null;
+
+  const panelHeight = style.paddingY * 2 + rows.length * valueLine + (rows.length - 1) * style.rowGap;
+
+  if (panelHeight > rect.height) {
+    throw new Error(
+      `组件 ${component.id} 的矩形高 ${rect.height} px 容不下时间卡`
+        + `（需要 ${panelHeight} px），请增大 rowSpan`,
+    );
+  }
+
+  const panel = {
+    x: rect.x,
+    y: isBottomAnchor(component.anchor) ? rect.y + rect.height - panelHeight : rect.y,
+    width: rect.width,
+    height: panelHeight,
+  };
+
+  const labelFont = fontString(style.label);
+  const valueFont = fontString(style.value);
+
+  // 两个标签长短不同，取值统一排在最长标签之后：两行数字左对齐，读数不跳动。
+  ctx.font = labelFont;
+  const labelWidth = Math.max(...rows.map((row) => measureTabularText(ctx, row.label)));
+  const valueX = panel.x + style.paddingX + labelWidth + style.labelValueGap;
+
+  ctx.font = valueFont;
+  const valueTabular = tabularMetrics(ctx);
+  const textX = panel.x + style.paddingX;
+
+  const staticTexts = [];
+  const dynamic = [];
+
+  rows.forEach((row, index) => {
+    const rowTop = panel.y + style.paddingY + index * (valueLine + style.rowGap);
+    const baseline = rowTop + Math.round(style.value.size * style.ascentRatio);
+
+    staticTexts.push({ text: row.label, font: labelFont, color: COLORS.label, x: textX, baseline });
+    dynamic.push({
+      rowId: row.rowId,
+      compute: row.compute,
+      font: valueFont,
+      color: COLORS.value,
+      x: valueX,
+      baseline,
+      // 规划期的取值只用于排版与关键区域，逐帧由 compute 从当前快照现算。
+      value: values[index],
+      tabular: valueTabular,
+    });
+  });
+
+  return {
+    componentId: component.id,
+    rect,
+    panel: { ...panel, radius: theme.radius, strokeWidth: theme.strokeWidth },
+    staticTexts,
+    dynamic,
+  };
+}
+
+/**
  * 按组件 id 分派。
  * 未列出的组件一律跳过（没有绘制实现就不画）。
  */
@@ -859,6 +947,7 @@ const DRAWERS = {
   route: planRoute,
   progress: planProgress,
   weather: planWeather,
+  time: planTime,
 };
 
 /** 绘制顺序：`zIndex` 小的先画（ADR 0005：层级由布局显式给出）。 */
@@ -963,7 +1052,11 @@ export function drawFrame(ctx, { preset, metrics, static: staticLayer }) {
   ctx.textBaseline = 'alphabetic';
   for (const item of staticLayer.plan) {
     for (const entry of item.dynamic) {
-      const value = entry.format(metrics?.[entry.field]);
+      // 时间类取值由多个字段派生（起始 UTC + tMs），用 compute 从当前快照现算；
+      // 其余数值直接格式化快照字段。
+      const value = entry.compute === undefined
+        ? entry.format(metrics?.[entry.field])
+        : entry.compute(metrics);
       // 该时刻取不到值就不画数字：不留占位、不写 0（ADR 0004）。
       if (value === null) continue;
       ctx.font = entry.font;
