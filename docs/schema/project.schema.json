@@ -52,8 +52,8 @@
     },
     "componentId": {
       "type": "string",
-      "enum": ["route", "progress", "metrics", "weather"],
-      "description": "四类产品分类；可选子组件不在此枚举中"
+      "enum": ["route", "progress", "metrics", "weather", "time"],
+      "description": "五类产品分类；可选子组件不在此枚举中"
     },
     "anchor": {
       "type": "string",

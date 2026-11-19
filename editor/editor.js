@@ -33,6 +33,7 @@ const COMPONENT_LABELS = {
   progress: '进度',
   metrics: '指标卡',
   weather: '天气',
+  time: '时间',
 };
 
 /** 编辑辅助线颜色（不进入预览像素）。 */

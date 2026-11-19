@@ -36,9 +36,9 @@ test(
 
       assert.equal(snapshot.consoleErrors, '0');
       assert.ok(snapshot.renderedPixels > 10000, `预览非透明像素过少：${snapshot.renderedPixels}`);
-      assert.match(snapshot.projectMeta, /已载入 project\.json：4 个组件/);
+      assert.match(snapshot.projectMeta, /已载入 project\.json：5 个组件/);
       assert.match(snapshot.summary, /全部目标预设通过联合校验/);
-      assert.equal(snapshot.components.length, 4);
+      assert.equal(snapshot.components.length, 5);
       assert.equal(snapshot.targets.length, 2);
       assert.match(snapshot.targets.join(' '), /抖音竖屏/);
       assert.match(snapshot.targets.join(' '), /B 站横屏/);
