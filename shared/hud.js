@@ -677,10 +677,18 @@ function drawProgressStatic(ctx, progress) {
   ctx.stroke();
 }
 
-/** 动态层：按当前比例重画进度条填充。 */
-function drawProgressFrame(ctx, progress) {
-  const { bar } = progress;
-  const width = progress.ratio * bar.width;
+/**
+ * 动态层：按当前时刻的距离重算比例再画填充，不复用规划期的 `ratio` 快照。
+ * `progress.ratio` 只是 prepareStatic 那一帧的值；帧循环里距离一直在变，
+ * 必须像路线组件的 drawRouteProgress 那样从传入的 metrics 现算（否则数字动、条不动）。
+ */
+function drawProgressFrame(ctx, progress, metrics) {
+  const { bar, totalDistanceM } = progress;
+  const distanceM = metrics?.distanceM;
+  // 规划期已校验 totalDistanceM 有效；当前帧取不到距离就宁可不画，也不退回旧值。
+  if (!Number.isFinite(distanceM)) return;
+  const ratio = Math.max(0, Math.min(1, distanceM / totalDistanceM));
+  const width = ratio * bar.width;
   if (width <= 0) return;
 
   roundedPath(ctx, { x: bar.x, y: bar.y, width, height: bar.height }, Math.min(bar.radius, width / 2, bar.height / 2));
@@ -965,7 +973,7 @@ export function drawFrame(ctx, { preset, metrics, static: staticLayer }) {
 
     // 路线的已完成段与方向箭头随当前距离变化，每帧重画（完整路线已在静态层）。
     if (item.route !== undefined) drawRouteProgress(ctx, item.route, metrics);
-    if (item.progress !== undefined) drawProgressFrame(ctx, item.progress);
+    if (item.progress !== undefined) drawProgressFrame(ctx, item.progress, metrics);
   }
   ctx.restore();
 }
