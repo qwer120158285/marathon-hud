@@ -87,6 +87,13 @@ export const PROGRESS_CARD = {
   trackColor: 'rgba(255, 255, 255, 0.18)',
   fillColor: '#FFFFFF',
   ascentRatio: 0.78,
+  /** 海拔剖面（子组件，默认关闭）：固定高度，不随曲线自动压缩。 */
+  profileGap: 10,
+  profileHeight: 56,
+  profileLineWidth: 2,
+  profileLineColor: 'rgba(255, 255, 255, 0.42)',
+  profileMarkerRadius: 5,
+  profileMarkerColor: '#FFFFFF',
 };
 
 /** 天气组件在 1080 短边下的样式（静态覆盖卡片：一次预绘，整场不变）。 */
@@ -178,6 +185,12 @@ export function resolveTheme(preset) {
       trackColor: PROGRESS_CARD.trackColor,
       fillColor: PROGRESS_CARD.fillColor,
       ascentRatio: PROGRESS_CARD.ascentRatio,
+      profileGap: px(PROGRESS_CARD.profileGap),
+      profileHeight: px(PROGRESS_CARD.profileHeight),
+      profileLineWidth: Math.max(1, round(PROGRESS_CARD.profileLineWidth * scale)),
+      profileLineColor: PROGRESS_CARD.profileLineColor,
+      profileMarkerRadius: px(PROGRESS_CARD.profileMarkerRadius),
+      profileMarkerColor: PROGRESS_CARD.profileMarkerColor,
     },
     weather: {
       paddingX: px(WEATHER_CARD.paddingX),

@@ -94,11 +94,12 @@
         "subcomponents": {
           "type": "object",
           "additionalProperties": false,
-          "description": "可选子组件；power/elevation 属 metrics，lapMarkers 属 progress",
+          "description": "可选子组件；power/elevation 属 metrics，lapMarkers/elevationProfile 属 progress",
           "properties": {
             "power": { "type": "boolean", "default": false },
             "elevation": { "type": "boolean", "default": false },
-            "lapMarkers": { "type": "boolean", "default": false }
+            "lapMarkers": { "type": "boolean", "default": false },
+            "elevationProfile": { "type": "boolean", "default": false }
           }
         }
       }
