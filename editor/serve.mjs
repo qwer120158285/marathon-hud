@@ -500,6 +500,9 @@ export function createEditorServer({
   /** 当前任务派生的 CLI 子进程；服务关闭时据此中止未完成任务。 */
   let renderChild = null;
 
+  /** 当前 CLI 子进程的退出信号；服务关闭时等它退干净再让调用方收尾。 */
+  let renderChildClosed = Promise.resolve();
+
   /**
    * 读取 NDJSON 进度文件的最后一份完整快照。
    * 文件还没创建 / 正被 CLI 重写 / 一行都没写完时返回 null，轮询照旧可用。
@@ -545,15 +548,17 @@ export function createEditorServer({
   }
 
   /**
-   * 服务关闭 / 进程收到停止信号时中止未完成任务：先结束 CLI 子进程，
-   * 再删掉本任务的临时进度目录，避免 `out/render-progress-*` 在服务退出后残留。
+   * 服务关闭 / 进程收到停止信号时中止未完成任务。
+   *
+   * 只负责结束 CLI 子进程；临时目录由子进程 `close` 后的 `settle()` 清理。
+   * 不能在子进程退出前删目录：CLI 启动时会递归创建进度文件父目录，
+   * 先删会被它重新创建，留下 `out/render-progress-*` 残留。
    */
   function shutdownRender() {
     if (renderChild !== null && renderChild.exitCode === null && !renderChild.killed) {
       renderChild.kill('SIGTERM');
     }
     renderChild = null;
-    cleanupRenderProgress();
   }
 
   /**
@@ -581,6 +586,7 @@ export function createEditorServer({
       '--progress-file', progressFile,
     ], { shell: false, cwd: REPO_ROOT });
     renderChild = child;
+    renderChildClosed = new Promise((resolve) => { child.once('close', resolve); });
 
     let stdout = '';
     let stderr = '';
@@ -808,6 +814,8 @@ export function createEditorServer({
 
   // 关闭服务（测试的 after 钩子、真实进程的信号处理）都要回收未完成任务。
   server.on('close', shutdownRender);
+  /** 等当前 CLI 子进程退干净（目录清理在 settle 里完成）；调用方随后可安全删自己的目录。 */
+  server.waitForRenderChild = () => renderChildClosed;
   return server;
 }
 
@@ -834,7 +842,12 @@ export async function startEditorServer({
     port: actualPort,
     host,
     url: `http://${host}:${actualPort}`,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => new Promise((resolve) => {
+      server.close(() => {
+        // shutdownRender 已发出终止信号；等 CLI 退出、settle 清完目录再 resolve。
+        server.waitForRenderChild().then(resolve, resolve);
+      });
+    }),
   };
 }
 
