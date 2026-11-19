@@ -92,7 +92,10 @@ export const PROGRESS_CARD = {
   profileGap: 10,
   profileHeight: 56,
   profileLineWidth: 2,
+  /** 未完成段与路线未完成段同口径：低对比，让已完成段跳出来。 */
   profileLineColor: 'rgba(255, 255, 255, 0.42)',
+  /** 已完成段（到当前距离为止）：亮绿，与路线完成段同色。 */
+  profileDoneColor: '#2ECC71',
   profileMarkerRadius: 5,
   profileMarkerColor: '#FFFFFF',
 };
@@ -191,6 +194,7 @@ export function resolveTheme(preset) {
       profileHeight: px(PROGRESS_CARD.profileHeight),
       profileLineWidth: Math.max(1, round(PROGRESS_CARD.profileLineWidth * scale)),
       profileLineColor: PROGRESS_CARD.profileLineColor,
+      profileDoneColor: PROGRESS_CARD.profileDoneColor,
       profileMarkerRadius: px(PROGRESS_CARD.profileMarkerRadius),
       profileMarkerColor: PROGRESS_CARD.profileMarkerColor,
     },

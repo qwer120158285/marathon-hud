@@ -50,7 +50,7 @@
 ## 唯一播放位置契约
 
 `metrics` 是渲染一帧时**唯一的当前播放位置**，由数据层的帧号映射产生
-（`frameTimeMs(n, fps, alignmentOffsetMs)` → `motionAt` → `metrics` 快照，含 `tMs` / `distanceM` /
+（`frameTimeMs(frame, { fps, alignmentOffsetMs })` → `motionAt` → `metrics` 快照，含 `tMs` / `distanceM` /
 `altitudeM` / `lat` / `lon` 等）。这条契约约束所有动态绘制：
 
 1. 距离进度条的当前比例、海拔曲线的当前位置标记、路线的已完成段与方向箭头、

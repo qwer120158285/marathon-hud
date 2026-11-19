@@ -367,9 +367,7 @@ export function buildReportMarkdown(data) {
       ? '首轮已存在画质可比组合，按 spec 补测规则无需追加 CRF 档位；本节无补测数据。'
       : 'TODO：尚未执行补测。首轮无画质可比组合时，必须按实测补测 CRF 档位后再下结论。';
 
-  const gateText = gate.comparable
-    ? gate.reason
-    : gate.reason;
+  const gateText = gate.reason;
 
   const gatePairs = gate.pairs?.length
     ? gate.pairs.map((p) => (

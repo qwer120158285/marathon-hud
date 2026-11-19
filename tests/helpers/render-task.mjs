@@ -6,7 +6,7 @@
  * 保持在 `--test-timeout` 之内。
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { REPO_ROOT, startEditorServer } from '../../editor/serve.mjs';
@@ -14,11 +14,27 @@ import { readValidProject } from './cli.mjs';
 
 export const OUT_BASE = path.join(REPO_ROOT, 'out');
 
-/** 起一个临时服务，测试结束自动关闭。 */
+/**
+ * 起一个临时服务，测试结束自动关闭。
+ *
+ * 每个服务使用**独立的进度根**：并行跑测试时，别的测试文件的渲染任务
+ * 不会出现在本服务的 `out/` 扫描结果里，清理断言只核对本服务自己的目录。
+ */
 export async function withServer(t, options, run) {
-  const handle = await startEditorServer(options);
-  t.after(() => handle.close());
-  return run(handle);
+  mkdirSync(OUT_BASE, { recursive: true });
+  const progressRoot = mkdtempSync(path.join(OUT_BASE, 'render-progress-root-'));
+  let handle;
+  try {
+    handle = await startEditorServer({ ...options, progressRoot });
+  } catch (error) {
+    rmSync(progressRoot, { recursive: true, force: true });
+    throw error;
+  }
+  t.after(async () => {
+    await handle.close();
+    rmSync(progressRoot, { recursive: true, force: true });
+  });
+  return run(handle, { progressRoot });
 }
 
 /**
@@ -75,9 +91,13 @@ export async function waitTerminal(server, timeoutMs = 90000) {
   throw new Error(`渲染任务未在 ${timeoutMs} ms 内结束：${JSON.stringify(latest)}`);
 }
 
-/** 仓库 out/ 下服务自建的临时进度目录名；用于断言按任务清理。 */
-export function progressTempDirs() {
-  return readdirSync(OUT_BASE).filter((name) => name.startsWith('render-progress-'));
+/**
+ * 指定进度根下的临时进度目录名；用于断言按任务清理。
+ * 测试必须传入服务自己的进度根，不能扫描仓库级 `out/`（并行时会串台）。
+ */
+export function progressTempDirs(progressRoot = OUT_BASE) {
+  if (!existsSync(progressRoot)) return [];
+  return readdirSync(progressRoot).filter((name) => name.startsWith('render-progress-'));
 }
 
 /** 进度快照是 #24 的完整三阶段结构；这里只校验机器可读契约的字段与取值范围。 */

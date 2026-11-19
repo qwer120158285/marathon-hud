@@ -7,8 +7,12 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import path from 'node:path';
 
+import { startEditorServer } from '../editor/serve.mjs';
 import {
+  OUT_BASE,
   assertProgressSnapshot,
   getRender,
   postRender,
@@ -24,9 +28,10 @@ test('任务携带可选 progress 快照：服务端取值单调不减，成功�
     key: 'render-task-progress', width: 1080, height: 1920, seconds: 3, color: '0x2E8B57',
   });
   const root = renderRoot(t, { video });
-  const before = progressTempDirs();
+  let progressRoot;
 
-  await withServer(t, { root }, async (server) => {
+  await withServer(t, { root }, async (server, context) => {
+    progressRoot = context.progressRoot;
     const started = await postRender(server, {
       project: 'project.json', preset: 'douyin-portrait', out: './out/progress.mp4',
     });
@@ -72,7 +77,7 @@ test('任务携带可选 progress 快照：服务端取值单调不减，成功�
   });
 
   assert.deepEqual(
-    progressTempDirs().filter((name) => !before.includes(name)),
+    progressTempDirs(progressRoot),
     [],
     '成功任务必须清理自己创建的临时进度目录',
   );
@@ -83,10 +88,11 @@ test('失败任务也清理临时进度目录；新任务不继承上一次渲�
     key: 'render-task-progress-isolation', width: 1080, height: 1920, seconds: 2, color: '0x2E8B57',
   });
   const root = renderRoot(t, { video, presetIds: ['douyin-portrait', 'bilibili-landscape'] });
-  const before = progressTempDirs();
-  const leftover = () => progressTempDirs().filter((name) => !before.includes(name));
+  let progressRoot;
 
-  await withServer(t, { root }, async (server) => {
+  await withServer(t, { root }, async (server, context) => {
+    progressRoot = context.progressRoot;
+    const leftover = () => progressTempDirs(progressRoot);
     // 第一次成功：终态带有 done/100 快照。
     const first = await postRender(server, {
       project: 'project.json', preset: 'douyin-portrait', out: './out/first.mp4',
@@ -118,5 +124,35 @@ test('失败任务也清理临时进度目录；新任务不继承上一次渲�
     }
   });
 
-  assert.deepEqual(leftover(), [], '失败任务也必须清理临时进度目录');
+  assert.deepEqual(progressTempDirs(progressRoot), [], '失败任务也必须清理临时进度目录');
+});
+
+test('服务关闭时中止运行中的任务并清理临时进度目录', { timeout: 60000 }, async (t) => {
+  const video = makeVideo({
+    key: 'render-task-progress-shutdown', width: 1080, height: 1920, seconds: 4, color: '0x2E8B57',
+  });
+  const root = renderRoot(t, { video });
+  const progressRoot = mkdtempSync(path.join(OUT_BASE, 'render-progress-root-'));
+  const server = await startEditorServer({ root, progressRoot });
+
+  try {
+    const started = await postRender(server, {
+      project: 'project.json', preset: 'douyin-portrait', out: './out/shutdown.mp4',
+    });
+    assert.equal(started.status, 202);
+    assert.equal(
+      progressTempDirs(progressRoot).length,
+      1,
+      '任务启动后应存在本任务独占的临时进度目录',
+    );
+  } finally {
+    await server.close();
+  }
+
+  assert.deepEqual(
+    progressTempDirs(progressRoot),
+    [],
+    '服务关闭时必须删除未完成任务的临时进度目录',
+  );
+  rmSync(progressRoot, { recursive: true, force: true });
 });
