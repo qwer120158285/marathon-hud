@@ -52,8 +52,8 @@
     },
     "componentId": {
       "type": "string",
-      "enum": ["route", "progress", "metrics", "weather"],
-      "description": "四类产品分类；可选子组件不在此枚举中"
+      "enum": ["route", "progress", "metrics", "weather", "time"],
+      "description": "五类产品分类；可选子组件不在此枚举中"
     },
     "anchor": {
       "type": "string",
@@ -94,11 +94,12 @@
         "subcomponents": {
           "type": "object",
           "additionalProperties": false,
-          "description": "可选子组件；power/elevation 属 metrics，lapMarkers 属 progress",
+          "description": "可选子组件；power/elevation 属 metrics，lapMarkers/elevationProfile 属 progress",
           "properties": {
             "power": { "type": "boolean", "default": false },
             "elevation": { "type": "boolean", "default": false },
-            "lapMarkers": { "type": "boolean", "default": false }
+            "lapMarkers": { "type": "boolean", "default": false },
+            "elevationProfile": { "type": "boolean", "default": false }
           }
         }
       }

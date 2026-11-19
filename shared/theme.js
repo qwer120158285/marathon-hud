@@ -87,6 +87,13 @@ export const PROGRESS_CARD = {
   trackColor: 'rgba(255, 255, 255, 0.18)',
   fillColor: '#FFFFFF',
   ascentRatio: 0.78,
+  /** 海拔剖面（子组件，默认关闭）：固定高度，不随曲线自动压缩。 */
+  profileGap: 10,
+  profileHeight: 56,
+  profileLineWidth: 2,
+  profileLineColor: 'rgba(255, 255, 255, 0.42)',
+  profileMarkerRadius: 5,
+  profileMarkerColor: '#FFFFFF',
 };
 
 /** 天气组件在 1080 短边下的样式（静态覆盖卡片：一次预绘，整场不变）。 */
@@ -106,18 +113,32 @@ export const WEATHER_CARD = {
   ascentRatio: 0.78,
 };
 
+/** 时间组件在 1080 短边下的样式（墙钟与已用时间排在同一块里）。 */
+export const TIME_CARD = {
+  paddingX: 22,
+  paddingY: 12,
+  /** 标签与数值之间、行与行之间的间距。 */
+  labelValueGap: 14,
+  rowGap: 8,
+  /** 字号比数据卡小一档：两个 HH:MM:SS 同排，整块要压进 3 行格位（120 px）。 */
+  label: { size: 15, weight: 600, lineHeight: 1.4 },
+  value: { size: 34, weight: 700, lineHeight: 1.15 },
+  ascentRatio: 0.78,
+};
+
 const round = (value) => Math.round(value);
 
 /**
  * 按画布预设换算出一份实际像素的样式表。
  *
- * 返回的是四类组件合并后的样式：`METRICS_CARD` 的数字在顶层，路线、进度、天气各自在
- * `route` / `progress` / `weather` 子对象里；不是 `METRICS_CARD` 本身。
+ * 返回的是五类组件合并后的样式：`METRICS_CARD` 的数字在顶层，路线、进度、天气、时间各自在
+ * `route` / `progress` / `weather` / `time` 子对象里；不是 `METRICS_CARD` 本身。
  *
  * @param {{ scale?: number }} preset shared/presets.js 解析出的画布预设
  * @returns {{ radius: number, strokeWidth: number, paddingX: number, paddingY: number,
  *             rowGap: number, unitGap: number, label: object, value: object, unit: object,
- *             ascentRatio: number, route: object, progress: object, weather: object }}
+ *             ascentRatio: number, route: object, progress: object, weather: object,
+ *             time: object }}
  */
 export function resolveTheme(preset) {
   const scale = preset?.scale ?? 1;
@@ -164,6 +185,12 @@ export function resolveTheme(preset) {
       trackColor: PROGRESS_CARD.trackColor,
       fillColor: PROGRESS_CARD.fillColor,
       ascentRatio: PROGRESS_CARD.ascentRatio,
+      profileGap: px(PROGRESS_CARD.profileGap),
+      profileHeight: px(PROGRESS_CARD.profileHeight),
+      profileLineWidth: Math.max(1, round(PROGRESS_CARD.profileLineWidth * scale)),
+      profileLineColor: PROGRESS_CARD.profileLineColor,
+      profileMarkerRadius: px(PROGRESS_CARD.profileMarkerRadius),
+      profileMarkerColor: PROGRESS_CARD.profileMarkerColor,
     },
     weather: {
       paddingX: px(WEATHER_CARD.paddingX),
@@ -176,6 +203,15 @@ export function resolveTheme(preset) {
       value: font(WEATHER_CARD.value),
       unit: font(WEATHER_CARD.unit),
       ascentRatio: WEATHER_CARD.ascentRatio,
+    },
+    time: {
+      paddingX: px(TIME_CARD.paddingX),
+      paddingY: px(TIME_CARD.paddingY),
+      labelValueGap: px(TIME_CARD.labelValueGap),
+      rowGap: px(TIME_CARD.rowGap),
+      label: font(TIME_CARD.label),
+      value: font(TIME_CARD.value),
+      ascentRatio: TIME_CARD.ascentRatio,
     },
   };
 }

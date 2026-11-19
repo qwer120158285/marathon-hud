@@ -61,7 +61,7 @@ test('GET /api/project 读取仓库根的示例配置', async (t) => {
     assert.equal(body.ok, true);
     assert.equal(body.path, 'project.json');
     assert.equal(body.project.version, 1);
-    assert.equal(body.project.layout.components.length, 4);
+    assert.equal(body.project.layout.components.length, 5);
     assert.deepEqual(body.project.targetPresets, ['douyin-portrait', 'bilibili-landscape']);
   });
 });
