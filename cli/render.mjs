@@ -24,6 +24,12 @@ import {
 import { createCanvas } from './adapter.mjs';
 import { createCountingSink, runFrameLoop } from './frame-loop.mjs';
 import { buildFfmpegArgs, startFfmpeg, FfmpegError } from './ffmpeg.mjs';
+import { DURATION_TOLERANCE_MS, probeFormatDurationMs, verifyFinalVideo } from './ffprobe.mjs';
+import {
+  ProgressFileError,
+  createProgressReporter,
+  openProgressChannel,
+} from './progress.mjs';
 import { StageError, runExportValidation } from './validate-pipeline.mjs';
 import { motionAtFrame } from '../data/interpolate.mjs';
 import { prepareStatic } from '../shared/hud.js';
@@ -42,6 +48,9 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
   --dry-run          执行到导出前全量校验为止（含 ffprobe 尺寸比对），再跑完整帧循环、
                      把每帧 RGBA 写进计数 sink；不启动 FFmpeg
   --out <path>       覆盖 output.path（相对当前目录；未指定时用 project.json 里的相对路径）
+  --progress-file <path>
+                     把渲染进度写成 NDJSON 事件文件（每行一条完整快照，含 HUD 帧、FFmpeg
+                     编码与总体三个百分比）；仅在完整出片时写入，文件内容每次截断，渲染后保留
   -h, --help         显示本帮助
 
 导出前校验顺序：配置 Schema → 联合校验（全部目标预设）→ 字体与资源 →
@@ -278,12 +287,50 @@ async function renderVideo({ args, loaded }) {
     ? path.resolve(projectDir, configuredPath)
     : path.resolve(args.out);
 
-  const prepared = await prepareExport({ args, loaded });
-  if (prepared.exitCode !== undefined) return prepared.exitCode;
+  // 进度文件在渲染启动前就打开：路径不可写 / 不可创建时立刻失败，不白跑几个小时。
+  // 打开即截断，旧任务的 NDJSON 绝不会混进本次；显式传入的路径渲染后保留给使用者。
+  let channel = null;
+  if (args.progressFile !== undefined) {
+    try {
+      channel = openProgressChannel(path.resolve(args.progressFile));
+    } catch (error) {
+      if (error instanceof ProgressFileError) {
+        process.stderr.write(`错误：${error.message}\n`);
+        return EXIT_CONFIG_ERROR;
+      }
+      throw error;
+    }
+  }
+
+  let prepared;
+  try {
+    prepared = await prepareExport({ args, loaded });
+  } catch (error) {
+    channel?.close();
+    throw error;
+  }
+  if (prepared.exitCode !== undefined) {
+    channel?.close();
+    return prepared.exitCode;
+  }
 
   const {
     projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, staticLayer,
   } = prepared;
+
+  // FFmpeg 总时长取源视频容器的 format.duration（spec #19）：进度百分比的分母。
+  const expectedDurationMs = probeFormatDurationMs(validation.videoPath)
+    ?? Math.round(validation.video.durationSec * 1000);
+
+  let reporter = null;
+  if (channel !== null) {
+    try {
+      reporter = createProgressReporter({ channel, totalFrames, totalTimeMs: expectedDurationMs });
+    } catch (error) {
+      channel.close();
+      throw error;
+    }
+  }
 
   const argsForFfmpeg = buildFfmpegArgs({
     inputPath: validation.videoPath,
@@ -296,7 +343,25 @@ async function renderVideo({ args, loaded }) {
     pixFmt: project.output?.pixFmt ?? 'yuv420p',
   });
 
-  const ffmpeg = startFfmpeg({ args: argsForFfmpeg });
+  const ffmpeg = startFfmpeg({
+    args: argsForFfmpeg,
+    onProgress: reporter === null
+      ? undefined
+      : (progress) => reporter.ffmpegTime(progress.processedTimeMs),
+  });
+
+  // 进度上报挂在 sink.write 之后：一帧真正交给 FFmpeg 才计入已生成帧数。
+  let framesWritten = 0;
+  const sink = reporter === null ? ffmpeg.sink : {
+    write(buffer) {
+      const accepted = ffmpeg.sink.write(buffer);
+      framesWritten += 1;
+      reporter.hudFrame(framesWritten);
+      return accepted;
+    },
+    drain: () => ffmpeg.sink.drain(),
+  };
+
   let stats;
   try {
     stats = await runFrameLoop({
@@ -306,11 +371,12 @@ async function renderVideo({ args, loaded }) {
       alignmentOffsetMs,
       totalFrames,
       static: staticLayer,
-      sink: ffmpeg.sink,
+      sink,
     });
     await ffmpeg.finish();
   } catch (error) {
     ffmpeg.abort();
+    reporter?.close();
     if (error instanceof FfmpegError) {
       // 环节名沿用导出前校验的最后一步，错误文本里能看出是 FFmpeg 这一步挂的。
       const stage = new StageError('ffmpeg-start', error.message.split('\n'), EXIT_FFMPEG_ERROR);
@@ -320,6 +386,25 @@ async function renderVideo({ args, loaded }) {
       return EXIT_FFMPEG_ERROR;
     }
     throw error;
+  }
+
+  // 100% 只发给真正落地的成片：FFmpeg 退出 0 还不够，文件 / 视频流 / 规格 / 时长都要对上。
+  if (reporter !== null) {
+    const check = verifyFinalVideo({
+      filePath: outputPath,
+      width: preset.width,
+      height: preset.height,
+      fps,
+      expectedDurationMs,
+      toleranceMs: DURATION_TOLERANCE_MS,
+    });
+    if (!check.ok) {
+      reporter.close();
+      process.stderr.write(`错误：成片未通过完工校验：${check.issues.join('；')}\n`);
+      return EXIT_FFMPEG_ERROR;
+    }
+    reporter.complete();
+    reporter.close();
   }
 
   process.stdout.write(`${formatRenderReport({

@@ -92,9 +92,17 @@ test('保留音频轨、H.264 / yuv420p / faststart', () => {
   assert.equal(args.at(-1), OUTPUT);
 });
 
+// spec #19：进度走 `-progress`，写到 stdout 管道，stderr 仍只留错误日志。
+test('进度输出走 -progress pipe:1，与 loglevel error 并存', () => {
+  const args = buildArgs();
+
+  assert.equal(valueOf(args, '-progress'), 'pipe:1');
+  assert.equal(valueOf(args, '-loglevel'), 'error');
+  assert.ok(args.includes('-nostats'), '进度改由 -progress 汇报，不重复打印统计行');
+});
+
 // 输出时长由帧数决定：n 帧 @ fps → n / fps 秒，与源视频时长解耦。
-test('输出时长按总帧数换算，误差在 1 ms 内', () => {
-  const args = buildArgs({ totalFrames: 45, fps: 30 });
+test('输出时长按总帧数换算，误差在 1 ms 内', () => {  const args = buildArgs({ totalFrames: 45, fps: 30 });
 
   assert.equal(Number(valueOf(args, '-t')), 1.5);
 });

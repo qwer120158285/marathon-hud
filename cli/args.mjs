@@ -26,6 +26,7 @@ const VALUE_FLAGS = new Map([
   ['--preset', 'preset'],
   ['--out', 'out'],
   ['--at-frame', 'atFrame'],
+  ['--progress-file', 'progressFile'],
 ]);
 
 const BOOLEAN_FLAGS = new Map([
@@ -50,6 +51,7 @@ export const WEATHER_VALUE_FLAGS = Object.freeze({
  * 解析命令行参数。
  * @param {string[]} argv 不含 node 与脚本路径的参数数组
  * @returns {{ project?: string, preset?: string, out?: string, atFrame?: number,
+ *             progressFile?: string,
  *             dryRun: boolean, validateOnly: boolean, help: boolean }}
  */
 export function parseArgs(argv) {
