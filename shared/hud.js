@@ -600,6 +600,7 @@ function planElevationPoints(merged, totalDistanceM, plot, style) {
     points,
     lineWidth: style.profileLineWidth,
     lineColor: style.profileLineColor,
+    doneColor: style.profileDoneColor,
     markerRadius: style.profileMarkerRadius,
     markerColor: style.profileMarkerColor,
   };
@@ -651,6 +652,45 @@ function drawElevationMarker(ctx, elevation, distanceM, totalDistanceM) {
   ctx.arc(x, y, elevation.markerRadius, 0, Math.PI * 2);
   ctx.fillStyle = elevation.markerColor;
   ctx.fill();
+}
+
+/**
+ * 已完成的曲线点：从起点到当前距离，截断点与标记取同一位置。
+ *
+ * 横轴与规划点同为累计距离，因此直接取 `distanceM` 之前的规划点，再补一个
+ * 按距离插值出来的截断点；0% 时没有已完成段，返回 null（整段都不描边）。
+ */
+function elevationCompletedPoints(elevation, distanceM, totalDistanceM) {
+  if (!Number.isFinite(distanceM) || distanceM <= 0) return null;
+
+  const tip = elevationMarkerAt(elevation, distanceM, totalDistanceM);
+  const points = [];
+  for (const point of elevation.points) {
+    if (point.distanceM > distanceM) break;
+    points.push(point);
+  }
+  if (points.length === 0) return null;
+
+  const last = points[points.length - 1];
+  if (last.x !== tip.x || last.y !== tip.y) points.push({ x: tip.x, y: tip.y });
+  return points.length >= 2 ? points : null;
+}
+
+/** 动态层：已完成海拔段高亮（与距离条 / 标记同一份 metrics 快照）。 */
+function drawElevationProgress(ctx, elevation, distanceM, totalDistanceM) {
+  const points = elevationCompletedPoints(elevation, distanceM, totalDistanceM);
+  if (points === null) return;
+
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let index = 1; index < points.length; index += 1) {
+    ctx.lineTo(points[index].x, points[index].y);
+  }
+  ctx.strokeStyle = elevation.doneColor;
+  ctx.lineWidth = elevation.lineWidth;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.stroke();
 }
 
 /**
@@ -855,8 +895,9 @@ function drawProgressFrame(ctx, progress, metrics) {
     ctx.fill();
   }
 
-  // 海拔当前位置标记与距离条取同一份 metrics 快照，本帧现算，不用规划期比例。
+  // 海拔已完成段与当前位置标记都与距离条取同一份 metrics 快照，本帧现算，不用规划期比例。
   if (progress.elevation !== undefined) {
+    drawElevationProgress(ctx, progress.elevation, distanceM, totalDistanceM);
     drawElevationMarker(ctx, progress.elevation, distanceM, totalDistanceM);
   }
 }
@@ -1023,8 +1064,6 @@ function planWeather(ctx, { preset, component, activity, weatherSnapshot, timezo
  * 缺可靠起始时间或相对时间时整块不画（数据可用性门控）。
  */
 function planTime(ctx, { preset, component, metrics, activity, timezone }) {
-  if (component.visible !== true) return null;
-
   const tz = timezone ?? DEFAULT_TIMEZONE;
   const startTimeUtc = activity?.startTimeUtc;
   // 标签与取值一一对应；两个时间同源，行的顺序即绘制顺序。
@@ -1033,15 +1072,15 @@ function planTime(ctx, { preset, component, metrics, activity, timezone }) {
     { rowId: 'elapsed', label: 'ELAPSED', compute: (frame) => formatElapsedHms(frame?.tMs) },
   ];
 
+  // 数据可用性门控：起始 UTC 与相对时间都能算出取值才画（连底板一起），
+  // 绝不退回渲染机器的当前时间，也不把缺值画成 00:00:00。
+  const values = rows.map((row) => row.compute(metrics));
+  if (!shouldRender(component.visible === true, values.every((value) => value !== null))) return null;
+
   const theme = resolveTheme(preset);
   const style = theme.time;
   const rect = resolveComponentRect(component, preset);
   const valueLine = Math.round(style.value.size * style.value.lineHeight);
-
-  // 数据可用性门控：起始 UTC 与相对时间缺一不可，缺了就整块不画（连底板一起），
-  // 绝不退回渲染机器的当前时间，也不把缺值画成 00:00:00。
-  const values = rows.map((row) => row.compute(metrics));
-  if (values.some((value) => value === null)) return null;
 
   const panelHeight = style.paddingY * 2 + rows.length * valueLine + (rows.length - 1) * style.rowGap;
 

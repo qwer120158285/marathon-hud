@@ -171,10 +171,14 @@ function formatRate(value) {
  *
  * 完成判定不只看「文件存在」：视频流、分辨率、帧率、时长逐项对上才算完工。
  * 时长以毫秒比较，偏差超过 `toleranceMs`（默认 1000）失败；缺时长字段同样失败。
+ * 期望时长可以是两个来源之一：源视频容器时长 `expectedDurationMs`，或按帧数换算的
+ * 预期输出时长 `intendedDurationMs`（`totalFrames / fps * 1000`）。FFmpeg 的输出会被
+ * 截断到帧数对应的长度，源容器比视频流长时只认同一个来源会产生假失败，因此任一来源
+ * 落在容差内即通过；容差本身不放宽。
  *
  * @param {{ streams?: object[], format?: object }} json `ffprobe -show_streams -show_format -of json`
  * @param {{ width: number, height: number, fps: number, expectedDurationMs: number,
- *           toleranceMs?: number }} expected
+ *           intendedDurationMs?: number|null, toleranceMs?: number }} expected
  * @returns {string[]}
  */
 export function evaluateOutputVideo(json, {
@@ -182,6 +186,7 @@ export function evaluateOutputVideo(json, {
   height,
   fps,
   expectedDurationMs,
+  intendedDurationMs = null,
   toleranceMs = DURATION_TOLERANCE_MS,
 }) {
   const streams = Array.isArray(json?.streams) ? json.streams : [];
@@ -207,8 +212,15 @@ export function evaluateOutputVideo(json, {
     issues.push('成片没有可用的时长，无法确认完工');
   } else {
     const actualDurationMs = Math.round(durationSec * 1000);
-    if (Math.abs(actualDurationMs - expectedDurationMs) > toleranceMs) {
-      issues.push(`成片时长 ${actualDurationMs} ms，期望 ${expectedDurationMs} ms（容差 ${toleranceMs} ms）`);
+    const expectations = [expectedDurationMs];
+    if (Number.isFinite(intendedDurationMs) && intendedDurationMs > 0) {
+      expectations.push(intendedDurationMs);
+    }
+    if (!expectations.some((expected) => Math.abs(actualDurationMs - expected) <= toleranceMs)) {
+      const expectedText = expectations.length === 1
+        ? `${expectedDurationMs}`
+        : `${expectedDurationMs} 或 ${intendedDurationMs}`;
+      issues.push(`成片时长 ${actualDurationMs} ms，期望 ${expectedText} ms（容差 ${toleranceMs} ms）`);
     }
   }
 
@@ -219,7 +231,8 @@ export function evaluateOutputVideo(json, {
  * 成片完成判定：文件存在且大小 > 0、ffprobe 能读取、视频流 / 分辨率 / 帧率 / 时长逐项核对。
  *
  * @param {{ filePath: string, width: number, height: number, fps: number,
- *           expectedDurationMs: number, toleranceMs?: number, ffprobePath?: string }} options
+ *           expectedDurationMs: number, intendedDurationMs?: number|null,
+ *           toleranceMs?: number, ffprobePath?: string }} options
  * @returns {{ ok: boolean, issues: string[] }}
  */
 export function verifyFinalVideo({
@@ -228,6 +241,7 @@ export function verifyFinalVideo({
   height,
   fps,
   expectedDurationMs,
+  intendedDurationMs = null,
   toleranceMs = DURATION_TOLERANCE_MS,
   ffprobePath = 'ffprobe',
 }) {
@@ -263,7 +277,9 @@ export function verifyFinalVideo({
     return { ok: false, issues: [`ffprobe 输出不是合法 JSON：${filePath}（${error.message}）`] };
   }
 
-  const issues = evaluateOutputVideo(json, { width, height, fps, expectedDurationMs, toleranceMs });
+  const issues = evaluateOutputVideo(json, {
+    width, height, fps, expectedDurationMs, intendedDurationMs, toleranceMs,
+  });
   return { ok: issues.length === 0, issues };
 }
 

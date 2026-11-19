@@ -81,6 +81,8 @@ function recordingContext() {
     lineTo: [],
     roundRectWidths: [],
     arcs: [],
+    strokes: [],
+    currentPath: [],
   };
   const ctx = {
     calls,
@@ -97,11 +99,24 @@ function recordingContext() {
     drawImage() { calls.drawImage += 1; },
     fillText(text, x, y) { calls.fillText.push({ text, x, y }); },
     fill() { calls.fill += 1; },
-    stroke() { calls.stroke += 1; },
-    beginPath() {},
+    stroke() {
+      calls.stroke += 1;
+      calls.strokes.push({
+        style: ctx.strokeStyle,
+        width: ctx.lineWidth,
+        points: calls.currentPath.slice(),
+      });
+    },
+    beginPath() { calls.currentPath = []; },
     closePath() {},
-    moveTo(x, y) { calls.moveTo.push({ x, y }); },
-    lineTo(x, y) { calls.lineTo.push({ x, y }); },
+    moveTo(x, y) {
+      calls.moveTo.push({ x, y });
+      calls.currentPath.push({ x, y });
+    },
+    lineTo(x, y) {
+      calls.lineTo.push({ x, y });
+      calls.currentPath.push({ x, y });
+    },
     roundRect(x, y, width) { calls.roundRectWidths.push(width); },
     arc(x, y, radius) { calls.arcs.push({ x, y, radius }); },
     save() {},
@@ -367,6 +382,55 @@ test('当前帧距离缺失时不画标记，也不退回规划期位置', () =>
   const { layer } = prepare(progressWithProfile(), { activity, metrics: withAltitude(500) });
   const calls = draw(layer, { ...fullMetrics, distanceM: null, availability: fullMetrics.availability });
   assert.equal(calls.arcs.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// 已完成 / 未完成段的视觉区分（spec #19 用户故事 21）
+// ---------------------------------------------------------------------------
+
+test('已完成海拔段：0% 不画，50% 截断到当前距离，100% 覆盖整条曲线且用完成色', () => {
+  const activity = elevationActivity([
+    { distanceM: 0, altitudeM: 0 },
+    { distanceM: 250, altitudeM: 25 },
+    { distanceM: 500, altitudeM: 50 },
+    { distanceM: 750, altitudeM: 75 },
+    { distanceM: 1000, altitudeM: 100 },
+  ]);
+  const { layer, item } = prepare(progressWithProfile(), { activity });
+  const elevation = item.progress.elevation;
+  const { plot } = elevation;
+
+  // 0%：没有任何已完成线段，只有未完成（静态）曲线与标记。
+  const atZero = draw(layer, withAltitude(0));
+  assert.equal(atZero.strokes.length, 0, '0% 不应绘制已完成段');
+
+  // 50%：已完成段从起点画到按距离插值出的截断点，颜色与未完成段不同。
+  const atHalf = draw(layer, withAltitude(500));
+  assert.equal(atHalf.strokes.length, 1, '50% 应有一条已完成段');
+  const half = atHalf.strokes[0];
+  assert.equal(half.style, elevation.doneColor);
+  assert.notEqual(half.style, elevation.lineColor, '已完成段必须与未完成段颜色不同');
+  assert.ok(Math.abs(half.points[0].x - plot.x) < 1e-9, '已完成段应从曲线起点开始');
+  const split = half.points.at(-1);
+  assert.ok(Math.abs(split.x - (plot.x + plot.width * 0.5)) < 1e-6, '截断点横坐标应对应 50%');
+  assert.ok(Math.abs(split.y - expectedY(plot, 50)) < 1e-6, '截断点纵坐标应落在曲线上');
+  // 标记与截断点同步：同一份 metrics.distanceM 现算。
+  assert.ok(Math.abs(atHalf.arcs[0].x - split.x) < 1e-6);
+  assert.ok(Math.abs(atHalf.arcs[0].y - split.y) < 1e-6);
+
+  // 100%：整条曲线都在已完成段里。
+  const atFull = draw(layer, withAltitude(1000));
+  assert.equal(atFull.strokes.length, 1);
+  const full = atFull.strokes[0];
+  assert.equal(full.style, elevation.doneColor);
+  assert.ok(Math.abs(full.points[0].x - plot.x) < 1e-9);
+  assert.ok(Math.abs(full.points.at(-1).x - (plot.x + plot.width)) < 1e-6);
+  for (const point of elevation.points) {
+    assert.ok(
+      full.points.some((drawn) => Math.abs(drawn.x - point.x) < 1e-6 && Math.abs(drawn.y - point.y) < 1e-6),
+      `100% 时规划点（distance ${point.distanceM} m）必须在已完成段上`,
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------

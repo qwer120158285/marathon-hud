@@ -398,6 +398,8 @@ async function renderVideo({ args, loaded }) {
       height: preset.height,
       fps,
       expectedDurationMs,
+      // FFmpeg 的输出长度由帧数决定；源容器时长可能比视频流长，二者任一在容差内即合格。
+      intendedDurationMs: (totalFrames / fps) * 1000,
       toleranceMs: DURATION_TOLERANCE_MS,
     });
     if (!check.ok) {

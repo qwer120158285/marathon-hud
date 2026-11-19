@@ -100,10 +100,9 @@ function stderrExcerpt(stderr) {
  * @param {{
  *   inputPath: string, outputPath: string, width: number, height: number,
  *   fps: number, totalFrames: number, codec?: string, pixFmt?: string,
- *   crf?: number, preset?: string, x264Preset?: string, audioBitrate?: string,
+ *   crf?: number, preset?: string, audioBitrate?: string,
  * }} options
  *
- * `x264Preset` 是 `preset` 的旧别名，仅为兼容既有调用保留。
  * @returns {string[]}
  */
 export function buildFfmpegArgs({
@@ -116,13 +115,10 @@ export function buildFfmpegArgs({
   codec = 'libx264',
   pixFmt = 'yuv420p',
   crf = 19,
-  preset,
-  // 旧字段名与旧默认值一起保留：`preset` 优先，二者都缺时仍是 medium（生产默认档）。
-  x264Preset = 'medium',
+  preset = 'medium',
   audioBitrate = '192k',
 }) {
   // preset 是编码器速度档，词表由 project Schema 约束，这里不再重复维护枚举。
-  const encoderPreset = preset ?? x264Preset;
   if (!Number.isInteger(totalFrames) || totalFrames <= 0) {
     throw new RangeError(`总帧数必须是正整数，实际为 ${totalFrames}`);
   }
@@ -163,7 +159,7 @@ export function buildFfmpegArgs({
     '-map', '0:a?',
     '-t', String(Number(durationSec.toFixed(6))),
     '-c:v', codec,
-    '-preset', encoderPreset,
+    '-preset', preset,
     '-crf', String(crf),
     '-pix_fmt', pixFmt,
     '-c:a', 'aac',

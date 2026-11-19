@@ -275,7 +275,7 @@ Chrome headless 自动断言；只记录 #12 当时已实现的行为——不�
 npm run editor        # http://127.0.0.1:8000/ → 素材面板浏览/探测 → 写回 → 渲染面板选预设/定输出 → 出片
 node --test tests/asset-browse.test.mjs tests/asset-probe.test.mjs tests/asset-probe-tcx.test.mjs \
   tests/render-task.test.mjs tests/editor-browser.test.mjs
-npm test              # 全量回归（当前 417 通过）
+npm test              # 全量回归（当前 421 通过）
 ```
 
 **实测结论（headless 自动断言，均通过）**
@@ -336,10 +336,12 @@ npm run accept:golden
 - [x] **CLI 可选 `--progress-file`**：每条 NDJSON 事件含 `hud` / `ffmpeg` / `overallPct` 三段完整快照，
   未启动阶段计数为 0；运行中 `overallPct` 钳制 0–99 且只前进不倒退；只有 FFmpeg 成功退出且成片通过
   文件存在、大小 > 0、ffprobe 可读、视频流存在、分辨率 / 帧率符合预设、时长偏差 ≤ 1000 ms 六项检查后
-  才写 `done` / `100`。失败退出不产生 `done`。覆盖：`tests/progress-channel.test.mjs`、`tests/progress-cli.test.mjs`、
+  才写 `done` / `100`（时长同时接受源视频 `format.duration` 与按帧数换算的输出时长任一在容差内）。
+  失败退出不产生 `done`。覆盖：`tests/progress-channel.test.mjs`、`tests/progress-cli.test.mjs`、
   `tests/output-check.test.mjs`。
 - [x] **进度文件生命周期**：显式传入的路径打开即截断、父目录递归创建、不可写在渲染启动前以退出码 2 失败、
-  渲染后保留；服务临时文件每任务独占并在成功 / 失败 / 异常路径清理，不混入上一次任务的 NDJSON。
+  渲染后保留；服务临时文件每任务独占并在成功 / 失败 / 异常路径清理，不混入上一次任务的 NDJSON；
+  服务关闭 / 进程收到 SIGINT / SIGTERM 时中止未完成任务并删除临时目录。
   覆盖：`tests/progress-cli.test.mjs`、`tests/render-task-progress.test.mjs`、`tests/render-task.test.mjs`。
 - [x] **不传进度参数时行为不变**：stdout 中文报告、stderr 错误提示与退出码 0 / 2 / 3 / 4 逐字节 / 逐语义不变；
   FFmpeg 的 `-progress` 输出由忽略改为管道 drain，不改变滤镜链与画幅。覆盖：`tests/cli-contract.test.mjs`、
@@ -352,7 +354,8 @@ npm run accept:golden
   覆盖：`tests/hud.test.mjs`、`tests/elevation-profile.test.mjs`。
 - [x] **海拔剖面**：`progress.subcomponents.elevationProfile` 默认关闭；按累计距离定位，过滤无效海拔 /
   距离，相同累计距离精确相等才用中位数合并（偶数取中间两数平均），再按距离升序、仅对绘制 y 做
-  3 点移动平均（首尾保留原值），每个点保留原始累计距离。开启后面板放不下时报错提示增大 `rowSpan`。
+  3 点移动平均（首尾保留原值），每个点保留原始累计距离；已完成段亮绿、未完成段低对比，
+  与距离条 / 标记取同一份 `metrics.distanceM` 同步。开启后面板放不下时报错提示增大 `rowSpan`。
   覆盖：`tests/elevation-profile.test.mjs`、`tests/hud.test.mjs`。
 - [x] **双时间组件**：独立 `time` 组件默认关闭，同时显示墙钟与已用时间（`HH:MM:SS`）；
   墙钟按「活动起始 UTC + `tMs` → 工程时区」计算，跨午夜 / 时区 / 夏令时边界有纯函数断言，

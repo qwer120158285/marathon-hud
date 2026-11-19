@@ -481,9 +481,11 @@ function handleAssetProbe(
 
 /**
  * 创建 HTTP 服务（不监听端口）。
- * @param {{ root?: string, allowRoots?: string[] }} [options]
+ * @param {{ root?: string, allowRoots?: string[], progressRoot?: string }} [options]
  */
-export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
+export function createEditorServer({
+  root = REPO_ROOT, allowRoots, progressRoot = RENDER_PROGRESS_ROOT,
+} = {}) {
   const absoluteRoot = path.resolve(root);
   const assetRoots = normalizeRoots(allowRoots === undefined ? [absoluteRoot] : allowRoots);
   const realRoots = uniqueRealRoots(assetRoots);
@@ -494,6 +496,12 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
   /** 当前任务的临时进度文件；每个任务独立，终态读取最后快照后立刻删除。 */
   let renderProgress = null;
+
+  /** 当前任务派生的 CLI 子进程；服务关闭时据此中止未完成任务。 */
+  let renderChild = null;
+
+  /** 当前 CLI 子进程的退出信号；服务关闭时等它退干净再让调用方收尾。 */
+  let renderChildClosed = Promise.resolve();
 
   /**
    * 读取 NDJSON 进度文件的最后一份完整快照。
@@ -511,20 +519,12 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   }
 
   /**
-   * 把快照挂到任务对象上；已提供过更高 overallPct 时忽略更低值。
-   * CLI 本身已保证文件内单调，这里再兜一层，确保轮询读到的公开值不倒退。
+   * 把最新完整快照挂到任务对象上。
+   * 单调性由 CLI 保证（文件内的 overallPct 永不倒退），UI 侧仍取 max，
+   * 服务端不再重复维护一份单调量，只负责转发最后一份完整快照。
    */
   function attachProgress(task, snapshot) {
     if (snapshot === null || typeof snapshot !== 'object') return;
-    const previous = task.progress;
-    if (
-      previous !== undefined
-      && Number.isFinite(previous.overallPct)
-      && Number.isFinite(snapshot.overallPct)
-      && snapshot.overallPct < previous.overallPct
-    ) {
-      return;
-    }
     task.progress = snapshot;
   }
 
@@ -540,11 +540,25 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     }
   }
 
-  /** 为一次渲染任务建独立临时目录；模块级目录不存在时递归创建。 */
+  /** 为一次渲染任务建独立临时目录；进度根不存在时递归创建。 */
   function createRenderProgressWorkspace() {
-    mkdirSync(RENDER_PROGRESS_ROOT, { recursive: true });
-    const dir = mkdtempSync(path.join(RENDER_PROGRESS_ROOT, RENDER_PROGRESS_PREFIX));
+    mkdirSync(progressRoot, { recursive: true });
+    const dir = mkdtempSync(path.join(progressRoot, RENDER_PROGRESS_PREFIX));
     return { dir, filePath: path.join(dir, 'progress.ndjson') };
+  }
+
+  /**
+   * 服务关闭 / 进程收到停止信号时中止未完成任务。
+   *
+   * 只负责结束 CLI 子进程；临时目录由子进程 `close` 后的 `settle()` 清理。
+   * 不能在子进程退出前删目录：CLI 启动时会递归创建进度文件父目录，
+   * 先删会被它重新创建，留下 `out/render-progress-*` 残留。
+   */
+  function shutdownRender() {
+    if (renderChild !== null && renderChild.exitCode === null && !renderChild.killed) {
+      renderChild.kill('SIGTERM');
+    }
+    renderChild = null;
   }
 
   /**
@@ -571,6 +585,8 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       '--out', absoluteOut,
       '--progress-file', progressFile,
     ], { shell: false, cwd: REPO_ROOT });
+    renderChild = child;
+    renderChildClosed = new Promise((resolve) => { child.once('close', resolve); });
 
     let stdout = '';
     let stderr = '';
@@ -581,6 +597,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     function settle(exitCode, fallbackError) {
       if (settled) return;
       settled = true;
+      renderChild = null;
       // 先取最后一份完整快照再删文件：终态任务仍能返回 done 供机器可读通道查看。
       if (renderProgress !== null) {
         attachProgress(task, readLatestProgress(renderProgress.filePath));
@@ -717,7 +734,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     }
   }
 
-  return createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     const responder = createResponder(response);
     const { sendErrors } = responder;
     try {
@@ -794,18 +811,25 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       sendErrors(500, undefined, [`服务内部错误：${error.message}`]);
     }
   });
+
+  // 关闭服务（测试的 after 钩子、真实进程的信号处理）都要回收未完成任务。
+  server.on('close', shutdownRender);
+  /** 等当前 CLI 子进程退干净（目录清理在 settle 里完成）；调用方随后可安全删自己的目录。 */
+  server.waitForRenderChild = () => renderChildClosed;
+  return server;
 }
 
 /**
  * 启动服务。
- * @param {{ root?: string, allowRoots?: string[], port?: number, host?: string }} [options]
+ * @param {{ root?: string, allowRoots?: string[], progressRoot?: string, port?: number,
+ *           host?: string }} [options]
  * @returns {Promise<{ server: import('node:http').Server, port: number, host: string,
  *                     url: string, close: () => Promise<void> }>}
  */
 export async function startEditorServer({
-  root = REPO_ROOT, allowRoots, port = 0, host = '127.0.0.1',
+  root = REPO_ROOT, allowRoots, progressRoot, port = 0, host = '127.0.0.1',
 } = {}) {
-  const server = createEditorServer({ root, allowRoots });
+  const server = createEditorServer({ root, allowRoots, progressRoot });
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -818,7 +842,12 @@ export async function startEditorServer({
     port: actualPort,
     host,
     url: `http://${host}:${actualPort}`,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => new Promise((resolve) => {
+      server.close(() => {
+        // shutdownRender 已发出终止信号；等 CLI 退出、settle 清完目录再 resolve。
+        server.waitForRenderChild().then(resolve, resolve);
+      });
+    }),
   };
 }
 
@@ -852,6 +881,13 @@ if (invokedDirectly) {
     });
     console.log(`编辑器已启动：${handle.url}/（文档根 ${root}）`);
     console.log('按 Ctrl+C 停止。');
+
+    // 进程被中断时先让服务走关闭钩子：中止未完成的渲染并删掉临时进度目录。
+    const stop = () => {
+      handle.close().finally(() => process.exit(0));
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
   } catch (error) {
     console.error(`启动失败：${error.message}`);
     process.exit(1);

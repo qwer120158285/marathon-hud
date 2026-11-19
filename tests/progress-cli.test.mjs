@@ -9,62 +9,14 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { CLI_PATH, REPO_ROOT, readValidProject } from './helpers/cli.mjs';
-import { makeVideo } from './helpers/video.mjs';
+import { makeRenderProject as makeProject, runCliAsync } from './helpers/render-project.mjs';
 import { parseProgressEvents } from '../cli/progress.mjs';
-
-/** 与 tests/e2e-render.test.mjs 同法：异步 spawn，避免超时杀不掉子进程。 */
-function runCliAsync(args, { timeoutMs = 120000, env = process.env } = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI_PATH, ...args], { cwd: REPO_ROOT, env });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => { stdout += chunk; });
-    child.stderr.on('data', (chunk) => { stderr += chunk; });
-
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`CLI 超过 ${timeoutMs} ms 未结束\n${stderr.slice(-2000)}`));
-    }, timeoutMs);
-
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr });
-    });
-  });
-}
-
-/** 临时工程：1080×1920 源视频 + 真实 TCX + 合法的 project.json。 */
-function makeProject({ videoKey, seconds, dirName = 'marathon-hud-progress-cli-' }) {
-  const videoPath = makeVideo({
-    key: videoKey,
-    width: 1080,
-    height: 1920,
-    seconds,
-    fps: 30,
-  });
-
-  const dir = mkdtempSync(path.join(tmpdir(), dirName));
-  mkdirSync(path.join(dir, 'out'), { recursive: true });
-
-  const project = readValidProject();
-  project.targetPresets = ['douyin-portrait'];
-  project.sourceVideo = { path: path.relative(dir, videoPath) };
-  project.tcx = { path: path.relative(dir, path.join(REPO_ROOT, 'activity_662602587.tcx')) };
-  project.output = { path: './out/final.mp4', fps: 30, codec: 'libx264', pixFmt: 'yuv420p' };
-
-  const projectPath = path.join(dir, 'project.json');
-  writeFileSync(projectPath, JSON.stringify(project, null, 2));
-  return { dir, projectPath, outputPath: path.join(dir, 'out', 'final.mp4'), videoPath };
-}
 
 function readProgress(filePath) {
   return parseProgressEvents(readFileSync(filePath, 'utf8'));

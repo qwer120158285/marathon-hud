@@ -9,7 +9,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -67,6 +68,59 @@ test('缺时长视为失败，不能拿「读不出来」冒充合格', () => {
   const issues = evaluateOutputVideo(probeJson({ duration: null }), EXPECT);
   assert.equal(issues.length, 1);
   assert.match(issues[0], /没有可用的时长/);
+});
+
+test('时长接受源容器时长或帧数换算的输出时长，容差仍是 1000 ms', () => {
+  // 容器 4.5 s、视频流 3 s：成片被截断到 3 s（90 帧 @30 fps）时不能算失败。
+  const json = {
+    streams: [{
+      codec_type: 'video', width: 1080, height: 1920, avg_frame_rate: '30/1', duration: '3.000000',
+    }],
+    format: { duration: '4.500000' },
+  };
+  const settings = { ...EXPECT, expectedDurationMs: 4500, intendedDurationMs: 3000 };
+  assert.deepEqual(evaluateOutputVideo(json, settings), []);
+
+  // 容差没有放宽：5.6 s 与两个来源都相差超过 1000 ms。
+  json.streams[0].duration = '5.600000';
+  json.format.duration = '5.600000';
+  const issues = evaluateOutputVideo(json, settings);
+  assert.equal(issues.length, 1);
+  assert.match(issues[0], /成片时长 5600 ms，期望 4500 或 3000 ms（容差 1000 ms）/);
+});
+
+test('源容器时长长于视频流：帧数换算的输出时长让正确成片不被误判', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'marathon-hud-duration-'));
+  const file = path.join(dir, 'long-container.mp4');
+  try {
+    // 视频流 1 s、音轨 3 s：容器时长由最长流决定，比视频流长 2 s。
+    const made = spawnSync('ffmpeg', [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'color=c=black:s=108x192:r=30:d=1',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=3',
+      '-map', '0:v', '-map', '1:a',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-t', '3', file,
+    ], { encoding: 'utf8' });
+    assert.equal(made.status, 0, made.stderr);
+
+    const sourceMs = probeFormatDurationMs(file);
+    assert.ok(sourceMs !== null && sourceMs >= 2500, `源容器时长应约 3 s，实际 ${sourceMs}`);
+    const settings = {
+      filePath: file, width: 108, height: 192, fps: 30, expectedDurationMs: sourceMs,
+    };
+
+    // 只认同源容器时长会假失败：视频流只有 1 s。
+    assert.equal(verifyFinalVideo(settings).ok, false);
+    const fixed = verifyFinalVideo({ ...settings, intendedDurationMs: 1000 });
+    assert.equal(fixed.ok, true, fixed.issues.join('；'));
+
+    // 容差仍是 1000 ms：帧数换算期望改成 2.1 s 后两个来源都超出容差。
+    const tooFar = verifyFinalVideo({ ...settings, intendedDurationMs: 2100 });
+    assert.equal(tooFar.ok, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('没有视频流、分辨率不符、帧率不符都失败', () => {

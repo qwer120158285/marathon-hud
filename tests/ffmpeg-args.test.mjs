@@ -102,13 +102,14 @@ test('进度输出走 -progress pipe:1，与 loglevel error 并存', () => {
 });
 
 // 输出时长由帧数决定：n 帧 @ fps → n / fps 秒，与源视频时长解耦。
-test('输出时长按总帧数换算，误差在 1 ms 内', () => {  const args = buildArgs({ totalFrames: 45, fps: 30 });
+test('输出时长按总帧数换算，误差在 1 ms 内', () => {
+  const args = buildArgs({ totalFrames: 45, fps: 30 });
 
   assert.equal(Number(valueOf(args, '-t')), 1.5);
 });
 
 test('帧率与编码参数可被工程配置覆盖', () => {
-  const args = buildArgs({ fps: 25, codec: 'libx264', crf: 18, x264Preset: 'fast' });
+  const args = buildArgs({ fps: 25, codec: 'libx264', crf: 18, preset: 'fast' });
 
   assert.equal(valueOf(args.slice(0, args.lastIndexOf('-i')), '-framerate'), '25');
   assert.equal(valueOf(args, '-crf'), '18');
@@ -134,7 +135,7 @@ test('编码参数里不出现码率控制选项', () => {
   }
 });
 
-// spec #19 C2：工程配置字段名就是 preset；x264Preset 仅作为旧别名保留。
+// spec #19 C2：工程配置字段名就是 preset。
 test('工程配置的 preset 字段直接控制 -preset', () => {
   const args = buildArgs({ preset: 'slow' });
 

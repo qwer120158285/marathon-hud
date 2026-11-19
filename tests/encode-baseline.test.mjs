@@ -280,11 +280,8 @@ test('报告不宣布推荐默认值：默认配置保持不变', () => {
   const md = buildReportMarkdown(sampleReportData());
   assert.match(md, /不宣布任何参数组合为推荐默认值|不宣布.*推荐默认/);
 
-  // 脚本不得改动默认编码配置：cli/ffmpeg.mjs 与 project.json 仍是 CRF19/medium/yuv420p。
-  const ffmpegSrc = readFileSync(path.join(REPO_ROOT, 'cli/ffmpeg.mjs'), 'utf8');
-  assert.match(ffmpegSrc, /crf\s*=\s*19/);
-  assert.match(ffmpegSrc, /x264Preset\s*=\s*'medium'/);
-  assert.match(ffmpegSrc, /pixFmt\s*=\s*'yuv420p'/);
+  // 脚本不得改动默认编码配置：project.json 仍是 libx264 / yuv420p；
+  // CRF19 / medium 默认值的行为由 tests/ffmpeg-args.test.mjs 断言，这里不再读源码文本。
   const project = JSON.parse(readFileSync(path.join(REPO_ROOT, 'project.json'), 'utf8'));
   assert.equal(project.output.codec, 'libx264');
   assert.equal(project.output.pixFmt, 'yuv420p');
