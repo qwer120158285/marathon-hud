@@ -10,7 +10,8 @@
  */
 import { spawn } from 'node:child_process';
 import {
-  createReadStream, existsSync, lstatSync, readFileSync, readdirSync, statSync,
+  createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  rmSync, statSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -18,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
 import { probeVideo } from '../cli/ffprobe.mjs';
+import { parseProgressEvents } from '../cli/progress.mjs';
 import { readTcx } from '../data/tcx.mjs';
 import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
@@ -47,6 +49,12 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 /** 渲染 CLI 只有这一份实现；与注入的文档根无关，始终指向仓库里的 cli/render.mjs。 */
 const RENDER_CLI = path.join(REPO_ROOT, 'cli/render.mjs');
+
+/** 每次渲染任务的临时进度目录都建在仓库 out/ 下，任务结束（成功或失败）即删除。 */
+const RENDER_PROGRESS_ROOT = path.join(REPO_ROOT, 'out');
+
+/** 临时进度目录名前缀；测试据此断言按任务清理，不与其它渲染产物混淆。 */
+const RENDER_PROGRESS_PREFIX = 'render-progress-';
 
 /**
  * 从启动参数解析可重复的 `--allow-root <目录>`，统一解析为真实路径。
@@ -484,29 +492,100 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   /** 服务进程级单例渲染任务；进程重启即清空，结束后的报告保留到下一次启动。 */
   let renderTask = null;
 
-  /** GET /api/render：没有任务时明确返回 null；三态之外的进度字段一律不提供。 */
+  /** 当前任务的临时进度文件；每个任务独立，终态读取最后快照后立刻删除。 */
+  let renderProgress = null;
+
+  /**
+   * 读取 NDJSON 进度文件的最后一份完整快照。
+   * 文件还没创建 / 正被 CLI 重写 / 一行都没写完时返回 null，轮询照旧可用。
+   */
+  function readLatestProgress(filePath) {
+    let text;
+    try {
+      text = readFileSync(filePath, 'utf8');
+    } catch {
+      return null;
+    }
+    const events = parseProgressEvents(text);
+    return events.length === 0 ? null : events[events.length - 1];
+  }
+
+  /**
+   * 把快照挂到任务对象上；已提供过更高 overallPct 时忽略更低值。
+   * CLI 本身已保证文件内单调，这里再兜一层，确保轮询读到的公开值不倒退。
+   */
+  function attachProgress(task, snapshot) {
+    if (snapshot === null || typeof snapshot !== 'object') return;
+    const previous = task.progress;
+    if (
+      previous !== undefined
+      && Number.isFinite(previous.overallPct)
+      && Number.isFinite(snapshot.overallPct)
+      && snapshot.overallPct < previous.overallPct
+    ) {
+      return;
+    }
+    task.progress = snapshot;
+  }
+
+  /** 删除本任务独占的临时进度目录；成功、失败、异常路径都必须走到这里。 */
+  function cleanupRenderProgress() {
+    if (renderProgress === null) return;
+    const { dir } = renderProgress;
+    renderProgress = null;
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // 清理尽力而为：删不掉也不影响任务结果，下次启动仍会新建独立目录。
+    }
+  }
+
+  /** 为一次渲染任务建独立临时目录；模块级目录不存在时递归创建。 */
+  function createRenderProgressWorkspace() {
+    mkdirSync(RENDER_PROGRESS_ROOT, { recursive: true });
+    const dir = mkdtempSync(path.join(RENDER_PROGRESS_ROOT, RENDER_PROGRESS_PREFIX));
+    return { dir, filePath: path.join(dir, 'progress.ndjson') };
+  }
+
+  /**
+   * GET /api/render：运行中的任务顺带读取临时进度文件，挂上最新完整快照。
+   * 没有任务时明确返回 null；status 三态与其余字段不变，旧客户端可忽略 progress。
+   */
   function handleGetRender({ sendJson }) {
+    if (renderTask !== null && renderTask.status === 'running' && renderProgress !== null) {
+      attachProgress(renderTask, readLatestProgress(renderProgress.filePath));
+    }
     sendJson(200, { ok: true, task: renderTask });
   }
 
   /**
    * 以参数数组启动真正出片的 CLI，并持续消费两个输出流，避免长报告填满管道缓冲后卡死。
    * 进程 close 后才把报告、退出码与三态一次性写回任务；不复制、不迁移任何渲染逻辑。
+   * `--progress-file` 指向本任务独占的临时文件，绝不与上一次渲染共用。
    */
-  function launchRender(task, absoluteProjectPath, absoluteOut) {
+  function launchRender(task, absoluteProjectPath, absoluteOut, progressFile) {
     const child = spawn(process.execPath, [
       RENDER_CLI,
       '--project', absoluteProjectPath,
       '--preset', task.preset,
       '--out', absoluteOut,
+      '--progress-file', progressFile,
     ], { shell: false, cwd: REPO_ROOT });
 
     let stdout = '';
     let stderr = '';
+    let settled = false;
     child.stdout.on('data', (chunk) => { stdout += chunk; });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
 
     function settle(exitCode, fallbackError) {
+      if (settled) return;
+      settled = true;
+      // 先取最后一份完整快照再删文件：终态任务仍能返回 done 供机器可读通道查看。
+      if (renderProgress !== null) {
+        attachProgress(task, readLatestProgress(renderProgress.filePath));
+      }
+      cleanupRenderProgress();
       task.exitCode = exitCode;
       task.finishedAt = new Date().toISOString();
       if (exitCode === 0) {
@@ -605,6 +684,14 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         return;
       }
 
+      // 每个任务独占一个临时进度文件：不与上一次渲染共用，也不复用旧 NDJSON。
+      try {
+        renderProgress = createRenderProgressWorkspace();
+      } catch (error) {
+        reject(500, resolved.relativePath, [`无法创建渲染进度文件：${error.message}`]);
+        return;
+      }
+
       Object.assign(task, {
         project: resolved.relativePath,
         preset,
@@ -616,13 +703,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       });
       const accepted = { ...task };
       try {
-        launchRender(task, resolved.absolutePath, out.absolutePath);
+        launchRender(task, resolved.absolutePath, out.absolutePath, renderProgress.filePath);
       } catch (error) {
+        cleanupRenderProgress();
         renderTask = previousTask;
         throw error;
       }
       sendJson(202, { ok: true, task: accepted });
     } catch (error) {
+      cleanupRenderProgress();
       renderTask = previousTask;
       throw error;
     }
