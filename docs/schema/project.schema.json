@@ -213,7 +213,23 @@
         "path": { "type": "string" },
         "fps": { "type": "number", "exclusiveMinimum": 0 },
         "codec": { "type": "string" },
-        "pixFmt": { "type": "string" }
+        "pixFmt": { "type": "string" },
+        "crf": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 51,
+          "default": 19,
+          "description": "恒定质量因子；H.264 / H.265 合法范围均为 0–51，默认 19（当前生产配置）"
+        },
+        "preset": {
+          "type": "string",
+          "enum": [
+            "ultrafast", "superfast", "veryfast", "faster", "fast",
+            "medium", "slow", "slower", "veryslow", "placebo"
+          ],
+          "default": "medium",
+          "description": "编码器速度档，x264 / x265 共用的 FFmpeg 预设词表；默认 medium"
+        }
       }
     }
   }

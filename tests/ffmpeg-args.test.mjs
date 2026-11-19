@@ -115,6 +115,41 @@ test('帧率与编码参数可被工程配置覆盖', () => {
   assert.equal(valueOf(args, '-preset'), 'fast');
 });
 
+// spec #19 C2：默认档必须逐项复现当前生产配置（控制组），不因 C1 实验结论而改变。
+test('默认编码参数复现生产控制组：libx264 / CRF 19 / medium / yuv420p', () => {
+  const args = buildArgs();
+
+  assert.equal(valueOf(args, '-c:v'), 'libx264');
+  assert.equal(valueOf(args, '-crf'), '19');
+  assert.equal(valueOf(args, '-preset'), 'medium');
+  assert.equal(valueOf(args, '-pix_fmt'), 'yuv420p');
+});
+
+// spec #19 C2：只开放 crf / preset，不开放码率，也不引入 quality 间接层。
+test('编码参数里不出现码率控制选项', () => {
+  const args = buildArgs();
+
+  for (const flag of ['-b:v', '-maxrate', '-bufsize', '-qscale:v', '-qp']) {
+    assert.equal(args.includes(flag), false, `不应出现码率控制选项 ${flag}`);
+  }
+});
+
+// spec #19 C2：工程配置字段名就是 preset；x264Preset 仅作为旧别名保留。
+test('工程配置的 preset 字段直接控制 -preset', () => {
+  const args = buildArgs({ preset: 'slow' });
+
+  assert.equal(valueOf(args, '-preset'), 'slow');
+});
+
+// spec #19 C2：preset 是编码器速度档，与具体编码器解耦；x265 合法值同样可用。
+test('编码器与预设解耦：libx265 也可使用同一 preset 词表', () => {
+  const args = buildArgs({ codec: 'libx265', preset: 'slower', crf: 28 });
+
+  assert.equal(valueOf(args, '-c:v'), 'libx265');
+  assert.equal(valueOf(args, '-crf'), '28');
+  assert.equal(valueOf(args, '-preset'), 'slower');
+});
+
 test('总帧数非法时拒绝拼装参数', () => {
   assert.throws(() => buildArgs({ totalFrames: 0 }), /总帧数/);
   assert.throws(() => buildArgs({ fps: 0 }), /帧率/);
