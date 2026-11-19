@@ -27,6 +27,46 @@ export class FfmpegError extends Error {
   }
 }
 
+/**
+ * 从一段 FFmpeg `-progress` 输出中解析最新一帧的处理时长（毫秒）。
+ *
+ * 单位规则以本机 FFmpeg 4.4.1-tessus 的真实输出样本验证
+ * （tests/fixtures/ffmpeg-4.4.1-progress.txt，issue #23 / spec #19 B0 准入）：
+ * - 优先 `out_time_us`，除以 1000 转毫秒；
+ * - 该构建里 `out_time_ms` 与 `out_time_us` 同值、同为微秒量级，字段名不可信，
+ *   绝不能 `Number(out_time_ms)` 直接当毫秒（否则放大 1000 倍）；仅在缺失
+ *   `out_time_us` 时回退，同样按微秒 / 1000 换算；
+ * - 两者并存时以 `out_time_us` 为准；跨多个进度块取最后一次出现的值（即最新进度）。
+ *
+ * @param {string} text `-progress` 输出（可含多个进度块，或尚未收全的一块）
+ * @returns {number | null} 处理时长毫秒；没有任何可用时间字段时返回 null
+ */
+export function parseProgressTimeMs(text) {
+  if (typeof text !== 'string' || text === '') return null;
+
+  const fields = new Map();
+  for (const line of text.split('\n')) {
+    const equal = line.indexOf('=');
+    if (equal <= 0) continue;
+    fields.set(line.slice(0, equal).trim(), line.slice(equal + 1).trim());
+  }
+
+  const toNumber = (key) => {
+    const raw = fields.get(key);
+    if (raw === undefined || raw === '') return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+  };
+
+  const outTimeUs = toNumber('out_time_us');
+  if (outTimeUs !== null) return outTimeUs / 1000;
+
+  const outTimeMs = toNumber('out_time_ms');
+  if (outTimeMs !== null) return outTimeMs / 1000;
+
+  return null;
+}
+
 /** 保留字符串尾部 `limit` 个字符。 */
 function tail(text, limit) {
   return text.length <= limit ? text : text.slice(text.length - limit);
