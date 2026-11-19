@@ -15,13 +15,13 @@ project.json
 Node CLI（加载项目 → 解析运动数据 → 逐帧生成 RGBA）
    │
    ▼
-FFmpeg（源视频 + HUD RGBA → overlay 0:0 → H.264 MP4）
+FFmpeg（源视频 + HUD RGBA → overlay 0:0 → H.264 MP4，编码参数可配置）
    │
    ▼
 成片
 ```
 
-决策依据见 `docs/adr/0001`–`0006`，冻结规格见 `docs/SPEC-v1.md`，领域词汇见 `GLOSSARY.md`，
+决策依据见 `docs/adr/0001`–`0008`，冻结规格见 `docs/SPEC-v1.md`，领域词汇见 `GLOSSARY.md`，
 首版验收逐条结论见 `docs/ACCEPTANCE-v1.md`。
 
 ## 目录结构
@@ -32,9 +32,9 @@ marathon-hud/
 ├── project.landscape.json    # B 站横屏项目（源视频 1920×1080）
 ├── activity_662602587.tcx    # 真实样本：4828 点 / 19 Lap / 18.278 km / 1:20:15
 ├── assets/                   # 源视频（*.mp4 被 .gitignore 忽略，需本机自备）
-├── cli/                      # Node 适配层 + CLI（args / project / data / ffprobe / ffmpeg / frame-loop）
+├── cli/                      # Node 适配层 + CLI（args / project / data / ffprobe / ffmpeg / frame-loop / progress）
 ├── shared/                   # 两端共用的绘制与布局（零 DOM、零 Node API）
-│   ├── hud.js  layout.js  presets.js  theme.js  weather.js  validate.js
+│   ├── hud.js  layout.js  presets.js  theme.js  time.js  weather.js  validate.js
 │   └── fonts/                # Inter 4.1 四个字重 + FONTS.json（SHA-256）
 ├── data/                     # TCX 解析、插值、可用性判定、天气取数
 ├── editor/                   # 浏览器编辑器 + 本地静态服务
@@ -86,10 +86,11 @@ npm run editor          # 默认 http://127.0.0.1:8000/
   素材，启动时用可重复的 `--allow-root` 显式声明，目录在启动时解析为真实路径，越权（含符号链接逃逸）
   一律 403 拒绝。
 - **渲染**面板：目标预设从项目的 `targetPresets` 里选，输出路径默认取配置的 `output.path`、可覆盖，
-  解析后必须落在仓库目录内（含 `..` 但最终仍在仓库内可接受）。点「开始渲染」后只显示
-  「渲染中 / 成功 / 失败」三态、退出码与渲染 CLI 的最终报告，不提供百分比进度，也不做实时预览。
-  已有任务在跑时再启动会收到明确拒绝（409），不排队；任务只存在服务进程内存里——刷新页面仍能查到
-  当前或最近一次任务，服务重启则清空。
+  解析后必须落在仓库目录内（含 `..` 但最终仍在仓库内可接受）。点「开始渲染」后显示「总体进度 +
+  当前阶段」（HUD 帧生成 / FFmpeg 编码 / 完成）与三态结果、退出码和渲染 CLI 的最终报告；不做实时预览。
+  轮询用的 `GET /api/render` 在运行中会附带可选的 `progress` 快照，任务状态仍是
+  `running` / `success` / `failure` 三态。已有任务在跑时再启动会收到明确拒绝（409），不排队；
+  任务只存在服务进程内存里——刷新页面仍能查到当前或最近一次任务，服务重启则清空。
 
 素材画幅是否匹配仍由渲染 CLI 的 ffprobe 校验链负责；画幅不符时拒绝导出，缩放 / 裁剪 / 填充需在素材
 准备阶段自行完成（见「准备素材」）。
@@ -135,6 +136,18 @@ node cli/render.mjs --project project.landscape.json --preset bilibili-landscape
 `--out` 覆盖 `output.path`（相对当前目录）；不写时用 `project.json` 里的 `output.path`（相对配置文件目录）。
 输出目录不会自动创建：写不进去就是 FFmpeg 报错、CLI 退出码 3。
 
+排查长素材时再加上可选的进度文件（不影响 stdout 报告与退出码）：
+
+```bash
+node cli/render.mjs --project project.json --preset douyin-portrait \
+  --out out/portrait.mp4 --progress-file out/portrait.progress.ndjson
+```
+
+每条 NDJSON 事件都是完整快照：`stage`（`hud-frame` / `ffmpeg-encode` / `done`）、
+`hud.currentFrame` / `hud.totalFrames` / `hud.pct`、`ffmpeg.processedTimeMs` / `ffmpeg.totalTimeMs` /
+`ffmpeg.pct`、`overallPct`。运行中总体进度钳制在 0–99，只有成片真正通过完工校验后才写
+`stage: "done"` / `100`。显式传入的进度文件在渲染后保留；不传则完全不产生该文件。
+
 ### 5. 核对某一帧的运动数据
 
 ```bash
@@ -152,6 +165,23 @@ npm run weather -- --project project.json
 
 按「活动开始时刻 + 首个有效 GPS」取一次 Open-Meteo 历史归档的小时值，冻结成 `weatherSnapshot`
 写回 `project.json`。渲染期只读这份快照，不联网；手填快照同样能出片。
+
+## HUD 能力与编码
+
+所有动态元素（距离数字、距离进度条、海拔当前位置、路线已完成段、双时间）在**同一帧读取同一份运动指标快照**，
+帧号是唯一播放位置；契约见 ADR 0008。
+
+- **路线**：已完成段亮绿 `#2ECC71`、未完成段低对比 `rgba(255,255,255,0.28)`、方向箭头红色 `#FF4D4F`；
+  横竖屏共用同一组主题颜色。
+- **进度**：距离条填充每帧按当前快照的距离现算，不再使用规划期比例；公里刻度只按真实 Lap 落点。
+- **海拔剖面**：`progress.subcomponents.elevationProfile`，按累计距离定位的折线与当前位置标记，**默认关闭**；
+  开启后需要更高 `rowSpan`，面板放不下会报错而不是自动压缩。
+- **双时间**：独立 `time` 组件，同时显示墙钟与已用时间（均 `HH:MM:SS`），**默认关闭**；
+  墙钟 = 活动起始 UTC + 快照 `tMs` 后再转工程时区，绝不使用渲染机器的当前时间。
+- **编码预设**：`output.codec` + `output.crf` + `output.preset` 的组合。`crf` 取 0–51、默认 19，
+  `preset` 用 FFmpeg 词表、默认 `medium`；默认仍是 `libx264` / `yuv420p`，不开放码率，也不引入
+  `quality` 间接字段。编码基线实验（13 组、含 CRF19 控制组）的数据与阈值见
+  `docs/encoding-baseline-report.md` 与 ADR 0007；**实验未改变默认配置**，如需调整须经用户审查。
 
 ## 退出码
 
@@ -174,8 +204,8 @@ npm run golden:browser       # 只跑浏览器侧基准图比对
 ```
 
 - `npm test` 包含：共享绘制纯函数、布局与联合校验、TCX 解析与插值、CLI 退出码与报告文本、
-  FFmpeg 参数与背压、`--dry-run` 字节数等式、2 s 端到端出片与 HUD 位置逐像素比对、
-  两个预设的 Node 侧基准图比对。
+  FFmpeg 参数与背压、`--dry-run` 字节数等式、进度通道（NDJSON 快照 / 0–99 钳制 / 文件生命周期）、
+  编码参数与 13 组实验矩阵、2 s 端到端出片与 HUD 位置逐像素比对、两个预设的 Node 侧基准图比对。
 - `npm run accept:video` 用 ffprobe 断言宽高 / `r_frame_rate=30/1` / `nb_frames=360` / `duration≈12`、
   `ffmpeg -v error -f null -` 可完整解码，并抽帧比对「源视频同刻帧 vs 成片帧」确认 HUD 只出现在
   组件矩形内。
@@ -191,7 +221,7 @@ npm run golden:browser       # 只跑浏览器侧基准图比对
 
 - 断点续跑（中断后只能重跑）
 - PTS 精确校验
-- 编码器吞吐量对比（libx264 / VideoToolbox 等）
+- 把编码器吞吐量对比做成产品能力（spec #19 的一次性基线实验见 ADR 0007，不改变首版范围）
 - GPU 加速
 - AI 跑者追踪
 - 自动裁剪构图
@@ -203,7 +233,8 @@ npm run golden:browser       # 只跑浏览器侧基准图比对
 - 组件自由拖拽与像素级微调（只有整数格位 + 四角锚点）
 
 时间轴同步仍是硬性要求：固定 FPS、视频与 HUD 同一输出时间轴、帧数与时长对齐、
-`alignmentOffsetMs` 生效、渲染耗时不影响运动数据时间。
+`alignmentOffsetMs` 生效、渲染耗时不影响运动数据时间；同一帧的动态 HUD 元素共用一份运动指标快照
+（ADR 0008）。
 
 ## 归档
 

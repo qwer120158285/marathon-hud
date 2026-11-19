@@ -15,7 +15,9 @@
 | 0003 | 导出前校验与工具边界 | Accepted | Q9、Q12 |
 | 0004 | HUD 组件清单基线 | Accepted | Q6（部分）、Q14 |
 | 0005 | 单一项目配置 project.json | Accepted | Q17 |
-| 0006 | 首版范围冻结 | Accepted | Q19 |
+| 0006 | 首版范围冻结 | Accepted（2026-11-18 修订 1：编辑器轻量工作流；2026-11-19 修订 2：可选渲染进度协议） | Q19 |
+| 0007 | 编码基线与实验方法 | Accepted | spec #19 C1（编码实验与默认值审查） |
+| 0008 | 统一运动快照与唯一播放位置 | Accepted | spec #19 A2–A3（同步契约、时间组件与海拔剖面） |
 
 术语定义见仓库根 `GLOSSARY.md`；首版冻结规格见 `docs/SPEC-v1.md`；配置 Schema 见 `docs/schema/project.schema.json`。
 
@@ -36,7 +38,7 @@
 | Q11 | 网格与布局存储 | 40 px @ 短边 1080、按短边缩放、全画布 27×48 / 48×27、原点左上、安全边距独立；存锚点 + 整数格位 + `zIndex`/`visible` + `gridVersion` + 预设标识；跨格允许、整数格 Resize、无像素微调、重叠允许但区分视觉重叠与允许的层叠、网格线默认显示可关、不自动避让 | ADR 0002 |
 | Q12 | 导出校验与工具边界 | 安全边距 64/160/240（抖音）、64/80/120（B 站），按短边缩放；硬约束在布局引擎层且校验完整矩形；分别比较 width/height/SAR/DAR 与旋转元数据；不匹配拒绝导出；工具不做 scale / crop / pad | ADR 0003 |
 | Q13 | 历史天气 API | Open-Meteo Historical Archive（免 key、CORS `*`、CC BY 4.0）；接受 ERA5 0.25° 网格再分析值；来源 URL 与网格坐标写入快照 | ADR 0005 / SPEC-v1 |
-| Q14 | 组件清单基线 | 四类组件；PACE / HR / CAD 默认开、GCT 不画不留空；功率 / 海拔 / Lap 刻度为可选子组件、默认关；`shouldRender = configEnabled && dataAvailable` | ADR 0004 |
+| Q14 | 组件清单基线 | 四类组件；PACE / HR / CAD 默认开、GCT 不画不留空；功率 / 海拔 / Lap 刻度为可选子组件、默认关；`shouldRender = configEnabled && dataAvailable`。spec #19 扩展：新增默认关闭的 `time` 组件与 `progress.subcomponents.elevationProfile`，四类产品分类不变 | ADR 0004；扩展见 ADR 0008 |
 | Q15 | 跨预设策略与联合校验 | 定案 **A**：`colSpan`/`rowSpan` 不变、格边长按短边缩放、位置按 `anchor + col + row` 映射、不因方向变化改尺寸；B 仅原型对照。任何布局变更须对全部目标预设联合校验通过才可保存，且基于同一候选布局与同一版本预设配置 | ADR 0002（Accepted，删除待确认） |
 | Q16 | 网格语义 | 网格线铺满整张画布、仅作视觉辅助；可放置格位仅完整落在安全区内的整格（抖音从 `col 2` 起）；边界判断用完整矩形。「网格铺满画布，可放置区域受安全区硬约束」 | ADR 0002（并澄清 ADR 0003 措辞） |
 | Q17 | project.json | 单文件配置入口；`sourcePresetId` 编辑上下文 vs `targetPresets[]` 适用预设；相对路径、探测值与使用者配置分开、`version` 与 `gridVersion` 独立 | ADR 0005 |
@@ -55,7 +57,7 @@
 
 ## 已冻结与拟定
 
-- **已冻结**：Q1–Q19 全部决策、ADR 0001–0006 的内容、`GLOSSARY.md` 的领域语言。
+- **已冻结**：Q1–Q19 全部决策、ADR 0001–0008 的内容（含 ADR 0006 修订 2 对进度协议冻结条款的显式替换）、`GLOSSARY.md` 的领域语言。
 - **拟定（依已确认决策推导，不推翻任何原则）**：`SPEC-v1.md` 中的目录命名、CLI 参数与退出码、JSON Schema 的具体字段细节、Golden Image 基准图生成脚本，以及把 Q14 的布尔开关合并进 `layout.components[].visible` 的实现口径。这些属于实现参数，调整时不得与 ADR 冲突。
 
 ## 实现参数补充（2026-11-17 首版收口）
@@ -78,3 +80,19 @@
   `docs/ACCEPTANCE-v1.md`。
 - **既有 demo**：`marathon-hud-demo/` 已 `git mv` 到 `archive/marathon-hud-demo/`，只作历史参考，
   不参与构建与测试（原因见 `archive/README.md`）。
+
+## 实现参数补充（spec #19，2026-11-19）
+
+只记录「依已冻结决策推导出来的实现细节」，不改任何 ADR 原则：
+
+- **进度协议**：CLI 新增可选 `--progress-file <path>`，写 NDJSON 进度事件（三百分比完整快照）；
+  不传参数时 stdout / stderr / 退出码逐字节不变。`GET /api/render` 运行中可带可选 `progress` 快照，
+  `running` / `success` / `failure` 三态与 `409` 语义不变。编辑器只显示「总体进度 + 当前阶段」。
+- **进度文件所有权**：显式 CLI 路径截断写入并在渲染后保留；服务临时文件按任务清理。
+- **组件扩展**：新增 `time` 组件与 `progress.subcomponents.elevationProfile`，均默认关闭；
+  路线完成段 `#2ECC71`、未完成段 `rgba(255,255,255,0.28)`、方向箭头 `#FF4D4F`。
+- **编码配置**：`output.crf`（0–51，默认 19）与 `output.preset`（FFmpeg 词表，默认 `medium`）
+  可由配置读取；默认仍为 H.264 / CRF 19 / medium / yuv420p，未开放码率、未引入 `quality` 字段。
+  实验数据与结论见 `docs/encoding-baseline-report.md` 与 ADR 0007，**不构成默认配置变更**。
+- **文档落点**：术语见 `GLOSSARY.md`；进度协议见 ADR 0006 修订 2；编码方法与阈值见 ADR 0007；
+  统一快照、时间组件与海拔剖面见 ADR 0008。
