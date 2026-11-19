@@ -16,6 +16,15 @@ import { once } from 'node:events';
 /** stderr 只保留尾部这么多字符：报错要带 FFmpeg 原文，但不能无限涨。 */
 const STDERR_TAIL_LIMIT = 4000;
 
+/**
+ * stdout 解析只保留尾部这么多字符。
+ *
+ * `-progress` 每个进度块约 100–200 字节，长素材会输出上万块；`parseProgressTimeMs`
+ * 只看最后一次出现的字段，所以只留尾部既够用又不会让内存随编码时长增长。
+ * 裁剪点可能落在半行上：半行的键名必然是残缺的（例如 `ut_time_us`），不会被误读。
+ */
+const STDOUT_TAIL_LIMIT = 64_000;
+
 /** FFmpeg 启动失败 / 非零退出 / 提前退出统一用这个错误类型，由 CLI 转成退出码 3。 */
 export class FfmpegError extends Error {
   constructor(message, { code = null, signal = null, stderr = '' } = {}) {
@@ -133,6 +142,9 @@ export function buildFfmpegArgs({
     '-hide_banner',
     // 只要错误级别的日志：stderr 里就只剩真正的故障，报错片段不会被输入元数据淹没。
     '-loglevel', 'error',
+    // 进度改由 -progress 汇报到 stdout（见 startFfmpeg 的 stdout 解析），日志里的统计行不再需要。
+    '-nostats',
+    '-progress', 'pipe:1',
     '-y',
     '-i', inputPath,
     '-f', 'rawvideo',
@@ -163,24 +175,57 @@ export function buildFfmpegArgs({
  *
  * @param {{
  *   args: string[], ffmpegPath?: string, spawnImpl?: typeof spawn,
- *   stderrLimit?: number,
+ *   stderrLimit?: number, stdoutLimit?: number,
+ *   onProgress?: (progress: { processedTimeMs: number }) => void,
  * }} options
  * @returns {{
  *   args: string[], child: object,
  *   sink: { write(buffer: Buffer): boolean, drain(): Promise<void> },
  *   finish(): Promise<void>, abort(): void, stderr(): string,
+ *   progressTimeMs(): number | null,
  * }}
  */
-export function startFfmpeg({ args, ffmpegPath = 'ffmpeg', spawnImpl = spawn, stderrLimit = STDERR_TAIL_LIMIT }) {
-  const child = spawnImpl(ffmpegPath, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+export function startFfmpeg({
+  args,
+  ffmpegPath = 'ffmpeg',
+  spawnImpl = spawn,
+  stderrLimit = STDERR_TAIL_LIMIT,
+  stdoutLimit = STDOUT_TAIL_LIMIT,
+  onProgress,
+}) {
+  // stdout 必须是管道：`-progress pipe:1` 写到这里，忽略它等于关掉进度来源；
+  // 接上 data 监听即持续 drain，编码再久也不会因管道写满而阻塞 FFmpeg。
+  const child = spawnImpl(ffmpegPath, args, { stdio: ['pipe', 'pipe', 'pipe'] });
 
   let stderr = '';
   let failure = null;
   let exited = false;
   let pipeError = null;
 
+  // `-progress` 的一个键值对可能被管道切成任意两半：半行必须留到下一块再拼。
+  let stdoutTail = '';
+  let pendingLine = '';
+  let latestProgressMs = null;
+
   child.stderr?.on('data', (chunk) => {
     stderr = tail(stderr + chunk.toString(), stderrLimit);
+  });
+
+  child.stdout?.on('data', (chunk) => {
+    const text = pendingLine + chunk.toString();
+    const lastBreak = text.lastIndexOf('\n');
+    if (lastBreak === -1) {
+      // 还没有一个完整行：只保留这段半行（避免长行无限增长）。
+      pendingLine = tail(text, stdoutLimit);
+      return;
+    }
+    stdoutTail = tail(stdoutTail + text.slice(0, lastBreak + 1), stdoutLimit);
+    pendingLine = tail(text.slice(lastBreak + 1), stdoutLimit);
+
+    const processedTimeMs = parseProgressTimeMs(stdoutTail);
+    if (processedTimeMs === null || processedTimeMs === latestProgressMs) return;
+    latestProgressMs = processedTimeMs;
+    onProgress?.({ processedTimeMs });
   });
 
   // 管道写进已关闭的进程会拿到 EPIPE / ERR_STREAM_DESTROYED。这里必须消费掉这个
@@ -307,5 +352,7 @@ export function startFfmpeg({ args, ffmpegPath = 'ffmpeg', spawnImpl = spawn, st
     finish,
     abort,
     stderr: () => stderr,
+    /** 最近一次解析到的处理时长（毫秒）；FFmpeg 还没有进度时为 null。 */
+    progressTimeMs: () => latestProgressMs,
   };
 }
