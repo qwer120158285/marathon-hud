@@ -83,6 +83,10 @@
         <div id="render-status" class="summary">尚未启动</div>
         <button id="render-start" type="button" class="primary">开始渲染</button>
       </div>
+      <div id="render-progress" class="render-progress" hidden>
+        <span id="render-progress-pct" class="hint">总体进度 0%</span>
+        <span id="render-stage" class="hint">当前阶段：HUD 帧生成</span>
+      </div>
       <ul id="render-errors" class="message-list error"></ul>
       <pre id="render-report" class="report" hidden></pre>
     </section>
