@@ -234,9 +234,20 @@ test(
         hasStart: !!document.getElementById('render-start'),
         hasStatus: !!document.getElementById('render-status'),
         hasReport: !!document.getElementById('render-report'),
+        hasProgress: !!document.getElementById('render-progress'),
+        hasProgressPct: !!document.getElementById('render-progress-pct'),
+        hasStage: !!document.getElementById('render-stage'),
       }))()`);
       assert.deepEqual(panel, {
-        exists: true, hasPreset: true, hasOut: true, hasStart: true, hasStatus: true, hasReport: true,
+        exists: true,
+        hasPreset: true,
+        hasOut: true,
+        hasStart: true,
+        hasStatus: true,
+        hasReport: true,
+        hasProgress: true,
+        hasProgressPct: true,
+        hasStage: true,
       });
 
       await evaluate(cdp, sessionId, `(() => {
@@ -260,12 +271,22 @@ test(
         `document.getElementById('render-out').value`);
       assert.match(outDefault, /final\.mp4$/);
 
-      // 在页面内高频采样状态文本：渲染中只持续几秒，CDP 轮询可能刚好错过。
+      // 在页面内高频采样状态与进度文本：渲染中只持续几秒，CDP 轮询可能刚好错过。
       await evaluate(cdp, sessionId, `(() => {
         window.__renderStatusLog = [];
+        window.__renderProgressLog = [];
         window.__renderStatusTimer = setInterval(() => {
           const text = document.getElementById('render-status').textContent;
           if (window.__renderStatusLog.at(-1) !== text) window.__renderStatusLog.push(text);
+          const box = document.getElementById('render-progress');
+          const pct = document.getElementById('render-progress-pct').textContent;
+          const stage = document.getElementById('render-stage').textContent;
+          const last = window.__renderProgressLog.at(-1);
+          if (box.hidden) {
+            if (last?.hidden !== true) window.__renderProgressLog.push({ hidden: true, pct, stage });
+          } else if (last?.hidden !== false || last.pct !== pct || last.stage !== stage) {
+            window.__renderProgressLog.push({ hidden: false, pct, stage });
+          }
         }, 30);
         return true;
       })()`);
@@ -285,6 +306,13 @@ test(
           errors: document.getElementById('render-errors').textContent,
           report: document.getElementById('render-report').textContent,
           statusLog: window.__renderStatusLog,
+          progress: {
+            hidden: document.getElementById('render-progress').hidden,
+            pct: document.getElementById('render-progress-pct').textContent,
+            stage: document.getElementById('render-stage').textContent,
+          },
+          progressLog: window.__renderProgressLog,
+          panelText: document.getElementById('render-panel').textContent,
           consoleErrors: document.body.dataset.consoleErrors,
         }))()`,
         (value) => /成功/.test(value?.status ?? ''),
@@ -298,6 +326,33 @@ test(
       assert.match(snapshot.report, /成片/);
       assert.match(snapshot.report, /帧数/);
       assert.equal(snapshot.consoleErrors, '0');
+
+      // 面板只展示「总体进度 + 当前阶段」两项，成功终态为 100% / 完成。
+      assert.equal(snapshot.progress.hidden, false, '有任务时进度区必须可见');
+      assert.match(snapshot.progress.pct, /^总体进度 100%$/);
+      assert.match(snapshot.progress.stage, /^当前阶段：完成$/);
+
+      const progressEntries = snapshot.progressLog.filter((entry) => entry.hidden === false);
+      assert.ok(progressEntries.length > 0, '采样期间应至少看到一次进度区内容');
+      let previousPct = -1;
+      for (const entry of progressEntries) {
+        assert.match(entry.pct, /^总体进度 \d+%$/, `进度文案格式不符：${entry.pct}`);
+        assert.match(
+          entry.stage,
+          /^当前阶段：(HUD 帧生成|FFmpeg 编码|完成)$/,
+          `阶段文案必须是三阶段之一：${entry.stage}`,
+        );
+        const pct = Number(entry.pct.match(/(\d+)%/)[1]);
+        assert.ok(pct >= previousPct, `已显示进度不得倒退：${previousPct} → ${pct}`);
+        assert.ok(pct < 100 || /完成/.test(entry.stage), `未完成前不得显示 100%：${entry.pct}`);
+        previousPct = pct;
+      }
+      // 只显示总体百分比：HUD / FFmpeg 分项百分比不得出现在面板里。
+      assert.doesNotMatch(
+        snapshot.panelText,
+        /(HUD\s*帧生成|FFmpeg\s*编码)[^\n]{0,8}\d+\s*%/,
+        `面板不得展示分项百分比：${snapshot.panelText}`,
+      );
 
       // 越界输出：没有新任务启动，界面显示明确原因，上一次报告仍保留。
       await evaluate(cdp, sessionId, `(() => {

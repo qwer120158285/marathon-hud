@@ -68,6 +68,9 @@ const ui = {
   renderOut: document.getElementById('render-out'),
   renderStart: document.getElementById('render-start'),
   renderStatus: document.getElementById('render-status'),
+  renderProgress: document.getElementById('render-progress'),
+  renderProgressPct: document.getElementById('render-progress-pct'),
+  renderStage: document.getElementById('render-stage'),
   renderErrors: document.getElementById('render-errors'),
   renderReport: document.getElementById('render-report'),
   assetRoots: document.getElementById('asset-roots'),
@@ -108,6 +111,8 @@ const state = {
   actionError: null,
   /** 渲染任务来自 GET /api/render；null 表示本服务进程还没有任务。 */
   renderTask: null,
+  /** 面板已展示的进度下限：同一任务内取最大值，防止百分比倒退。 */
+  renderProgress: { startedAt: null, maxPct: 0 },
   /** 轮询定时器与在途请求标记；切换项目时必须清掉，避免旧任务覆盖新页面。 */
   renderPollingTimer: null,
   renderPollingInFlight: false,
@@ -673,6 +678,48 @@ function stopRenderPolling() {
   state.renderPollingInFlight = false;
 }
 
+/** 进度阶段的中文名：面板只展示这三个阶段与总体百分比。 */
+const RENDER_STAGE_LABELS = Object.freeze({
+  'hud-frame': 'HUD 帧生成',
+  'ffmpeg-encode': 'FFmpeg 编码',
+  done: '完成',
+});
+
+/**
+ * 更新「总体进度 + 当前阶段」两项展示。
+ *
+ * - 同一任务内已显示百分比取最大值，轮询乱序或重复也不会倒退；
+ * - 未成功 / 未收到 done 之前钳制在 99%，100% 只留给终态；
+ * - HUD / FFmpeg 分项百分比只存在于 GET /api/render 的机器可读快照里，不渲染。
+ */
+function updateRenderProgress(task) {
+  if (task === null) {
+    state.renderProgress = { startedAt: null, maxPct: 0 };
+    ui.renderProgress.hidden = true;
+    return;
+  }
+
+  if (state.renderProgress.startedAt !== (task.startedAt ?? null)) {
+    // 新任务：重置上限，绝不把上一任务的 100% 带到本次渲染。
+    state.renderProgress = { startedAt: task.startedAt ?? null, maxPct: 0 };
+  }
+
+  const snapshot = task.progress;
+  const finished = task.status === 'success' || snapshot?.stage === 'done';
+  const rawPct = Number.isFinite(snapshot?.overallPct) ? snapshot.overallPct : 0;
+  const cappedPct = finished ? 100 : Math.min(99, rawPct);
+  const shownPct = Math.max(state.renderProgress.maxPct, Math.round(cappedPct));
+  state.renderProgress.maxPct = shownPct;
+
+  const stage = finished
+    ? RENDER_STAGE_LABELS.done
+    : RENDER_STAGE_LABELS[snapshot?.stage] ?? RENDER_STAGE_LABELS['hud-frame'];
+
+  ui.renderProgress.hidden = false;
+  ui.renderProgressPct.textContent = `总体进度 ${shownPct}%`;
+  ui.renderStage.textContent = `当前阶段：${stage}`;
+}
+
 /** 三态展示只认服务端的 task.status，不自己推算百分比或阶段。 */
 function renderRenderPanel() {
   if (state.project === null) return;
@@ -705,6 +752,8 @@ function renderRenderPanel() {
     ui.renderStatus.classList.add('bad');
     ui.renderStatus.textContent = `失败（退出码 ${task.exitCode}）：${String(task.error ?? '').split('\n')[0]}`;
   }
+
+  updateRenderProgress(task);
 
   const cliError = task?.status === 'failure' && task.error
     ? [messageItem('渲染 CLI', task.error, true)]
