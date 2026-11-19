@@ -469,6 +469,7 @@ function planRoute(ctx, { preset, component, metrics, activity }) {
       doneColor: theme.route.doneColor,
       arrowLength: theme.route.arrowLength,
       arrowWidth: theme.route.arrowWidth,
+      arrowColor: theme.route.arrowColor,
     },
   };
 }
@@ -519,7 +520,7 @@ function drawRouteProgress(ctx, route, metrics) {
   ctx.lineTo(tip.x - dy * halfWidth, tip.y + dx * halfWidth);
   ctx.lineTo(tip.x + dy * halfWidth, tip.y - dx * halfWidth);
   ctx.closePath();
-  ctx.fillStyle = route.doneColor;
+  ctx.fillStyle = route.arrowColor;
   ctx.fill();
 }
 
