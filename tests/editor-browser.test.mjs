@@ -204,9 +204,9 @@ test(
   '渲染面板：目标预设来自项目，启动后先显示渲染中再显示成功、退出码与 CLI 报告',
   { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false, timeout: 120000 },
   async (t) => {
-    // 3 s 竖屏视频 + 同时含横屏目标预设：真实出片留出足够时间观察运行中的三态转换。
+    // 1 s 竖屏视频 + 同时含横屏目标预设：真实出片留出观察运行中三态与进度的窗口。
     const video = makeVideo({
-      key: 'editor-render-panel-success', width: 1080, height: 1920, seconds: 3, color: '0x2E8B57',
+      key: 'editor-render-panel-success', width: 1080, height: 1920, seconds: 1, color: '0x2E8B57',
     });
     const outDir = path.join(REPO_ROOT, 'out');
     mkdirSync(outDir, { recursive: true });
@@ -384,7 +384,7 @@ test(
   { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false, timeout: 120000 },
   async (t) => {
     const video = makeVideo({
-      key: 'editor-render-reload', width: 1080, height: 1920, seconds: 3, color: '0x2E8B57',
+      key: 'editor-render-reload', width: 1080, height: 1920, seconds: 1, color: '0x2E8B57',
     });
     const outDir = path.join(REPO_ROOT, 'out');
     mkdirSync(outDir, { recursive: true });
