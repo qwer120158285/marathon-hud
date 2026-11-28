@@ -32,6 +32,7 @@ status: accepted
 - `startedAt`、`finishedAt`（进行中为 `undefined`）、`exitCode`、`report`、失败时的 `error`；
 - `runId`、`pgid`：本次任务的服务端 id 与渲染 CLI 的进程组 id（取消、诊断与落盘记录都用它定位）；
 - 取消相关：`cancelRequestedAt`（收到取消请求的时刻，此时 status 仍是 `running`）、`canceledAt`（确认退出并清理完成后的终态时刻）；
+- 暂停相关：`paused`（服务端确认整组已停止后才为 `true`）、`pausedAt`、`resumedAt`（见「暂停与恢复」一节）；
 - 终态快照：`lastProgress`（最后一帧进度副本）、`logs`（stderr 尾部，取消与失败时用来解释「为什么停的」）。
 
 状态机：`running → success | failure | canceled`。任务结束后的报告与退出码保留到下一次启动；服务重启即清空（状态只在进程内存里），但监管记录留在 `out/.render-state/runs/` 供对账。
@@ -70,6 +71,42 @@ running --(用户取消)--> running（已记 cancelRequestedAt，仍在跑）
 
 落盘记录与任务状态的对应关系：`canceled → aborted`、清理失败 → `cleanup-failed`、正常完成 → `finished`、其他失败 → `failed`。记录文件保留在 `out/.render-state/runs/`，供事后核对进程组与临时文件名。
 
+## 暂停与恢复
+
+**门槛验证见 `docs/pause-validation-product.md`**（#37）：真实链路 `editor/serve.mjs → detached CLI → FFmpeg` 下整组 `SIGSTOP` / `SIGCONT` 能让渲染真正停住并原样继续，三次暂停恢复后的成片与不暂停对照整文件同 SHA-256，暂停期间进度停滞不被判失败。因此本轮提供**真暂停**，不提供「伪暂停」（不退出进程、不落半成品、不续跑）。
+
+### 接口与字段
+
+- `POST /api/render/pause`、`POST /api/render/resume`，均无请求体；只允许 `POST`（其他方法 405）。
+- 任务对象新增：`paused: boolean`（新任务从 `false` 起步，终态恒 `false`）、`pausedAt`、`resumedAt`（ISO 8601，历史事实，恢复 / 取消后不清空）。`GET /api/render`、`POST /api/render` 的 202 / 409 快照与暂停 / 恢复响应同形。
+- 暂停不改变 `status` 与 `stage`：暂停中的任务仍是 `running` / `rendering`，`progress` 停在冻结帧；不新增任务状态。
+
+### 信号与确认（为什么不能只看 HTTP 200）
+
+1. **暂停**：`SIGSTOP(-pgid)` → 轮询进程组状态，确认**组内全部存活成员都处于停止态** → 才置 `paused = true`、`pausedAt`。上限 1 s，探测用 `editor/proc-inspect.mjs` 的 `inspectGroupStates`（`ps` 取 `stat`，受限环境退回 libproc 的 `pbi_status`）。**不看** `kill(-pgid, 0)`：被 `SIGSTOP` 的进程同样「存活」。
+2. **恢复**：`SIGCONT(-pgid)` → 确认组内没有成员仍处于停止态 → 才清 `paused`、记 `resumedAt`；组已经消失视为已恢复（没有什么还在停着）。
+3. **确认失败不改状态**：返回 `500` + `{ ok: false, errors: [...], task }`，`task` 保持调用前的事实（未暂停 / 仍暂停）。暂停确认失败时会**尽量回滚**一次 `SIGCONT`，避免出现「任务说没暂停、进程却停着」的僵局；恢复确认失败则保留 `paused = true`，绝不谎报已恢复。
+4. **僵尸不算未停下**：组里只剩僵尸进程时它不会再执行任何指令，也不响应 `SIGCONT`；暂停判定忽略僵尸，但组里一个存活成员都没有时判失败（没有可暂停的东西）。
+
+### 幂等与并发
+
+- 没有任务、任务非 `running`、`cancelRequestedAt` 已存在、或已处于目标状态：一律 `200` + 当前快照，**不投递任何信号、不推进状态**；`pausedAt` / `resumedAt` 不因重复调用变化。
+- 同一任务的暂停 / 恢复请求在服务端**串行执行**（队列挂在进程组句柄上）：多标签同时点「暂停」只有一个请求真正发 `SIGSTOP`，后到者在队列里读到「已暂停」就只回快照。并发行为以服务端单例状态收敛，界面不做乐观更新。
+
+### 暂停中取消
+
+取消流程在 `SIGTERM` 之前**先 `SIGCONT` 整组**：停在 `T` 状态的进程只会把 `SIGTERM` 挂着，直到被恢复才处理；不先唤醒，现有取消流程必然白等 3 s 再升级 `SIGKILL`，丢掉 CLI 优雅清理临时文件的机会。唤醒是尽力而为（确认窗口 500 ms，等不到也照常继续取消），取消的信号顺序、终态条件与清理守卫不变；落盘记录在 `cancel.resumedFromPause` / `cancel.forcedKill` 里留下证据。
+
+### 内存态与异常路径
+
+- 暂停状态只在服务进程内存里，**服务重启即清空**（重启后本来也没有任务，`GET` 返回 `task: null`）。
+- 暂停中服务被 `SIGKILL`：CLI 的父进程存活看门狗也在组内被停，无法及时自尽；这一步交给启动对账（`SIGKILL` 对停止态进程有效），记录保持 `running` 直到对账处理（ADR-0008）。
+- **没有「进度超时」判定**：任务状态只由 CLI 进程 `close`、取消流程或暂停 / 恢复接口改变；`editor/render-progress.mjs` 是纯函数、不读时间，因此暂停期间进度停滞不会被解释成失败。
+
+### 界面
+
+渲染面板运行中出现「暂停渲染 / 恢复渲染」按钮（同一个按钮，文案由服务端 `paused` 决定；取消中禁用）。暂停中状态区显示「已暂停（可恢复）、暂停于 HH:MM:SS、停在 N%」，恢复后回到阶段与百分比。界面不自行推断暂停成功。
+
 ## 受管启动（进程组前提）
 
 服务以 `spawn(process.execPath, [cli/render.mjs, '--progress', '--supervised', …], { detached: true, shell: false })` 启动 CLI：CLI 自建进程组（`pid === pgid`），FFmpeg 继承同组。`--supervised` 做两件事：先等 stdin 的一行启动信号（服务写完监管记录才放行，因此「记录先于第一帧」是硬保证；服务在放行前死掉时 stdin EOF，CLI 什么都不做就退出），随后每 200 ms 检查父进程存活，父进程消失即 `SIGKILL` 整组。不传 `--supervised` 时 CLI 行为与以前完全一致。
@@ -84,3 +121,4 @@ running --(用户取消)--> running（已记 cancelRequestedAt，仍在跑）
 - `cli/progress.mjs` 是唯一的协议发射端；`editor/render-progress.mjs` 是唯一的消费端（纯函数，一行进、快照出），服务端只负责拼接行与落定终态。
 - 服务端以 `spawn(..., { shell: false })` 的参数数组追加 `--progress`；stdout 按换行切分，跨 chunk 的半行留在缓冲区，进程结束时再尝试消费剩余部分。
 - 验收覆盖：纯解析模块单测（正常序列、非法 JSON、未知 type、重复 / 乱序帧、缺字段、空行、`totalFrames` 变化）；HTTP 接缝（运行中阶段与进度、单调不减、409 复用同一任务、成功 100% 与报告、失败不为 100、新连接 / 刷新恢复）；浏览器冒烟（准备阶段无 `%`、渲染阶段有真实百分比、成功显示 100%）。
+- 暂停 / 恢复验收覆盖：控制面单测（确认后才改状态、确认失败不改状态并回滚、幂等、并发只投递一次信号、组状态解析）；HTTP 接缝（暂停期间帧号零前进且不被判失败、恢复从原帧接续、重复点击 `pausedAt` / `resumedAt` 不变、多次暂停恢复后的成片与不暂停对照同规格同 SHA-256、暂停中取消不退化成 `SIGKILL`、无任务 / 终态时只回快照）；浏览器冒烟（按钮文案随服务端 `paused` 变化、暂停期间百分比冻结、恢复后成功）。
