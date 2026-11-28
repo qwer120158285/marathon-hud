@@ -117,6 +117,29 @@ test('计数 sink 统计的字节数与帧数和帧循环返回值一致', async
   assert.equal(result.bytesWritten, sink.bytes);
 });
 
+// 进度上报的时序契约（ticket #33）：onFrame 只能报「已经画完并交给 sink」的帧号。
+test('onFrame 在每帧交给 sink 之后才回调，帧号从 0 连续到 totalFrames-1', async () => {
+  const sink = createCountingSink();
+  const reported = [];
+
+  await runFrameLoop({
+    motion: FLAT_MOTION,
+    preset: TINY,
+    fps: 30,
+    totalFrames: 3,
+    static: emptyStaticLayer(TINY),
+    sink,
+    onFrame(frame, totalFrames) {
+      // 回调时这一帧必须已经进了 sink：报得比写得早，消费者就会看到不存在的帧。
+      assert.equal(sink.frames, frame + 1, `第 ${frame} 帧在交给 sink 之前就被上报了`);
+      assert.equal(totalFrames, 3);
+      reported.push(frame);
+    },
+  });
+
+  assert.deepEqual(reported, [0, 1, 2]);
+});
+
 // #7 的背压要挂在 write 返回值上：异步 write 必须逐帧等待，不能并发堆积帧。
 test('sink.write 返回 Promise 时逐帧等待，同一时刻只有一帧在写', async () => {
   let inFlight = 0;
