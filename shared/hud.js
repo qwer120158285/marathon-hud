@@ -7,7 +7,8 @@
  * 结构：
  * - `prepareStatic` 预绘一次静态层（底板、标签、单位、完整路线、进度轨道与刻度）到离屏位图，并返回绘制计划；
  * - `drawFrame` 每帧只做一次 `drawImage` 合成 + 只画会变的部分（数值、路线高亮与箭头、进度填充）；
- * - `DRAWERS` 按组件 id 分派；weather 是纯静态覆盖（整场不变，`dynamic` 恒为空）。
+ * - `DRAWERS` 按组件 id 分派；weather 是纯静态覆盖（整场不变，`dynamic` 恒为空），
+ *   time 的两个读数每帧由当前快照的 `tMs` 与活动起始 UTC 现算。
  */
 import {
   isBottomAnchor,
@@ -21,6 +22,7 @@ import {
   weatherPhrase,
 } from './weather.js';
 import { shouldRender } from './policy.js';
+import { formatElapsedHms, wallClockAt } from './time.js';
 
 /** 数字等宽检测：只有阿拉伯数字按固定步进，冒号 / 小数点仍用字形自身宽度。 */
 function isDigit(char) {
@@ -467,6 +469,7 @@ function planRoute(ctx, { preset, component, metrics, activity }) {
       doneColor: theme.route.doneColor,
       arrowLength: theme.route.arrowLength,
       arrowWidth: theme.route.arrowWidth,
+      arrowColor: theme.route.arrowColor,
     },
   };
 }
@@ -517,8 +520,177 @@ function drawRouteProgress(ctx, route, metrics) {
   ctx.lineTo(tip.x - dy * halfWidth, tip.y + dx * halfWidth);
   ctx.lineTo(tip.x + dy * halfWidth, tip.y - dx * halfWidth);
   ctx.closePath();
-  ctx.fillStyle = route.doneColor;
+  ctx.fillStyle = route.arrowColor;
   ctx.fill();
+}
+
+/**
+ * 同一累计距离的多个海拔取中位数：奇数取中间值，偶数取中间两数的算术平均。
+ * 精确相等才进入同一组（由 Map 的键相等保证），不引入浮点容差。
+ */
+function medianAltitude(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/**
+ * 海拔剖面预处理，顺序与 spec #19 A3a 一致且不可调换：
+ * ① 过滤非有限海拔与无效距离（非有限或负数）；
+ * ② 同一累计距离精确相等者用中位数合并（偶数取中间两数平均）；
+ * ③ 按累计距离升序。
+ *
+ * 只读取采样点，返回新的 `{ distanceM, altitudeM }` 列表，绝不改写原始采样数据。
+ * 没有任何有效点时返回 null（调用方据此整块不画）。
+ */
+function collectElevationSamples(samples) {
+  const byDistance = new Map();
+  for (const point of samples ?? []) {
+    const distanceM = point?.distanceM;
+    const altitudeM = point?.altitudeM;
+    if (!Number.isFinite(distanceM) || distanceM < 0) continue;
+    if (!Number.isFinite(altitudeM)) continue;
+    const altitudes = byDistance.get(distanceM);
+    if (altitudes === undefined) byDistance.set(distanceM, [altitudeM]);
+    else altitudes.push(altitudeM);
+  }
+  if (byDistance.size === 0) return null;
+
+  return [...byDistance.entries()]
+    .map(([distanceM, altitudes]) => ({ distanceM, altitudeM: medianAltitude(altitudes) }))
+    .sort((a, b) => a.distanceM - b.distanceM);
+}
+
+/**
+ * 把合并后的海拔点映射成绘制坐标。
+ *
+ * 横轴严格按累计距离定位：平滑 x 会让曲线偏离真实距离轴，也会让标记与进度条错位，
+ * 因此 3 点移动平均只作用于海拔（y）绘制坐标。首尾端点保留原值，点数 < 3 不平滑；
+ * 每个点始终保留对应的累计距离，供动态标记按距离插值。
+ */
+function planElevationPoints(merged, totalDistanceM, plot, style) {
+  let minAltitude = Number.POSITIVE_INFINITY;
+  let maxAltitude = Number.NEGATIVE_INFINITY;
+  for (const point of merged) {
+    if (point.altitudeM < minAltitude) minAltitude = point.altitudeM;
+    if (point.altitudeM > maxAltitude) maxAltitude = point.altitudeM;
+  }
+  const span = maxAltitude - minAltitude;
+
+  const points = merged.map((point) => ({
+    distanceM: point.distanceM,
+    altitudeM: point.altitudeM,
+    x: plot.x + Math.max(0, Math.min(1, point.distanceM / totalDistanceM)) * plot.width,
+    // 海拔越高越靠上；平坦曲线放在剖面中线，避免除零。
+    y: span === 0
+      ? plot.y + plot.height / 2
+      : plot.y + plot.height - ((point.altitudeM - minAltitude) / span) * plot.height,
+  }));
+
+  if (points.length >= 3) {
+    // 同步平滑：每个内部点取「相邻三点原始 y」的平均，不能用已平滑过的邻点。
+    const rawY = points.map((point) => point.y);
+    for (let index = 1; index < points.length - 1; index += 1) {
+      points[index].y = (rawY[index - 1] + rawY[index] + rawY[index + 1]) / 3;
+    }
+  }
+
+  return {
+    plot,
+    points,
+    lineWidth: style.profileLineWidth,
+    lineColor: style.profileLineColor,
+    doneColor: style.profileDoneColor,
+    markerRadius: style.profileMarkerRadius,
+    markerColor: style.profileMarkerColor,
+  };
+}
+
+/** 动态标记位置：横轴按同一份 distanceM 的比例，纵向按累计距离在平滑后的曲线上插值。 */
+function elevationMarkerAt(elevation, distanceM, totalDistanceM) {
+  const { plot, points } = elevation;
+  const ratio = Math.max(0, Math.min(1, distanceM / totalDistanceM));
+  const x = plot.x + ratio * plot.width;
+
+  if (distanceM <= points[0].distanceM) return { x, y: points[0].y, ratio };
+  const last = points[points.length - 1];
+  if (distanceM >= last.distanceM) return { x, y: last.y, ratio };
+
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const from = points[index];
+    const to = points[index + 1];
+    if (distanceM >= from.distanceM && distanceM <= to.distanceM) {
+      const span = to.distanceM - from.distanceM;
+      const t = span === 0 ? 0 : (distanceM - from.distanceM) / span;
+      return { x, y: from.y + (to.y - from.y) * t, ratio };
+    }
+  }
+  return { x, y: last.y, ratio };
+}
+
+/** 静态层：海拔折线整场活动不变（平滑只作用于绘制坐标）。单点没有折线可画。 */
+function drawElevationStatic(ctx, elevation) {
+  const { points } = elevation;
+  if (points.length < 2) return;
+
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let index = 1; index < points.length; index += 1) {
+    ctx.lineTo(points[index].x, points[index].y);
+  }
+  ctx.strokeStyle = elevation.lineColor;
+  ctx.lineWidth = elevation.lineWidth;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+}
+
+/** 动态层：当前位置标记，每帧从传入的 metrics.distanceM 现算，不复用规划期比例。 */
+function drawElevationMarker(ctx, elevation, distanceM, totalDistanceM) {
+  const { x, y } = elevationMarkerAt(elevation, distanceM, totalDistanceM);
+  ctx.beginPath();
+  ctx.arc(x, y, elevation.markerRadius, 0, Math.PI * 2);
+  ctx.fillStyle = elevation.markerColor;
+  ctx.fill();
+}
+
+/**
+ * 已完成的曲线点：从起点到当前距离，截断点与标记取同一位置。
+ *
+ * 横轴与规划点同为累计距离，因此直接取 `distanceM` 之前的规划点，再补一个
+ * 按距离插值出来的截断点；0% 时没有已完成段，返回 null（整段都不描边）。
+ */
+function elevationCompletedPoints(elevation, distanceM, totalDistanceM) {
+  if (!Number.isFinite(distanceM) || distanceM <= 0) return null;
+
+  const tip = elevationMarkerAt(elevation, distanceM, totalDistanceM);
+  const points = [];
+  for (const point of elevation.points) {
+    if (point.distanceM > distanceM) break;
+    points.push(point);
+  }
+  if (points.length === 0) return null;
+
+  const last = points[points.length - 1];
+  if (last.x !== tip.x || last.y !== tip.y) points.push({ x: tip.x, y: tip.y });
+  return points.length >= 2 ? points : null;
+}
+
+/** 动态层：已完成海拔段高亮（与距离条 / 标记同一份 metrics 快照）。 */
+function drawElevationProgress(ctx, elevation, distanceM, totalDistanceM) {
+  const points = elevationCompletedPoints(elevation, distanceM, totalDistanceM);
+  if (points === null) return;
+
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let index = 1; index < points.length; index += 1) {
+    ctx.lineTo(points[index].x, points[index].y);
+  }
+  ctx.strokeStyle = elevation.doneColor;
+  ctx.lineWidth = elevation.lineWidth;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.stroke();
 }
 
 /**
@@ -541,8 +713,18 @@ function planProgress(ctx, { preset, component, metrics, activity }) {
   const style = theme.progress;
   const rect = resolveComponentRect(component, preset);
   const valueLine = Math.round(style.value.size * style.value.lineHeight);
-  // 标签、数值、总量、单位排在同一行（行高按数值字号算），下面接进度条。
-  const panelHeight = style.paddingY * 2 + valueLine + style.barGap + style.barHeight;
+
+  // 海拔剖面：默认关闭。配置开启且活动确有海拔数据时才占位（shouldRender 双条件），
+  // 没有有效点时整块不画，也不把面板撑高。
+  const elevationOn = shouldRender(
+    component.subcomponents?.elevationProfile === true,
+    metrics?.availability?.altitude === true,
+  );
+  const elevationSamples = elevationOn ? collectElevationSamples(activity?.samples) : null;
+  const profileHeight = elevationSamples === null ? 0 : style.profileGap + style.profileHeight;
+
+  // 标签、数值、总量、单位排在同一行（行高按数值字号算），下面接进度条（与可选海拔剖面）。
+  const panelHeight = style.paddingY * 2 + valueLine + style.barGap + style.barHeight + profileHeight;
 
   if (panelHeight > rect.height) {
     throw new Error(
@@ -564,6 +746,18 @@ function planProgress(ctx, { preset, component, metrics, activity }) {
     height: style.barHeight,
     radius: style.barRadius,
   };
+
+  const elevation = elevationSamples === null ? undefined : planElevationPoints(
+    elevationSamples,
+    totalDistanceM,
+    {
+      x: bar.x,
+      y: bar.y + bar.height + style.profileGap,
+      width: bar.width,
+      height: style.profileHeight,
+    },
+    style,
+  );
 
   const labelFont = fontString(style.label);
   const valueFont = fontString(style.value);
@@ -648,6 +842,8 @@ function planProgress(ctx, { preset, component, metrics, activity }) {
         height: bar.height + style.markerOverhang * 2,
         color: style.markerColor,
       },
+      // 未启用 / 无有效海拔时为 undefined：静态层与逐帧层都据此整块跳过。
+      elevation,
     },
   };
 }
@@ -658,34 +854,52 @@ function formatDistance(meters) {
   return (meters / 1000).toFixed(2);
 }
 
-/** 静态层：进度条轨道与公里刻度（整场活动不变）。 */
+/** 静态层：进度条轨道、公里刻度与海拔折线（整场活动不变）。 */
 function drawProgressStatic(ctx, progress) {
   const { bar } = progress;
   roundedPath(ctx, bar, Math.min(bar.radius, bar.width / 2, bar.height / 2));
   ctx.fillStyle = progress.trackColor;
   ctx.fill();
 
-  if (progress.markers.length === 0) return;
-  const half = progress.marker.height / 2;
-  ctx.beginPath();
-  for (const marker of progress.markers) {
-    ctx.moveTo(marker.x, bar.y - half);
-    ctx.lineTo(marker.x, bar.y + bar.height + half);
+  if (progress.markers.length > 0) {
+    const half = progress.marker.height / 2;
+    ctx.beginPath();
+    for (const marker of progress.markers) {
+      ctx.moveTo(marker.x, bar.y - half);
+      ctx.lineTo(marker.x, bar.y + bar.height + half);
+    }
+    ctx.strokeStyle = progress.marker.color;
+    ctx.lineWidth = progress.marker.width;
+    ctx.stroke();
   }
-  ctx.strokeStyle = progress.marker.color;
-  ctx.lineWidth = progress.marker.width;
-  ctx.stroke();
+
+  if (progress.elevation !== undefined) drawElevationStatic(ctx, progress.elevation);
 }
 
-/** 动态层：按当前比例重画进度条填充。 */
-function drawProgressFrame(ctx, progress) {
-  const { bar } = progress;
-  const width = progress.ratio * bar.width;
-  if (width <= 0) return;
+/**
+ * 动态层：按当前时刻的距离重算比例再画填充，不复用规划期的 `ratio` 快照。
+ * `progress.ratio` 只是 prepareStatic 那一帧的值；帧循环里距离一直在变，
+ * 必须像路线组件的 drawRouteProgress 那样从传入的 metrics 现算（否则数字动、条不动）。
+ */
+function drawProgressFrame(ctx, progress, metrics) {
+  const { bar, totalDistanceM } = progress;
+  const distanceM = metrics?.distanceM;
+  // 规划期已校验 totalDistanceM 有效；当前帧取不到距离就宁可不画，也不退回旧值。
+  if (!Number.isFinite(distanceM)) return;
+  const ratio = Math.max(0, Math.min(1, distanceM / totalDistanceM));
+  const width = ratio * bar.width;
 
-  roundedPath(ctx, { x: bar.x, y: bar.y, width, height: bar.height }, Math.min(bar.radius, width / 2, bar.height / 2));
-  ctx.fillStyle = progress.fillColor;
-  ctx.fill();
+  if (width > 0) {
+    roundedPath(ctx, { x: bar.x, y: bar.y, width, height: bar.height }, Math.min(bar.radius, width / 2, bar.height / 2));
+    ctx.fillStyle = progress.fillColor;
+    ctx.fill();
+  }
+
+  // 海拔已完成段与当前位置标记都与距离条取同一份 metrics 快照，本帧现算，不用规划期比例。
+  if (progress.elevation !== undefined) {
+    drawElevationProgress(ctx, progress.elevation, distanceM, totalDistanceM);
+    drawElevationMarker(ctx, progress.elevation, distanceM, totalDistanceM);
+  }
 }
 
 /** 温度：取整（快照的小数位对画面没有意义，也不做单位换算）；单位单独用 unit 字号画。 */
@@ -843,6 +1057,90 @@ function planWeather(ctx, { preset, component, activity, weatherSnapshot, timezo
 }
 
 /**
+ * 时间组件：同一块显示墙钟与已用时间（GLOSSARY「墙钟」）。
+ *
+ * 两个时间都从同一份运动指标快照派生：墙钟 = `activity.startTimeUtc + metrics.tMs`
+ * 再按工程时区格式化，已用时间 = `metrics.tMs`；绝不使用渲染机器的当前时间。
+ * 缺可靠起始时间或相对时间时整块不画（数据可用性门控）。
+ */
+function planTime(ctx, { preset, component, metrics, activity, timezone }) {
+  const tz = timezone ?? DEFAULT_TIMEZONE;
+  const startTimeUtc = activity?.startTimeUtc;
+  // 标签与取值一一对应；两个时间同源，行的顺序即绘制顺序。
+  const rows = [
+    { rowId: 'wallClock', label: 'CLOCK', compute: (frame) => wallClockAt(startTimeUtc, frame?.tMs, tz) },
+    { rowId: 'elapsed', label: 'ELAPSED', compute: (frame) => formatElapsedHms(frame?.tMs) },
+  ];
+
+  // 数据可用性门控：起始 UTC 与相对时间都能算出取值才画（连底板一起），
+  // 绝不退回渲染机器的当前时间，也不把缺值画成 00:00:00。
+  const values = rows.map((row) => row.compute(metrics));
+  if (!shouldRender(component.visible === true, values.every((value) => value !== null))) return null;
+
+  const theme = resolveTheme(preset);
+  const style = theme.time;
+  const rect = resolveComponentRect(component, preset);
+  const valueLine = Math.round(style.value.size * style.value.lineHeight);
+
+  const panelHeight = style.paddingY * 2 + rows.length * valueLine + (rows.length - 1) * style.rowGap;
+
+  if (panelHeight > rect.height) {
+    throw new Error(
+      `组件 ${component.id} 的矩形高 ${rect.height} px 容不下时间卡`
+        + `（需要 ${panelHeight} px），请增大 rowSpan`,
+    );
+  }
+
+  const panel = {
+    x: rect.x,
+    y: isBottomAnchor(component.anchor) ? rect.y + rect.height - panelHeight : rect.y,
+    width: rect.width,
+    height: panelHeight,
+  };
+
+  const labelFont = fontString(style.label);
+  const valueFont = fontString(style.value);
+
+  // 两个标签长短不同，取值统一排在最长标签之后：两行数字左对齐，读数不跳动。
+  ctx.font = labelFont;
+  const labelWidth = Math.max(...rows.map((row) => measureTabularText(ctx, row.label)));
+  const valueX = panel.x + style.paddingX + labelWidth + style.labelValueGap;
+
+  ctx.font = valueFont;
+  const valueTabular = tabularMetrics(ctx);
+  const textX = panel.x + style.paddingX;
+
+  const staticTexts = [];
+  const dynamic = [];
+
+  rows.forEach((row, index) => {
+    const rowTop = panel.y + style.paddingY + index * (valueLine + style.rowGap);
+    const baseline = rowTop + Math.round(style.value.size * style.ascentRatio);
+
+    staticTexts.push({ text: row.label, font: labelFont, color: COLORS.label, x: textX, baseline });
+    dynamic.push({
+      rowId: row.rowId,
+      compute: row.compute,
+      font: valueFont,
+      color: COLORS.value,
+      x: valueX,
+      baseline,
+      // 规划期的取值只用于排版与关键区域，逐帧由 compute 从当前快照现算。
+      value: values[index],
+      tabular: valueTabular,
+    });
+  });
+
+  return {
+    componentId: component.id,
+    rect,
+    panel: { ...panel, radius: theme.radius, strokeWidth: theme.strokeWidth },
+    staticTexts,
+    dynamic,
+  };
+}
+
+/**
  * 按组件 id 分派。
  * 未列出的组件一律跳过（没有绘制实现就不画）。
  */
@@ -851,6 +1149,7 @@ const DRAWERS = {
   route: planRoute,
   progress: planProgress,
   weather: planWeather,
+  time: planTime,
 };
 
 /** 绘制顺序：`zIndex` 小的先画（ADR 0005：层级由布局显式给出）。 */
@@ -955,7 +1254,11 @@ export function drawFrame(ctx, { preset, metrics, static: staticLayer }) {
   ctx.textBaseline = 'alphabetic';
   for (const item of staticLayer.plan) {
     for (const entry of item.dynamic) {
-      const value = entry.format(metrics?.[entry.field]);
+      // 时间类取值由多个字段派生（起始 UTC + tMs），用 compute 从当前快照现算；
+      // 其余数值直接格式化快照字段。
+      const value = entry.compute === undefined
+        ? entry.format(metrics?.[entry.field])
+        : entry.compute(metrics);
       // 该时刻取不到值就不画数字：不留占位、不写 0（ADR 0004）。
       if (value === null) continue;
       ctx.font = entry.font;
@@ -965,7 +1268,7 @@ export function drawFrame(ctx, { preset, metrics, static: staticLayer }) {
 
     // 路线的已完成段与方向箭头随当前距离变化，每帧重画（完整路线已在静态层）。
     if (item.route !== undefined) drawRouteProgress(ctx, item.route, metrics);
-    if (item.progress !== undefined) drawProgressFrame(ctx, item.progress);
+    if (item.progress !== undefined) drawProgressFrame(ctx, item.progress, metrics);
   }
   ctx.restore();
 }

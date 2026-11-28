@@ -47,6 +47,7 @@ function recordingContext({ measure = false } = {}) {
     moveTo: [],
     lineTo: [],
     roundRect: 0,
+    roundRectWidths: [],
     arc: 0,
   };
   const trace = [];
@@ -71,7 +72,7 @@ function recordingContext({ measure = false } = {}) {
     beginPath() { calls.beginPath += 1; },
     moveTo(x, y) { calls.moveTo.push({ x, y }); },
     lineTo(x, y) { calls.lineTo.push({ x, y }); },
-    roundRect() { calls.roundRect += 1; },
+    roundRect(x, y, width) { calls.roundRect += 1; calls.roundRectWidths.push(width); },
     arc() { calls.arc += 1; },
     closePath() {},
     save() {},
@@ -295,6 +296,29 @@ test('进度条每帧只填一次，填充宽度等于比例 × 轨道宽度', (
   assert.equal(recorder.calls.fill, 1, '每帧只填一次进度条');
   assert.equal(recorder.calls.stroke, 0, '底板与轨道不逐帧重描');
   assert.equal(recorder.calls.fillText.map((call) => call.text).join(''), '3.21');
+});
+
+// 回归：填充宽度必须随「当前帧」距离变化，不能用规划期冻结的 ratio。
+// 静态层用 fullMetrics（3210.5 m）规划一次，之后喂入不同距离，宽度应各帧现算。
+test('进度条填充宽度按当前帧距离现算，不冻结在规划期', () => {
+  const layer = prepare([componentById('progress')]); // 规划期 distanceM = 3210.5
+  const bar = planOf(layer, 'progress').progress.bar;
+  const total = 18278.08;
+
+  const widthAt = (distanceM) => {
+    const recorder = recordingContext();
+    drawFrame(recorder, { preset: PRESET, metrics: { ...fullMetrics, distanceM }, static: layer });
+    return recorder.calls.roundRectWidths[0];
+  };
+
+  const quarter = widthAt(total / 4);
+  const half = widthAt(total / 2);
+  const full = widthAt(total);
+
+  assert.ok(Math.abs(quarter - bar.width * 0.25) < 1e-6, `1/4 距离填充宽度 ${quarter}`);
+  assert.ok(Math.abs(half - bar.width * 0.5) < 1e-6, `1/2 距离填充宽度 ${half}`);
+  assert.ok(Math.abs(full - bar.width) < 1e-6, `终点应填满轨道，实得 ${full}`);
+  assert.ok(quarter < half && half < full, '填充宽度必须随距离单调递增');
 });
 
 test('进度组件跳过：配置关闭或没有距离数据时整块不画', () => {
