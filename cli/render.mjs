@@ -56,7 +56,8 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
                      {"version":1,"type":"progress","frame":<0 起>,"totalFrames":<n>}
                      {"version":1,"type":"report","text":"<最终文本报告原文>"}
                      阶段边界：preparing 含 Schema / 联合校验 / 源视频探测 / 字体与静态层；
-                     rendering 是帧循环；finalizing 含合成器退出、输出检查与报告落定。
+                     rendering 是帧循环；finalizing 含合成器退出、输出检查、原子替换与报告落定
+                     （report 事件一定晚于成片替换）。
                      --dry-run 三个阶段的 stage / progress / report 照发；--validate-only 与
                      --at-frame 没有渲染阶段，只发 preparing + report。失败时不发 report 事件，
                      错误全文只走 stderr，退出码不变。
@@ -65,7 +66,11 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
 导出前校验顺序：配置 Schema → 联合校验（全部目标预设）→ 字体与资源 →
 ffprobe 的 width/height/SAR/DAR/旋转元数据 → HUD 帧尺寸 → 启动 FFmpeg。
 
-退出码：0 成功；2 配置或校验失败；3 FFmpeg 失败；4 数据源缺失。`;
+成片落定：正式渲染先写同目录的 .<basename>.partial-<pid>，FFmpeg 正常退出、输出检查
+与报告生成全部通过后才 rename 成 --out / output.path 指定的成片。失败或中断只删本次
+临时文件，上一次成功的成片始终完好。
+
+退出码：0 成功；2 配置或校验失败；3 FFmpeg 失败（含输出检查不过、被信号中断）；4 数据源缺失。`;
 
 /**
  * 比例字段 → 报告文本。
@@ -454,6 +459,16 @@ async function renderVideo({ args, loaded, progress }) {
     // 报告里只写目标成片路径：临时成片的文件名是内部细节，不暴露给使用者。
     emitReport(progress, report);
     return EXIT_SUCCESS;
+  } catch (error) {
+    // 没被上面各环节归类的异常（例如共享绘制层抛的普通 Error）会交给 CLI 边界定退出码；
+    // 这里兜底清掉本次临时成片，免得失败后目录里留一个使用者看不懂的 .partial 文件。
+    // 目标成片依旧不碰：`discardTempOutput` 本身拒绝动与目标同路径的文件。
+    ffmpeg.abort();
+    const cleanup = discardTempOutput({ tempPath, outputPath });
+    if (cleanup.error !== null) {
+      process.stderr.write(`错误：临时成片清理失败（${cleanup.error.message}）：${tempPath}\n`);
+    }
+    throw error;
   } finally {
     process.off('SIGTERM', onSignal);
     process.off('SIGINT', onSignal);
