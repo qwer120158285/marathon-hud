@@ -43,5 +43,23 @@
 共享模块不读文件、不拼路径、不判断运行环境。字体就绪前调用 `drawFrame` 会画出字体回退的帧，
 所以两端适配层都必须先 `await registerFonts()`。
 
-`metrics` 只描述当前时刻；`activity` 是整场活动的数据（`readTcx` 的形状：`samples` / `kmMarkers` /
-`totalDistanceM`），路线轨迹与总距离从这里取。两者分开，避免把整条轨迹塞进每一帧的指标里。
+`metrics` 只描述当前时刻；`activity` 是整场活动的数据（GLOSSARY：ActivityData，由 `readTcx` 产生，
+形状含 `samples` / `kmMarkers` / `totalDistanceM` / `startTimeUtc`），路线轨迹与总距离从这里取。
+两者分开，避免把整条轨迹塞进每一帧的指标里。
+
+## 唯一播放位置契约
+
+`metrics` 是渲染一帧时**唯一的当前播放位置**，由数据层的帧号映射产生
+（`frameTimeMs(frame, { fps, alignmentOffsetMs })` → `motionAt` → `metrics` 快照，含 `tMs` / `distanceM` /
+`altitudeM` / `lat` / `lon` 等）。这条契约约束所有动态绘制：
+
+1. 距离进度条的当前比例、海拔曲线的当前位置标记、路线的已完成段与方向箭头、
+   时间 HUD 的墙钟与已用时间，**一律从这一份 `metrics` 派生**，不在组件内二次插值，
+   也不各自读帧号或墙钟。帧号是唯一时钟（ADR 0006），`alignmentOffsetMs` 只在数据层应用一次。
+2. `metrics.tMs` 是相对活动首点的运动时间；墙钟 = `activity.startTimeUtc + metrics.tMs` 按
+   `project.timezone` 格式化，与渲染机器的当前时间无关。
+3. 静态几何（`prepareStatic` 的规划期）可以用参考帧的 `metrics` 定排版，但逐帧的动态量必须由
+   `drawFrame` 传入的**当前帧** `metrics` 现算——不得复用规划期快照（进度条曾因此出现
+   「数字动、条不动」，见 A1）。
+
+两个 HUD 组件若要共享"当前位置"，共享的是这份 `metrics` 快照，而不是各自保存的状态。

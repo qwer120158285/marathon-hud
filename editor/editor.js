@@ -12,6 +12,7 @@ import { BUILTIN_PRESETS, BUILTIN_PRESET_IDS, resolvePreset } from '../shared/pr
 import { drawFrame, prepareStatic } from '../shared/hud.js';
 import { describeOverflow, resolveComponentRect, safeAreaOverflow } from '../shared/layout.js';
 import { formatNumber } from '../shared/format.js';
+import { assetExtension, classifyAsset } from '../shared/asset-types.js';
 import { createCanvas, registerFonts } from './preview.js';
 import {
   changeLayer,
@@ -32,8 +33,8 @@ const COMPONENT_LABELS = {
   progress: '进度',
   metrics: '指标卡',
   weather: '天气',
+  time: '时间',
 };
-
 
 /** 编辑辅助线颜色（不进入预览像素）。 */
 const GRID_COLOR = 'rgba(255, 255, 255, 0.11)';
@@ -63,6 +64,25 @@ const ui = {
   warnings: document.getElementById('warnings'),
   errors: document.getElementById('errors'),
   consoleErrors: document.getElementById('console-errors'),
+  renderPreset: document.getElementById('render-preset'),
+  renderOut: document.getElementById('render-out'),
+  renderStart: document.getElementById('render-start'),
+  renderStatus: document.getElementById('render-status'),
+  renderProgress: document.getElementById('render-progress'),
+  renderProgressPct: document.getElementById('render-progress-pct'),
+  renderStage: document.getElementById('render-stage'),
+  renderErrors: document.getElementById('render-errors'),
+  renderReport: document.getElementById('render-report'),
+  assetRoots: document.getElementById('asset-roots'),
+  assetDirInput: document.getElementById('asset-dir-input'),
+  assetGo: document.getElementById('asset-go'),
+  assetUp: document.getElementById('asset-up'),
+  assetEntries: document.getElementById('asset-entries'),
+  assetStatus: document.getElementById('asset-status'),
+  assetSourceVideo: document.getElementById('asset-source-video'),
+  assetSourceTcx: document.getElementById('asset-source-tcx'),
+  assetProbeSpec: document.getElementById('asset-probe-spec'),
+  assetProbeTcxSpec: document.getElementById('asset-probe-tcx-spec'),
 };
 
 const state = {
@@ -89,6 +109,26 @@ const state = {
   runtimeErrors: [],
   serverErrors: [],
   actionError: null,
+  /** 渲染任务来自 GET /api/render；null 表示本服务进程还没有任务。 */
+  renderTask: null,
+  /** 面板已展示的进度下限：同一任务内取最大值，防止百分比倒退。 */
+  renderProgress: { startedAt: null, maxPct: 0 },
+  /** 轮询定时器与在途请求标记；切换项目时必须清掉，避免旧任务覆盖新页面。 */
+  renderPollingTimer: null,
+  renderPollingInFlight: false,
+  /** 启动请求被拒（409 / 403 / 422）的原因，保留到下一次启动。 */
+  renderActionErrors: [],
+  /** 输出框被用户改过后，不再用项目配置的默认值覆盖。 */
+  renderOutTouched: false,
+  /** 素材面板：授权根（真实路径）、当前相对目录、表项与只读浏览的结果/错误。 */
+  assetRoots: [],
+  assetDir: '',
+  assetEntries: [],
+  assetStatus: '',
+  assetErrors: [],
+  /** 最近一次探测到的规格（纯展示；是否被写回以 project.sourceVideo / project.tcx 为准）。 */
+  assetProbeSpec: '',
+  assetProbeTcxSpec: '',
 };
 
 const components = () => state.project?.layout?.components ?? [];
@@ -118,6 +158,11 @@ async function loadSample() {
 }
 
 async function loadProject(projectPath) {
+  stopRenderPolling();
+  state.renderTask = null;
+  state.renderActionErrors = [];
+  state.renderOutTouched = false;
+
   const response = await fetch(projectApiUrl(projectPath));
   const body = await response.json().catch(() => ({
     ok: false,
@@ -138,9 +183,14 @@ async function loadProject(projectPath) {
   state.dirty = false;
   state.lastSavedAt = null;
   state.pixelProbePending = true;
+  state.assetErrors = [];
+  state.assetProbeSpec = '';
+  state.assetProbeTcxSpec = '';
   ui.projectPath.value = body.path;
 
   refresh();
+  // 任务状态以服务端为准：刷新页面或重载项目后都要重新查一次，不能停在「尚未启动」。
+  await syncRenderTaskFromServer();
 }
 
 /**
@@ -148,7 +198,7 @@ async function loadProject(projectPath) {
  * 任何一步失败都把错误文本留在界面上，不静默吞掉。
  */
 async function saveProject() {
-  if (state.project === null) return;
+  if (state.project === null) return false;
 
   const presets = BUILTIN_PRESET_IDS.map(resolvePreset);
   const result = validateCandidate(state.project, presets);
@@ -162,7 +212,7 @@ async function saveProject() {
     ui.summary.textContent = `保存已拒绝：${result.errors.length} 处越界（${result.errors
       .map((error) => `${error.presetId ?? '布局'} / ${error.componentId ?? '—'}`)
       .join('、')}）`;
-    return;
+    return false;
   }
 
   ui.save.disabled = true;
@@ -183,7 +233,7 @@ async function saveProject() {
       ui.summary.classList.remove('good');
       ui.summary.classList.add('bad');
       ui.summary.textContent = `保存被服务端拒绝（HTTP ${response.status}）`;
-      return;
+      return false;
     }
 
     state.project = body.project;
@@ -193,9 +243,11 @@ async function saveProject() {
     ui.summary.classList.remove('bad');
     ui.summary.classList.add('good');
     ui.summary.textContent = `已保存 ${body.path}：全部目标预设联合校验通过（${components().length} 个组件）`;
+    return true;
   } catch (error) {
     state.serverErrors = [`保存请求失败：${error.message}`];
     renderValidation();
+    return false;
   } finally {
     ui.save.disabled = false;
   }
@@ -480,6 +532,8 @@ function refresh() {
   renderProjectMeta();
   renderComponentList();
   renderValidation();
+  renderAssets();
+  renderRenderPanel();
   applyScale();
   draw();
 }
@@ -608,6 +662,374 @@ function messageItem(meta, message, isError) {
   item.append(metaLine, document.createTextNode(message));
   if (!isError) item.classList.add('warning');
   return item;
+}
+
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 渲染面板：启动任务 → 轮询三态 → 展示退出码与 CLI 报告
+// ---------------------------------------------------------------------------
+
+/** 切换项目或重新启动前停掉旧轮询，防止旧任务结果覆盖新页面。 */
+function stopRenderPolling() {
+  if (state.renderPollingTimer !== null) {
+    clearInterval(state.renderPollingTimer);
+    state.renderPollingTimer = null;
+  }
+  state.renderPollingInFlight = false;
+}
+
+/** 进度阶段的中文名：面板只展示这三个阶段与总体百分比。 */
+const RENDER_STAGE_LABELS = Object.freeze({
+  'hud-frame': 'HUD 帧生成',
+  'ffmpeg-encode': 'FFmpeg 编码',
+  done: '完成',
+});
+
+/**
+ * 更新「总体进度 + 当前阶段」两项展示。
+ *
+ * - 同一任务内已显示百分比取最大值，轮询乱序或重复也不会倒退；
+ * - 未成功 / 未收到 done 之前钳制在 99%，100% 只留给终态；
+ * - HUD / FFmpeg 分项百分比只存在于 GET /api/render 的机器可读快照里，不渲染。
+ */
+function updateRenderProgress(task) {
+  if (task === null) {
+    state.renderProgress = { startedAt: null, maxPct: 0 };
+    ui.renderProgress.hidden = true;
+    return;
+  }
+
+  if (state.renderProgress.startedAt !== (task.startedAt ?? null)) {
+    // 新任务：重置上限，绝不把上一任务的 100% 带到本次渲染。
+    state.renderProgress = { startedAt: task.startedAt ?? null, maxPct: 0 };
+  }
+
+  const snapshot = task.progress;
+  const finished = task.status === 'success' || snapshot?.stage === 'done';
+  const rawPct = Number.isFinite(snapshot?.overallPct) ? snapshot.overallPct : 0;
+  const cappedPct = finished ? 100 : Math.min(99, rawPct);
+  const shownPct = Math.max(state.renderProgress.maxPct, Math.round(cappedPct));
+  state.renderProgress.maxPct = shownPct;
+
+  const stage = finished
+    ? RENDER_STAGE_LABELS.done
+    : RENDER_STAGE_LABELS[snapshot?.stage] ?? RENDER_STAGE_LABELS['hud-frame'];
+
+  ui.renderProgress.hidden = false;
+  ui.renderProgressPct.textContent = `总体进度 ${shownPct}%`;
+  ui.renderStage.textContent = `当前阶段：${stage}`;
+}
+
+/** 三态展示只认服务端的 task.status，不自己推算百分比或阶段。 */
+function renderRenderPanel() {
+  if (state.project === null) return;
+
+  const targets = state.project.targetPresets ?? [];
+  const previous = ui.renderPreset.value;
+  ui.renderPreset.replaceChildren(...targets.map((id) => {
+    const option = document.createElement('option');
+    option.value = id;
+    option.textContent = `${presetName(id)}（${id}）`;
+    return option;
+  }));
+  if (targets.includes(previous)) ui.renderPreset.value = previous;
+  else if (targets.length > 0) ui.renderPreset.value = targets[0];
+
+  if (!state.renderOutTouched) {
+    ui.renderOut.value = state.project.output?.path ?? '';
+  }
+
+  const task = state.renderTask;
+  ui.renderStatus.classList.remove('good', 'bad');
+  if (task === null) {
+    ui.renderStatus.textContent = '尚未启动';
+  } else if (task.status === 'running') {
+    ui.renderStatus.textContent = `渲染中：${task.preset} → ${task.out}`;
+  } else if (task.status === 'success') {
+    ui.renderStatus.classList.add('good');
+    ui.renderStatus.textContent = `成功（退出码 ${task.exitCode}）：${task.out}`;
+  } else {
+    ui.renderStatus.classList.add('bad');
+    ui.renderStatus.textContent = `失败（退出码 ${task.exitCode}）：${String(task.error ?? '').split('\n')[0]}`;
+  }
+
+  updateRenderProgress(task);
+
+  const cliError = task?.status === 'failure' && task.error
+    ? [messageItem('渲染 CLI', task.error, true)]
+    : [];
+  ui.renderErrors.replaceChildren(
+    ...state.renderActionErrors.map((message) => messageItem('启动被拒绝', message, true)),
+    ...cliError,
+  );
+
+  const report = task?.report ?? '';
+  ui.renderReport.textContent = report;
+  ui.renderReport.hidden = report.length === 0;
+}
+
+/**
+ * 从服务端恢复任务：页面初始化与项目重载都会走这里，服务端内存是唯一事实来源。
+ * 运行中的任务恢复轮询；终态任务直接展示保留的报告与退出码。
+ */
+async function syncRenderTaskFromServer() {
+  try {
+    const response = await fetch('/api/render');
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) return;
+    state.renderTask = body.task;
+    renderRenderPanel();
+    if (body.task?.status === 'running') startRenderPolling();
+  } catch (error) {
+    state.renderActionErrors = [`查询渲染任务失败：${error.message}`];
+    renderRenderPanel();
+  }
+}
+
+/** 每 1 s 查一次任务；终态后立即停表，保留最后一次报告直到下次启动。 */
+function startRenderPolling() {
+  stopRenderPolling();
+  state.renderPollingTimer = setInterval(async () => {
+    if (state.renderPollingInFlight) return;
+    state.renderPollingInFlight = true;
+    try {
+      const response = await fetch('/api/render');
+      const body = await response.json().catch(() => null);
+      if (body?.ok === true && body.task !== null) {
+        state.renderTask = body.task;
+        renderRenderPanel();
+        if (body.task.status !== 'running') stopRenderPolling();
+      }
+    } catch (error) {
+      state.renderActionErrors = [`查询渲染任务失败：${error.message}`];
+      renderRenderPanel();
+    } finally {
+      state.renderPollingInFlight = false;
+    }
+  }, 1000);
+}
+
+/** 启动：POST 成功后立刻显示渲染中，再交给轮询推进到终态。 */
+async function startRender() {
+  if (state.project === null) return;
+  const preset = ui.renderPreset.value;
+  const out = ui.renderOut.value.trim();
+  if (preset === '') {
+    state.renderActionErrors = ['请先选择目标预设'];
+    renderRenderPanel();
+    return;
+  }
+
+  const payload = { project: state.projectPath, preset };
+  if (out !== '') payload.out = out;
+
+  state.renderActionErrors = [];
+  ui.renderStart.disabled = true;
+  try {
+    const response = await fetch('/api/render', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+
+    if (response.status === 202 && body.ok === true) {
+      state.renderTask = body.task;
+      renderRenderPanel();
+      startRenderPolling();
+      return;
+    }
+    if (body.task) state.renderTask = body.task;
+    state.renderActionErrors = body.errors ?? [`HTTP ${response.status}`];
+    renderRenderPanel();
+  } catch (error) {
+    state.renderActionErrors = [`渲染请求失败：${error.message}`];
+    renderRenderPanel();
+  } finally {
+    ui.renderStart.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 素材面板：只读浏览授权根目录（#15 / #16 的选择控件插入到本段之后）
+// ---------------------------------------------------------------------------
+
+/** 素材面板的失败只在面板内展示：不弹 toast，也不冒泡成未捕获异常。 */
+function renderAssets() {
+  ui.assetRoots.textContent = state.assetRoots.length > 0
+    ? `授权根目录：${state.assetRoots.join('、')}`
+    : '授权根目录：—';
+  // 当前素材路径始终来自项目状态，因此载入与保存后都会随 refresh() 一起刷新。
+  ui.assetSourceVideo.textContent = `当前源视频：${state.project?.sourceVideo?.path ?? '—'}`;
+  ui.assetSourceTcx.textContent = `当前运动记录文件（TCX）：${state.project?.tcx?.path ?? '—'}`;
+  ui.assetProbeSpec.textContent = state.assetProbeSpec;
+  ui.assetProbeTcxSpec.textContent = state.assetProbeTcxSpec;
+
+  ui.assetEntries.replaceChildren(...state.assetEntries.map((entry) => {
+    const item = document.createElement('li');
+    item.className = `asset-entry ${entry.type}`;
+    item.dataset.name = entry.name;
+    item.dataset.path = entry.path;
+    item.dataset.type = entry.type;
+    item.dataset.selectable = String(entry.selectable);
+
+    const name = document.createElement('span');
+    name.className = 'asset-name';
+    name.textContent = entry.name;
+
+    const tag = document.createElement('span');
+    if (entry.type === 'dir') {
+      tag.className = 'asset-tag';
+      tag.textContent = '目录';
+    } else if (entry.selectable) {
+      tag.className = 'asset-tag selectable';
+      tag.textContent = '可选';
+    } else {
+      tag.className = 'asset-tag muted';
+      tag.textContent = '不可选';
+    }
+
+    item.append(name, tag);
+
+    if (entry.type === 'file' && entry.selectable) {
+      const kind = classifyAsset(assetExtension(entry.name));
+      if (kind === 'video' || kind === 'tcx') {
+        const probe = actionButton(`probe-${kind}`, '选择/探测');
+        probe.className = 'asset-action';
+        item.append(probe);
+      }
+    }
+    return item;
+  }));
+
+  ui.assetStatus.classList.toggle('bad', state.assetErrors.length > 0);
+  ui.assetStatus.textContent = state.assetErrors.length > 0
+    ? state.assetErrors.join('；')
+    : state.assetStatus;
+}
+
+/** 异步浏览；所有失败都收进面板状态，保证 consoleErrors 保持为 0。 */
+async function browseAsset(dir) {
+  state.assetErrors = [];
+  state.assetStatus = '浏览中…';
+  renderAssets();
+  try {
+    const response = await fetch(`/api/asset/browse?dir=${encodeURIComponent(dir)}`);
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (!response.ok || body.ok !== true) {
+      state.assetErrors = body.errors ?? [`HTTP ${response.status}`];
+      state.assetEntries = [];
+      state.assetStatus = '';
+    } else {
+      state.assetRoots = body.roots ?? [];
+      state.assetDir = body.dir ?? '';
+      state.assetEntries = body.entries ?? [];
+      state.assetStatus = `${state.assetEntries.length} 项`;
+      // 越权时保留用户输入的路径，方便看清是哪个路径被拒；成功时才同步回真实目录。
+      ui.assetDirInput.value = state.assetDir;
+    }
+  } catch (error) {
+    state.assetErrors = [`浏览请求失败：${error.message}`];
+    state.assetEntries = [];
+    state.assetStatus = '';
+  }
+  renderAssets();
+}
+
+/**
+ * 素材探测的共用控制流：fetch → 解析 → 展示 → 写回 state.project → 复用 saveProject() →
+ * 失败时精确回滚。视频与 TCX 只在字段名、展示文本与写回形状上不同。
+ *
+ * saveProject() 返回 false 表示客户端联合校验或服务端校验拒绝；此时把字段回滚到
+ * 写回前的值并重绘，让面板与磁盘保持一致。端点只读，探测失败时磁盘天然不变。
+ */
+async function probeAsset(entryPath, {
+  field, specKey, displaySpec, writeBack, savedLabel,
+}) {
+  if (state.project === null) return;
+
+  state.assetErrors = [];
+  state.assetStatus = '探测中…';
+  renderAssets();
+
+  try {
+    const url = `/api/asset/probe?path=${encodeURIComponent(entryPath)}`
+      + `&project=${encodeURIComponent(state.projectPath)}`;
+    const response = await fetch(url);
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (!response.ok || body.ok !== true) {
+      state.assetErrors = body.errors ?? [`HTTP ${response.status}`];
+      state.assetStatus = '';
+      renderAssets();
+      return;
+    }
+
+    const { probed } = body;
+    state[specKey] = displaySpec(probed);
+
+    const snapshot = state.project[field];
+    state.project = {
+      ...state.project,
+      [field]: writeBack(probed, body.relativePath, snapshot),
+    };
+    const saved = await saveProject();
+    if (!saved) {
+      // saveProject() 的校验摘要与错误列表已在界面上；这里只重绘素材面板，
+      // 不能再调用 renderValidation()，否则会把「保存已拒绝」摘要覆盖掉。
+      state.project = { ...state.project, [field]: snapshot };
+      renderAssets();
+      return;
+    }
+    state.assetStatus = `已写入${savedLabel}：${body.relativePath}`;
+    renderAssets();
+  } catch (error) {
+    state.assetErrors = [`探测请求失败：${error.message}`];
+    state.assetStatus = '';
+    renderAssets();
+  }
+}
+
+/** 选中源视频：探测规格 → 展示 → 写回（保留原路径上的其他探测字段）→ 落盘。 */
+async function probeAssetVideo(entryPath) {
+  await probeAsset(entryPath, {
+    field: 'sourceVideo',
+    specKey: 'assetProbeSpec',
+    savedLabel: '源视频',
+    displaySpec: (probed) => `规格：${probed.width}×${probed.height}`
+      + ` · SAR ${probed.sar} · DAR ${probed.dar}`
+      + ` · 旋转 ${probed.rotation}° · 时长 ${probed.durationSec} s`,
+    writeBack: (probed, relativePath, snapshot) => ({
+      ...(snapshot ?? {}),
+      path: relativePath,
+      probed,
+    }),
+  });
+}
+
+/** 选中运动记录文件（TCX）：探测统计 → 展示 → 写回三个统计值 → 落盘。 */
+async function probeAssetTcx(entryPath) {
+  await probeAsset(entryPath, {
+    field: 'tcx',
+    specKey: 'assetProbeTcxSpec',
+    savedLabel: '运动记录文件（TCX）',
+    displaySpec: (probed) => `距离：${probed.distanceMeters} m`
+      + ` · 采样点：${probed.trackpoints} · Lap：${probed.laps}`,
+    writeBack: (probed, relativePath) => ({
+      path: relativePath,
+      distanceMeters: probed.distanceMeters,
+      trackpoints: probed.trackpoints,
+      laps: probed.laps,
+    }),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -824,6 +1246,47 @@ ui.save.addEventListener('click', () => {
   saveProject();
 });
 
+ui.renderStart.addEventListener('click', () => {
+  startRender();
+});
+
+ui.renderOut.addEventListener('input', () => {
+  state.renderOutTouched = true;
+});
+
+ui.assetGo.addEventListener('click', () => {
+  browseAsset(ui.assetDirInput.value.trim());
+});
+
+ui.assetDirInput.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter') return;
+  ui.assetGo.click();
+});
+
+ui.assetUp.addEventListener('click', () => {
+  const { assetDir } = state;
+  const parent = assetDir.includes('/') ? assetDir.slice(0, assetDir.lastIndexOf('/')) : '';
+  browseAsset(parent);
+});
+
+ui.assetEntries.addEventListener('click', (event) => {
+  const action = event.target.closest('button')?.dataset.action;
+  if (action === 'probe-video') {
+    const item = event.target.closest('li[data-path]');
+    if (item !== null) probeAssetVideo(item.dataset.path);
+    return;
+  }
+  if (action === 'probe-tcx') {
+    const item = event.target.closest('li[data-path]');
+    if (item !== null) probeAssetTcx(item.dataset.path);
+    return;
+  }
+  if (action !== undefined) return;
+  const item = event.target.closest('li[data-type="dir"]');
+  if (item === null) return;
+  browseAsset(item.dataset.path);
+});
+
 window.addEventListener('resize', () => {
   if (state.project === null) return;
   applyScale();
@@ -869,6 +1332,7 @@ async function main() {
   await registerFonts();
   await loadSample();
   await loadProject(state.projectPath);
+  await browseAsset('');
 
   document.body.dataset.editorReady = 'true';
   document.title = 'hud-editor-ready';

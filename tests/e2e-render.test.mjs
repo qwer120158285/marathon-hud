@@ -10,60 +10,19 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { rmSync, readFileSync, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { loadImage, createCanvas } from '@napi-rs/canvas';
 
 import { CLI_PATH, REPO_ROOT, readValidProject } from './helpers/cli.mjs';
+import { makeRenderProject as makeProject, runCliAsync } from './helpers/render-project.mjs';
 import { makeVideo } from './helpers/video.mjs';
 import { resolveComponentRect } from '../shared/layout.js';
 import { resolvePreset } from '../shared/presets.js';
 
 const PRESET = resolvePreset('douyin-portrait');
-
-/**
- * 异步跑 CLI：`spawnSync` 会卡住事件循环，node:test 的超时到点也杀不掉，
- * 所以端到端用例统一走异步 spawn + 显式超时。
- */
-function runCliAsync(args, { timeoutMs = 120000 } = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI_PATH, ...args], { cwd: REPO_ROOT });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => { stdout += chunk; });
-    child.stderr.on('data', (chunk) => { stderr += chunk; });
-
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`CLI 超过 ${timeoutMs} ms 未结束（可能挂在管道上）\n${stderr.slice(-2000)}`));
-    }, timeoutMs);
-
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr });
-    });
-  });
-}
-
-/** 临时工程目录：源视频 + TCX + project.json（路径相对 project.json 所在目录）。 */
-function makeProject({ videoPath, seconds = 1, fps = 30, output = './out/final.mp4', mutate }) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'marathon-hud-e2e-'));
-  mkdirSync(path.join(dir, 'out'), { recursive: true });
-
-  const project = readValidProject();
-  project.targetPresets = ['douyin-portrait'];
-  project.sourceVideo = { path: path.relative(dir, videoPath) };
-  project.tcx = { path: path.relative(dir, path.join(REPO_ROOT, 'activity_662602587.tcx')) };
-  project.output = { path: output, fps, codec: 'libx264', pixFmt: 'yuv420p' };
-  mutate?.(project);
-
-  const projectPath = path.join(dir, 'project.json');
-  writeFileSync(projectPath, JSON.stringify(project, null, 2));
-  return { dir, projectPath, outputPath: path.resolve(dir, output) };
-}
 
 /** 抽一帧成 PNG（`-ss` 在输入侧，快且对关键帧友好）。 */
 function extractFrame(videoPath, seconds, pngPath) {
@@ -253,6 +212,45 @@ test('--out 覆盖 output.path，报告里给出实际写出的路径', { timeou
     assertDecodable(custom);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('output.crf / output.preset 进入 FFmpeg 参数：高 CRF + ultrafast 成片明显小于默认档', { timeout: 180000 }, async () => {
+  const videoPath = makeVideo({
+    key: 'e2e-encode-config',
+    width: PRESET.width,
+    height: PRESET.height,
+    seconds: 1,
+    fps: 30,
+    color: '0x2E8B57',
+  });
+  const baseline = makeProject({ videoPath });
+  const custom = makeProject({
+    videoPath,
+    mutate: (project) => {
+      project.output.crf = 51;
+      project.output.preset = 'ultrafast';
+    },
+  });
+
+  try {
+    const baselineRun = await runCliAsync(['--project', baseline.projectPath, '--preset', 'douyin-portrait']);
+    assert.equal(baselineRun.code, 0, baselineRun.stderr);
+    const customRun = await runCliAsync(['--project', custom.projectPath, '--preset', 'douyin-portrait']);
+    assert.equal(customRun.code, 0, customRun.stderr);
+
+    const baselineBytes = statSync(baseline.outputPath).size;
+    const customBytes = statSync(custom.outputPath).size;
+    // 期望方向来自编码语义（更高 CRF + 更快档位 → 更小体积），与实现无关；
+    // 若配置没有进入 FFmpeg 参数，两次渲染会逐字节相同（比值 1）。
+    assert.ok(
+      customBytes < baselineBytes * 0.8,
+      `自定义 CRF 的成片没有变小：默认 ${baselineBytes} B，CRF 51/ultrafast ${customBytes} B`,
+    );
+    assertDecodable(custom.outputPath);
+  } finally {
+    rmSync(baseline.dir, { recursive: true, force: true });
+    rmSync(custom.dir, { recursive: true, force: true });
   }
 });
 
