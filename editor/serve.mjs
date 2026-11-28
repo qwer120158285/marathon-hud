@@ -1041,7 +1041,8 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         child.once('error', () => resolve({ code: null, signal: null }));
       }),
     };
-    task.runId = runId;
+    // `runId` 只进落盘记录与内部 run 句柄，不进对外任务快照（规格 Out of Scope：不引入任务 ID）；
+    // `pgid` 保留：它是进程组诊断信息，取消与暂停都要靠它，不是任务标识。
     task.pgid = pgid;
 
     // 记录必须在这一刻同步落盘：202 与新任务的第一帧都排在它之后。
@@ -1409,7 +1410,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         renderTask = previousTask;
         throw error;
       }
-      // 快照在 launchRender 之后取：runId / pgid 必须出现在 202 响应里（取消与诊断都要用）。
+      // 快照在 launchRender 之后取：pgid 必须出现在 202 响应里（取消与诊断都要用）。
       sendJson(202, { ok: true, task: { ...task } });
     } catch (error) {
       renderTask = previousTask;

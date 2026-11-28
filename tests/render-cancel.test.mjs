@@ -16,7 +16,8 @@ import path from 'node:path';
 
 import { makeVideo } from './helpers/video.mjs';
 import {
-  getRender, groupAlive, postCancel, postRender, renderRoot, waitFor, waitTerminal, withServer,
+  getRender, groupAlive, postCancel, postRender, readRunRecordByPgid, renderRoot, waitFor,
+  waitTerminal, withServer,
 } from './helpers/render-task.mjs';
 
 /** 上一版成片的替代物：逐字节比对，任何取消路径都不得改动它。 */
@@ -50,7 +51,7 @@ test('取消：SIGTERM 整组 → 确认退出 → 清理临时产物 → 才进
       project: 'project.json', preset: 'douyin-portrait', out: './out/final.mp4',
     });
     assert.equal(started.status, 202);
-    const { runId, pgid } = started.body.task;
+    const { pgid } = started.body.task;
     assert.equal(typeof pgid, 'number');
 
     // 等到「渲染阶段且有真实帧号」：stage 事件先于第一帧 progress 到达是协议内的正常顺序，
@@ -86,10 +87,7 @@ test('取消：SIGTERM 整组 → 确认退出 → 清理临时产物 → 才进
     assert.equal(readFileSync(outPath, 'utf8'), SENTINEL, '取消不得改动已有成片');
 
     // 记录落成 aborted，不留 running 残局。
-    const record = JSON.parse(readFileSync(
-      path.join(root, 'out/.render-state/runs', `${runId}.json`),
-      'utf8',
-    ));
+    const record = readRunRecordByPgid(root, pgid);
     assert.equal(record.phase, 'aborted');
     assert.ok(record.finishedAt);
 

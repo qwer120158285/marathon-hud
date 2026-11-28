@@ -30,7 +30,8 @@ status: accepted
 - `stage: "preparing" | "rendering" | "finalizing"`，新任务从 `preparing` 起步；
 - `progress: { frame: number|null, totalFrames: number|null, percent: number|null }`；
 - `startedAt`、`finishedAt`（进行中为 `undefined`）、`exitCode`、`report`、失败时的 `error`；
-- `runId`、`pgid`：本次任务的服务端 id 与渲染 CLI 的进程组 id（取消、诊断与落盘记录都用它定位）；
+- `pgid`：渲染 CLI 的进程组 id（取消、暂停、诊断与落盘记录都用它定位）；
+- `runId` **不在**对外快照里：它只用于落盘记录名与内部 run 句柄对账，规格 Out of Scope 明确不引入任务 ID；
 - 取消相关：`cancelRequestedAt`（收到取消请求的时刻，此时 status 仍是 `running`）、`canceledAt`（确认退出并清理完成后的终态时刻）；
 - 暂停相关：`paused`（服务端确认整组已停止后才为 `true`）、`pausedAt`、`resumedAt`（见「暂停与恢复」一节）；
 - 终态快照：`lastProgress`（最后一帧进度副本）、`logs`（stderr 尾部，取消与失败时用来解释「为什么停的」）。

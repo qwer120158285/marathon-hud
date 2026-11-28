@@ -18,8 +18,8 @@ import { inspectGroupStates } from '../editor/proc-inspect.mjs';
 import { startEditorServer } from '../editor/serve.mjs';
 import { makeVideo } from './helpers/video.mjs';
 import {
-  getRender, groupAlive, postCancel, postPause, postRender, postResume, renderRoot,
-  waitFor, waitTerminal, withServer,
+  getRender, groupAlive, postCancel, postPause, postRender, postResume, readRunRecordByPgid,
+  renderRoot, waitFor, waitTerminal, withServer,
 } from './helpers/render-task.mjs';
 
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -58,9 +58,8 @@ async function withPausableServer(t, root, run) {
   });
 }
 
-const readRecord = (root, runId) => JSON.parse(readFileSync(
-  path.join(root, 'out/.render-state/runs', `${runId}.json`), 'utf8',
-));
+/** 读本次任务的监管记录：runId 不进 HTTP 快照，只能按对外可见的 pgid 关联磁盘事实。 */
+const readRecord = (root, pgid) => readRunRecordByPgid(root, pgid);
 
 test('暂停冻结渲染、恢复从原帧接续，暂停期间进度停滞不被判失败', { timeout: 300000 }, async (t) => {
   // 10 s 素材 = 300 帧：几百毫秒的冻结在帧号上一定看得见。
@@ -138,7 +137,7 @@ test('暂停冻结渲染、恢复从原帧接续，暂停期间进度停滞不�
     assert.ok(existsSync(path.join(root, 'out', 'final.mp4')));
 
     // 记录落成 finished，不因暂停留下异常现场。
-    assert.equal(readRecord(root, finished.runId).phase, 'finished');
+    assert.equal(readRecord(root, finished.pgid).phase, 'finished');
   });
 });
 
@@ -202,7 +201,7 @@ test('暂停中取消：先 SIGCONT 再 SIGTERM，取消仍能优雅收尾', { t
       project: 'project.json', preset: 'douyin-portrait', out: './out/final.mp4',
     });
     assert.equal(started.status, 202);
-    const { runId, pgid } = started.body.task;
+    const { pgid } = started.body.task;
     assert.ok(await waitRendering(server, 5));
 
     const paused = await postPause(server);
@@ -221,7 +220,7 @@ test('暂停中取消：先 SIGCONT 再 SIGTERM，取消仍能优雅收尾', { t
     assert.equal(readFileSync(outPath, 'utf8'), SENTINEL, '取消不得改动已有成片');
 
     // 关键证据：SIGTERM 在 3 s 等待内就生效（退化成 SIGKILL 说明 SIGCONT 没先发）。
-    const record = readRecord(root, runId);
+    const record = readRecord(root, pgid);
     assert.equal(record.phase, 'aborted');
     assert.equal(record.cancel?.forcedKill, false, `暂停中取消不应退化成 SIGKILL：${JSON.stringify(record.cancel)}`);
     assert.ok(record.cancel?.clearedAfterMs < 3000, `SIGTERM 应在等待窗口内生效：${record.cancel?.clearedAfterMs}`);

@@ -77,9 +77,23 @@ async function getRender(server) {
   return response.json();
 }
 
-function readRecord(runId) {
-  const file = path.join(WORK, 'out/.render-state/runs', `${runId}.json`);
-  if (!existsSync(file)) return { file, record: null };
+// runId 不进 HTTP 任务快照（规格 Out of Scope：不引入任务 ID），记录只能按 202 里的 pgid 关联。
+function recordFileByPgid(pgid) {
+  const dir = path.join(WORK, 'out/.render-state/runs');
+  if (!existsSync(dir)) return null;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue;
+    const file = path.join(dir, name);
+    try {
+      if (JSON.parse(readFileSync(file, 'utf8')).pgid === pgid) return file;
+    } catch { /* 解析不了就不是本次记录 */ }
+  }
+  return null;
+}
+
+function readRecordByPgid(pgid) {
+  const file = recordFileByPgid(pgid);
+  if (file === null) return { file: `out/.render-state/runs/<pgid-${pgid}>.json`, record: null };
   return { file, record: JSON.parse(readFileSync(file, 'utf8')) };
 }
 
@@ -153,21 +167,22 @@ async function main() {
     if (response.status !== 202) throw new Error(`POST /api/render 未接受：${response.status} ${JSON.stringify(posted)}`);
 
     const task = posted.task;
-    const { runId, pgid } = task;
-    result.runId = runId;
+    const { pgid } = task;
     result.pgidFrom202 = pgid;
 
     // 记录必须由服务端写盘，且 pgid / cliPid 与 202 响应一致——这是本次要验证的标识。
     const firstRecord = await (async () => {
       const deadline = Date.now() + 3000;
       while (Date.now() < deadline) {
-        const read = readRecord(runId);
+        const read = readRecordByPgid(pgid);
         if (read.record !== null) return read;
         await sleep(20);
       }
-      return readRecord(runId);
+      return readRecordByPgid(pgid);
     })();
     if (firstRecord.record === null) throw new Error(`没有找到 run 记录：${firstRecord.file}`);
+    const runId = firstRecord.record.runId;
+    result.runId = runId;
     result.recordAtStart = firstRecord.record;
     result.identifierChecks = {
       taskPgidEquals202: task.pgid === pgid,
@@ -208,7 +223,7 @@ async function main() {
       const reached = await waitTask(server, (t) => t && t.progress && t.progress.frame >= target, 90000, 50);
       if (!reached.hit) throw new Error(`第 ${index + 1} 次暂停点 ${target} 帧未到达：${JSON.stringify(reached.task)}`);
 
-      const { file: recordFile, record } = readRecord(runId);
+      const { file: recordFile, record } = readRecordByPgid(pgid);
       const tempPath = record.tempPath;
       const before = {
         at: now(),
@@ -322,7 +337,7 @@ async function main() {
     result.timeline = timeline;
     result.statusMismatch = mismatch;
 
-    const finalRecord = readRecord(runId);
+    const finalRecord = readRecordByPgid(pgid);
     result.recordAtEnd = finalRecord.record;
     result.recordFile = finalRecord.file;
     result.runsDirListing = readdirSync(path.dirname(finalRecord.file));

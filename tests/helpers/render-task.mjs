@@ -4,7 +4,7 @@
  * 只提供「起一个真实服务 + 造一个临时工程 + 轮询 HTTP」这类接线，不替被测代码做任何判断：
  * 断言仍写在各个用例里，且只依赖 HTTP 响应与文件系统事实。
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { REPO_ROOT, startEditorServer } from '../../editor/serve.mjs';
@@ -91,4 +91,23 @@ export async function waitTerminal(server, timeoutMs = 180000) {
     await new Promise((resolve) => { setTimeout(resolve, 200); });
   }
   throw new Error(`渲染任务未在 ${timeoutMs} ms 内结束：${JSON.stringify(latest)}`);
+}
+
+/**
+ * 按进程组 id 找本次任务的落盘监管记录。
+ *
+ * `runId` 是内部对账用的任务标识，不进入 HTTP 任务快照（规格 Out of Scope：不引入任务 ID）；
+ * 所以测试从对外可见的 `pgid` 与磁盘事实关联，而不是从响应里取文件名。
+ */
+export function readRunRecordByPgid(root, pgid) {
+  const dir = path.join(root, 'out/.render-state/runs');
+  if (!existsSync(dir)) throw new Error(`没有落盘监管记录目录：${dir}`);
+  const matches = readdirSync(dir)
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8')))
+    .filter((record) => record.pgid === pgid);
+  if (matches.length !== 1) {
+    throw new Error(`pgid=${pgid} 对应 ${matches.length} 条监管记录（应恰好 1 条）`);
+  }
+  return matches[0];
 }
