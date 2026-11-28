@@ -8,14 +8,17 @@
  * - 时间轴映射、区间判断、alpha 计算与绘制规则都只在这里定义一次，适配器不得各算一遍。
  *
  * 区间由运动记录首个与末个采样点界定（`hudIntervalOf`），区间外输出全透明帧、源视频画面不受影响；
- * 首末采样点本身算区间内（闭区间），两端对称。淡入淡出参数仍恒等（`fade = null`，alpha 恒 1），
- * 真正的配置接线在 #40。
+ * 首末采样点本身算区间内（闭区间），两端对称。
+ *
+ * 淡入淡出的默认值、截断规则与 alpha 计算都放在 `shared/fade.js`（编辑器与 CLI 校验要共用同一份
+ * 默认值），这里按 ADR-0007 的固定顺序调用，并把它们作为核心 API 转出。
  */
 import { frameTimeMs, motionAt } from '../data/interpolate.mjs';
 import { drawFrame, prepareStatic } from '../shared/hud.js';
+import { fadeAlphaAt, resolveFade } from '../shared/fade.js';
 
-/** 淡入淡出默认时长（毫秒）；两端独立配置，未配置时取这个值。 */
-export const FADE_DEFAULT_MS = 2000;
+// 核心 API 的一部分：适配器只从这里取淡入淡出规则，避免在 CLI / 编辑器各实现一遍。
+export { FADE_DEFAULT_MS, fadeAlphaAt, resolveFade } from '../shared/fade.js';
 
 /**
  * HUD 有效区间（GLOSSARY）：由运动记录首个与末个采样点界定的运动时刻区间。
@@ -32,73 +35,6 @@ export function hudIntervalOf(motion) {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
   // 单个采样点也构成一个零长度区间：区间内只有这一时刻。
   return { startMs, endMs: Math.max(startMs, endMs) };
-}
-
-/** 淡入淡出一端：未启用时系数恒 1，这里只描述参数。 */
-function disabledSide() {
-  return { enabled: false, ms: FADE_DEFAULT_MS, effectiveMs: 0, truncated: false };
-}
-
-/**
- * 解析淡入淡出参数：两端独立开关、毫秒、线性；任一端超过区间一半时截断并提示。
- *
- * `fade` 的形状与工程配置的字段一一对应（`{ in: { enabled, ms }, out: { enabled, ms } }`）。
- * 本票恒等配置传 `null`，两端都不启用；真正的配置接线在 #40，解析规则先在这里落定。
- *
- * @param {{ fade?: object | null, interval: { startMs: number, endMs: number } | null }} input
- * @returns {{ in: object, out: object, warnings: string[] }}
- */
-export function resolveFade({ fade, interval }) {
-  if (fade === null || fade === undefined) {
-    return { in: disabledSide(), out: disabledSide(), warnings: [] };
-  }
-
-  const spanMs = interval === null ? null : interval.endMs - interval.startMs;
-  const halfMs = spanMs === null ? null : spanMs / 2;
-  const warnings = [];
-
-  const side = (name, config) => {
-    const enabled = config?.enabled === true;
-    const requestedMs = Number.isFinite(config?.ms) ? config.ms : FADE_DEFAULT_MS;
-    if (!enabled) return { enabled: false, ms: requestedMs, effectiveMs: 0, truncated: false };
-    if (halfMs !== null && requestedMs > halfMs) {
-      warnings.push(
-        `淡${name}时长 ${requestedMs} ms 超过 HUD 有效区间一半（${halfMs} ms），已截断为 ${halfMs} ms`,
-      );
-      return { enabled: true, ms: requestedMs, effectiveMs: halfMs, truncated: true };
-    }
-    return { enabled: true, ms: requestedMs, effectiveMs: Math.max(0, requestedMs), truncated: false };
-  };
-
-  return { in: side('入', fade.in), out: side('出', fade.out), warnings };
-}
-
-/** 线性系数：起止点之间按比例上升，区间外夹到 0 / 1。 */
-function linearAlpha(distanceMs, durationMs) {
-  if (!(durationMs > 0)) return 1;
-  return Math.max(0, Math.min(1, distanceMs / durationMs));
-}
-
-/**
- * 某一时刻的 HUD alpha（GLOSSARY「淡入淡出」）：区间外 0；区间内 in×out，未启用端为 1。
- *
- * 区间外透明优先于淡入淡出：只要时刻不在有效区间内，就不再看两端系数。
- *
- * @param {{ timeMs: number, interval: { startMs: number, endMs: number } | null,
- *           resolvedFade: { in: object, out: object } }} input
- * @returns {number} alpha ∈ [0, 1]
- */
-export function fadeAlphaAt({ timeMs, interval, resolvedFade }) {
-  if (interval === null) return 1;
-  if (timeMs < interval.startMs || timeMs > interval.endMs) return 0;
-
-  const fadeIn = resolvedFade?.in?.enabled === true
-    ? linearAlpha(timeMs - interval.startMs, resolvedFade.in.effectiveMs)
-    : 1;
-  const fadeOut = resolvedFade?.out?.enabled === true
-    ? linearAlpha(interval.endMs - timeMs, resolvedFade.out.effectiveMs)
-    : 1;
-  return fadeIn * fadeOut;
 }
 
 /**
