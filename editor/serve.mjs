@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
 import { probeVideoDetails } from '../cli/ffprobe.mjs';
+import { tempOutputPath, discardTempOutput } from '../cli/output-file.mjs';
 import { readTcx } from '../data/tcx.mjs';
 import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
@@ -37,6 +38,15 @@ import {
   resolveInRoots,
   uniqueRealRoots,
 } from './path-guard.mjs';
+import {
+  RUN_RECORD_VERSION,
+  newRunId,
+  runRecordPathOf,
+  updateRunRecord,
+  writeRunRecord,
+} from './render-runs.mjs';
+import { reconcileRuns } from './render-reconcile.mjs';
+import { signalGroup, sleep, waitGroupGone } from './proc-inspect.mjs';
 
 /** 仓库根目录（文档根）。 */
 export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -49,6 +59,19 @@ const INDEX_PATH = '/editor/index.html';
 
 /** 请求体上限：project.json 正常只有几 KB，给 4 MB 足够且能挡住误传的大文件。 */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+/** 任务快照里保留的 stderr 尾部长度：够看清「为什么停的」，又不会把整段日志塞进 HTTP 响应。 */
+const STDERR_TAIL_CHARS = 4000;
+
+/**
+ * 取消的信号时序（ADR-0009 取消一节 / docs/service-supervision.md §4）：
+ * SIGTERM 整组 → 等 3 s → SIGKILL 整组 → 再等 2 s → 确认消失才删临时文件。
+ */
+const CANCEL_TERM_WAIT_MS = 3000;
+const CANCEL_KILL_WAIT_MS = 2000;
+
+/** 进程组消失后等 CLI 的 close 事件（拿退出码与日志）的兜底上限。 */
+const CANCEL_CLOSE_WAIT_MS = 2000;
 
 /** 渲染 CLI 只有这一份实现；与注入的文档根无关，始终指向仓库里的 cli/render.mjs。 */
 const RENDER_CLI = path.join(REPO_ROOT, 'cli/render.mjs');
@@ -616,6 +639,34 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   /** 服务进程级单例渲染任务；进程重启即清空，结束后的报告保留到下一次启动。 */
   let renderTask = null;
 
+  /** 当前任务的进程组控制面（只有在跑的任务才有）；取消、收尾与记录落定都用它。 */
+  let renderRun = null;
+
+  /** 本服务实例的启动时刻：写进监管记录，用于识别「已死的上一代服务」留下的记录。 */
+  const serviceStartedAt = new Date().toISOString();
+
+  /**
+   * 启动对账（ADR-0008）：只做一次，且**在第一个渲染请求被接受之前**必须完成。
+   *
+   * 放在第一次 POST 而不是 listen 之前，是为了不拖慢页面打开；对账本身幂等，
+   * 重复调用共用同一个 promise。
+   */
+  let reconcilePromise = null;
+  function ensureReconciled() {
+    if (reconcilePromise === null) {
+      reconcilePromise = reconcileRuns({
+        root: absoluteRoot,
+        currentServicePid: process.pid,
+        currentServiceStartedAt: serviceStartedAt,
+      }).catch((error) => {
+        // 对账失败不能把服务变成不可用：留下日志，仍允许新任务启动。
+        console.error(`启动对账失败：${error.message}`);
+        return null;
+      });
+    }
+    return reconcilePromise;
+  }
+
   /** GET /api/render：没有任务时明确返回 null；任务字段以服务端内存为唯一事实来源。 */
   function handleGetRender({ sendJson }) {
     sendJson(200, { ok: true, task: renderTask });
@@ -627,15 +678,80 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
    * `--progress` 让 CLI 在 stdout 上逐行发 NDJSON 事件：这里按行解析，只把 stage / progress /
    * report 三类事件应用到一个纯状态模块（editor/render-progress.mjs），非法、未知、重复、
    * 乱序的行一律由模块忽略。进程 close 后才把报告、退出码与终态写回任务；不复制任何渲染逻辑。
+   *
+   * 进程形态（ADR-0008）：`detached: true` 让 CLI 自建进程组（pid === pgid），FFmpeg 继承同组，
+   * 这样「按组终止」既不会连服务一起杀，也能收走 FFmpeg。`--supervised` 是两件事：
+   * 1) CLI 先等 stdin 的一行启动信号再渲染；本函数在**写完监管记录之后**才放行，
+   *    因此「记录先于第一帧」是硬保证（服务在放行前死掉，CLI 读到 EOF 就自行退出）；
+   * 2) CLI 内嵌父进程存活看门狗（服务被 SIGKILL 时整组自杀）。
    */
   function launchRender(task, absoluteProjectPath, absoluteOut) {
+    const runId = newRunId();
+    const recordFile = runRecordPathOf(absoluteRoot, runId);
     const child = spawn(process.execPath, [
       RENDER_CLI,
       '--progress',
+      '--supervised',
       '--project', absoluteProjectPath,
       '--preset', task.preset,
       '--out', absoluteOut,
-    ], { shell: false, cwd: REPO_ROOT });
+    ], {
+      shell: false, cwd: REPO_ROOT, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const pid = child.pid;
+    if (!Number.isInteger(pid) || pid <= 0) {
+      throw new Error('渲染 CLI 启动失败：没有拿到进程 pid');
+    }
+
+    // detached 下 CLI 自己就是组长，pid 即 pgid；临时成片名里的 pid 与它一致。
+    const pgid = pid;
+    const tempPath = tempOutputPath(absoluteOut, pgid);
+    const startedAt = new Date().toISOString();
+    const run = {
+      task,
+      child,
+      runId,
+      pgid,
+      tempPath,
+      recordFile,
+      settled: false,
+      closed: new Promise((resolve) => {
+        child.once('close', (code, signal) => resolve({ code, signal }));
+        child.once('error', () => resolve({ code: null, signal: null }));
+      }),
+    };
+    task.runId = runId;
+    task.pgid = pgid;
+
+    // 记录必须在这一刻同步落盘：202 与新任务的第一帧都排在它之后。
+    try {
+      writeRunRecord(recordFile, {
+        version: RUN_RECORD_VERSION,
+        runId,
+        phase: 'running',
+        servicePid: process.pid,
+        serviceStartedAt,
+        cliPid: pid,
+        pgid,
+        startedAt,
+        // 对账时的命令行标识：组长命令行必须包含它（这里是 CLI 的绝对路径）。
+        commandMatch: RENDER_CLI,
+        projectPath: absoluteProjectPath,
+        preset: task.preset,
+        targetPath: absoluteOut,
+        tempPath,
+      });
+    } catch (error) {
+      try { process.kill(-pgid, 'SIGKILL'); } catch { /* 组已经空了 */ }
+      throw new Error(`渲染监管记录写入失败：${error.message}（${recordFile}）`);
+    }
+
+    renderRun = run;
+
+    // 放行：CLI 收到这一行才开始校验与渲染；服务在放行前死掉时 stdin 直接 EOF，CLI 自行退出。
+    child.stdin.on('error', () => { /* CLI 退出后写管道失败属正常收尾 */ });
+    child.stdin.end('\n');
 
     let stdoutBuffer = '';
     let stderr = '';
@@ -659,7 +775,19 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
 
-    function settle(exitCode, fallbackError) {
+    /** stderr 尾部：终态要能诊断「为什么停的」，但不必把整段日志塞进任务快照。 */
+    const stderrTail = () => stderr.trim().slice(-STDERR_TAIL_CHARS);
+
+    /** 落定监管记录；失败只写日志，不影响任务状态（记录是诊断资产，不是正确性依赖）。 */
+    function writeRunPhase(phase, patch = {}) {
+      try {
+        updateRunRecord(recordFile, { phase, ...patch });
+      } catch (error) {
+        console.error(`渲染监管记录落定失败（${phase}）：${error.message}（${recordFile}）`);
+      }
+    }
+
+    function settle(exitCode, fallbackError, signal = null) {
       // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则模块会忽略。
       if (stdoutBuffer.trim() !== '') {
         applyLine(stdoutBuffer);
@@ -668,10 +796,22 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
       task.exitCode = exitCode;
       task.finishedAt = new Date().toISOString();
+      task.logs = stderrTail();
+      task.lastProgress = { ...task.progress };
+
+      // 取消进行中：终态只能由取消流程在「确认进程组退出 + 清理完成」后落定（ADR-0009 取消一节）。
+      // 这里保留退出码、日志与最后进度，但绝不改 status、也不落记录终态。
+      if (task.cancelRequestedAt !== undefined) {
+        task.progress = settleProgress(task, 'failure').progress;
+        task.report = [task.report, stderr.trim()].filter(Boolean).join('\n');
+        return;
+      }
+
       if (exitCode === 0) {
         // 成功：百分比 100 只在这里落定（CLI 已完成成片检查与报告），报告来自 report 事件。
         task.progress = settleProgress(task, 'success').progress;
         task.status = 'success';
+        writeRunPhase('finished', { exit: { code: 0, signal }, finishedAt: task.finishedAt });
         return;
       }
 
@@ -680,13 +820,145 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       task.report = [task.report, stderr.trim()].filter(Boolean).join('\n');
       task.status = 'failure';
       task.error = fallbackError || stderr.trim() || `渲染 CLI 以退出码 ${exitCode} 结束`;
+      writeRunPhase('failed', { exit: { code: exitCode, signal }, finishedAt: task.finishedAt });
     }
 
-    child.on('error', (error) => settle(null, `渲染 CLI 启动失败：${error.message}`));
-    child.on('close', (code) => {
-      // 启动失败时 error 会先落定一次，紧随其后的 close 不再覆盖结果。
-      if (task.status === 'running') settle(code, '');
+    run.settle = settle;
+    run.stderrTail = stderrTail;
+    run.writeRunPhase = writeRunPhase;
+
+    child.on('error', (error) => {
+      if (run.settled) return;
+      run.settled = true;
+      settle(null, `渲染 CLI 启动失败：${error.message}`);
     });
+    child.on('close', (code, signal) => {
+      // 启动失败时 error 会先落定一次，紧随其后的 close 不再覆盖结果。
+      if (run.settled) return;
+      run.settled = true;
+      settle(code, '', signal);
+    });
+  }
+
+  /**
+   * 取消一个正在跑的渲染（后台执行，HTTP 只返回当前快照）。
+   *
+   * 顺序是硬要求：`SIGTERM` 整组（给 CLI 落取消状态的机会）→ 等 ≤ 3 s → 仍未消失则 `SIGKILL`
+   * 整组 → 再等 ≤ 2 s → **确认整组消失** → 删本次临时成片 → 才把任务置 `canceled`。
+   * 任一步没达成都不进 `canceled`：清理失败进 `failure` 并写明原因，进程杀不掉也进 `failure`，
+   * 都不删临时文件、不谎报取消完成（ADR-0009、Q32）。
+   */
+  async function finishCancel(run) {
+    const { task, pgid } = run;
+
+    const term = signalGroup(pgid, 'SIGTERM');
+    let clearedMs = term.alreadyGone === true ? 0 : await waitGroupGone(pgid, CANCEL_TERM_WAIT_MS);
+    let forcedKill = false;
+    if (clearedMs === null) {
+      forcedKill = true;
+      signalGroup(pgid, 'SIGKILL');
+      clearedMs = await waitGroupGone(pgid, CANCEL_KILL_WAIT_MS);
+    }
+
+    // 整组消失后 close 一般紧随其后；给 2 s 兜底，避免状态永远卡在 running。
+    if (!run.settled) await Promise.race([run.closed, sleep(CANCEL_CLOSE_WAIT_MS)]);
+
+    // 取消请求与正常收尾撞车：CLI 已经以退出码 0 结束（成片已 rename、临时文件已消失），
+    // 这时如实报成功，不能把一次正常完成谎报成取消。
+    if (task.exitCode === 0) {
+      task.status = 'success';
+      task.finishedAt = task.finishedAt ?? new Date().toISOString();
+      task.progress = settleProgress(task, 'success').progress;
+      task.lastProgress = { ...task.progress };
+      run.writeRunPhase('finished', {
+        exit: { code: 0, signal: null },
+        finishedAt: task.finishedAt,
+        cancel: { requestedAt: task.cancelRequestedAt, lostRaceToSuccess: true },
+      });
+      return;
+    }
+
+    const settleFacts = {
+      finishedAt: task.finishedAt ?? new Date().toISOString(),
+      exit: { code: task.exitCode ?? null, signal: forcedKill ? 'SIGKILL' : 'SIGTERM' },
+      cancel: {
+        requestedAt: task.cancelRequestedAt,
+        termSent: term.ok,
+        alreadyGone: term.alreadyGone === true,
+        forcedKill,
+        forcedKillWaitMs: CANCEL_KILL_WAIT_MS,
+        clearedAfterMs: clearedMs,
+      },
+    };
+
+    if (clearedMs === null) {
+      task.status = 'failure';
+      task.finishedAt = settleFacts.finishedAt;
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = `取消失败：渲染进程组 ${pgid} 在 SIGTERM（${CANCEL_TERM_WAIT_MS} ms）与 `
+        + `SIGKILL（${CANCEL_KILL_WAIT_MS} ms）之后仍未退出，临时产物未清理，需人工处理：${run.tempPath}`;
+      run.writeRunPhase('cleanup-failed', settleFacts);
+      return;
+    }
+
+    // 只删本次临时成片：与目标成片同路径时 `discardTempOutput` 会拒绝，绝不误删已有成片。
+    const cleanup = discardTempOutput({ tempPath: run.tempPath, outputPath: task.out });
+    if (cleanup.error !== null) {
+      task.status = 'failure';
+      task.finishedAt = settleFacts.finishedAt;
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = `渲染进程已终止，但临时产物清理失败：${cleanup.error.message}（${run.tempPath}）`;
+      run.writeRunPhase('cleanup-failed', {
+        ...settleFacts,
+        cleanup: { removed: false, reason: cleanup.error.message, path: run.tempPath },
+      });
+      return;
+    }
+
+    task.status = 'canceled';
+    task.canceledAt = new Date().toISOString();
+    task.finishedAt = settleFacts.finishedAt;
+    // 取消不是成功：百分比保持取消那一刻的值（绝不补到 100）。
+    task.progress = settleProgress(task, 'failure').progress;
+    task.lastProgress = task.lastProgress ?? { ...task.progress };
+    run.writeRunPhase('aborted', {
+      ...settleFacts,
+      canceledAt: task.canceledAt,
+      cleanup: { removed: cleanup.removed, path: run.tempPath },
+    });
+  }
+
+  /**
+   * POST /api/render/cancel：无请求体。
+   *
+   * 幂等是这一层的全部难点：没任务 / 已终态 / 已在取消中，都只返回当前快照，
+   * **不投递任何信号、不推进状态**。真正的终止在后台按 `finishCancel` 的顺序执行。
+   */
+  function handlePostRenderCancel({ sendJson }) {
+    const task = renderTask;
+    if (task === null || task.status !== 'running' || task.cancelRequestedAt !== undefined) {
+      sendJson(200, { ok: true, task });
+      return;
+    }
+
+    task.cancelRequestedAt = new Date().toISOString();
+    const run = renderRun;
+    if (run === null || run.task !== task) {
+      // 理论不可达：running 却没握住进程组句柄。绝不谎报取消，直接给可诊断的失败。
+      task.status = 'failure';
+      task.finishedAt = new Date().toISOString();
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = '取消失败：找不到当前任务的进程组记录，请人工检查是否仍有渲染进程在写文件';
+      sendJson(200, { ok: true, task });
+      return;
+    }
+
+    run.cancelPromise = finishCancel(run).catch((error) => {
+      task.status = 'failure';
+      task.finishedAt = task.finishedAt ?? new Date().toISOString();
+      task.error = `取消失败：${error.message}`;
+    });
+    sendJson(200, { ok: true, task });
   }
 
   /**
@@ -705,6 +977,10 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       sendErrors(422, undefined, ['请求体必须是 JSON 对象']);
       return;
     }
+
+    // 启动对账必须先于任何新任务被接受：上一代服务留下的进程组还在写同一个目录时，
+    // 开一个新渲染只会让两份临时文件互相踩（ADR-0008）。对账幂等，这里只会真正执行一次。
+    await ensureReconciled();
 
     // 已有 running 任务：直接 409 并带回当前任务；校验非法与否都不重要。
     if (renderTask !== null && renderTask.status === 'running') {
@@ -779,14 +1055,14 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         progress: snapshot.progress,
         report: snapshot.report,
       });
-      const accepted = { ...task };
       try {
         launchRender(task, resolved.absolutePath, out.absolutePath);
       } catch (error) {
         renderTask = previousTask;
         throw error;
       }
-      sendJson(202, { ok: true, task: accepted });
+      // 快照在 launchRender 之后取：runId / pgid 必须出现在 202 响应里（取消与诊断都要用）。
+      sendJson(202, { ok: true, task: { ...task } });
     } catch (error) {
       renderTask = previousTask;
       throw error;
@@ -831,6 +1107,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
           assetRoots, realRoots, absoluteRoot,
           url.searchParams.get('path'), url.searchParams.get('project'), responder,
         );
+        return;
+      }
+
+      if (url.pathname === '/api/render/cancel') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        handlePostRenderCancel(responder);
         return;
       }
 

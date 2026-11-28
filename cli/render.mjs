@@ -33,6 +33,7 @@ import {
   verifyRenderedOutput,
 } from './output-file.mjs';
 import { StageError, runExportValidation } from './validate-pipeline.mjs';
+import { awaitStartSignal, startParentWatchdog } from './supervision.mjs';
 import { createHudRenderer } from '../core/hud-core.mjs';
 import { formatFadeSummary } from '../shared/fade.js';
 import { motionAtFrame } from '../data/interpolate.mjs';
@@ -61,6 +62,9 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
                      --dry-run 三个阶段的 stage / progress / report 照发；--validate-only 与
                      --at-frame 没有渲染阶段，只发 preparing + report。失败时不发 report 事件，
                      错误全文只走 stderr，退出码不变。
+  --supervised       编辑器服务专用（ADR-0008）：先等 stdin 的一行启动信号再开始渲染
+                     （服务写完监管记录才发这一行；stdin 提前关闭则什么都不做），并在启动后
+                     监视父进程存活，父进程消失时 SIGKILL 自己所在的整个进程组。
   -h, --help         显示本帮助
 
 导出前校验顺序：配置 Schema → 联合校验（全部目标预设）→ 字体与资源 →
@@ -607,15 +611,35 @@ async function main(argv) {
   // 进度协议在参数解析之后才建立：解析阶段的用法错误走 stderr + 退出码 2，stdout 保持为空。
   const progress = createProgressEmitter({ enabled: args.progress === true });
 
-  if (args.dryRun) {
-    return dryRun({ args, loaded, progress });
+  // 受管启动（编辑器服务）：先等启动信号，再武装看门狗。信号必须在任何渲染动作之前拿到——
+  // 服务要先落盘监管记录，才允许这里产出第一帧（ADR-0008）。
+  let watchdog = null;
+  if (args.supervised) {
+    const gate = await awaitStartSignal();
+    if (!gate.ok) {
+      process.stderr.write(
+        `错误：未开始渲染：${gate.reason}（--supervised 需要父进程先发启动信号）\n`,
+      );
+      return EXIT_CONFIG_ERROR;
+    }
+    watchdog = startParentWatchdog();
+    if (!watchdog.armed) process.stderr.write(`提示：${watchdog.reason}\n`);
   }
 
-  if (args.validateOnly || args.atFrame !== undefined) {
-    return inspectOnly({ args, loaded, progress });
-  }
+  try {
+    if (args.dryRun) {
+      return await dryRun({ args, loaded, progress });
+    }
 
-  return renderVideo({ args, loaded, progress });
+    if (args.validateOnly || args.atFrame !== undefined) {
+      return inspectOnly({ args, loaded, progress });
+    }
+
+    return await renderVideo({ args, loaded, progress });
+  } finally {
+    // 看门狗不延长进程寿命：正常收尾时主动停表。
+    watchdog?.stop();
+  }
 }
 
 /**

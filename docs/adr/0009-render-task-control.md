@@ -26,12 +26,15 @@ status: accepted
 
 `GET /api/render`（以及 `POST /api/render` 的 202 响应与 409 响应里的 `task`）返回同一份任务对象：
 
-- `status: "running" | "success" | "failure"`（取消见票 06）；
+- `status: "running" | "success" | "failure" | "canceled"`；
 - `stage: "preparing" | "rendering" | "finalizing"`，新任务从 `preparing` 起步；
 - `progress: { frame: number|null, totalFrames: number|null, percent: number|null }`；
-- `startedAt`、`finishedAt`（进行中为 `undefined`）、`exitCode`、`report`、失败时的 `error`。
+- `startedAt`、`finishedAt`（进行中为 `undefined`）、`exitCode`、`report`、失败时的 `error`；
+- `runId`、`pgid`：本次任务的服务端 id 与渲染 CLI 的进程组 id（取消、诊断与落盘记录都用它定位）；
+- 取消相关：`cancelRequestedAt`（收到取消请求的时刻，此时 status 仍是 `running`）、`canceledAt`（确认退出并清理完成后的终态时刻）；
+- 终态快照：`lastProgress`（最后一帧进度副本）、`logs`（stderr 尾部，取消与失败时用来解释「为什么停的」）。
 
-状态机只有一条主路径：`running → success | failure`。任务结束后的报告与退出码保留到下一次启动；服务重启即清空（状态只在进程内存里）。
+状态机：`running → success | failure | canceled`。任务结束后的报告与退出码保留到下一次启动；服务重启即清空（状态只在进程内存里），但监管记录留在 `out/.render-state/runs/` 供对账。
 
 ## 进度单调与 100% 条件
 
@@ -45,9 +48,36 @@ status: accepted
 
 编辑器不在浏览器里推算进度：启动后立即显示 `POST` 返回的任务快照，随后每 1 s `GET /api/render`，刷新、重开标签、第二个标签都读同一份服务端内存状态。已有 `running` 任务时新的 `POST` 在解析 JSON 之后、任何校验之前直接 **409** 并带回当前任务，不排队、不占用新槽位。任务只存在于服务进程内存，重启后 `GET` 返回 `task: null`。
 
-## 取消（占位）
+## 取消
 
-取消走 `POST /api/render/cancel`，幂等；进程组监管与临时产物清理见 ADR-0008。终态 `canceled`、杀进程组与「永不误删已有成片」的细节**见票 06 补充**，本 ADR 不预定其实现。
+`POST /api/render/cancel`（无请求体）是唯一的取消入口，幂等；进程组形态、落盘记录与「确认消失才删文件」的守卫见 ADR-0008 与 `docs/service-supervision.md`。
+
+**状态机**在 `running → success | failure` 之外增加 `running → canceled`，且 `canceled` 只有一个入口条件：
+
+```
+running --(用户取消)--> running（已记 cancelRequestedAt，仍在跑）
+                        --SIGTERM(-pgid) --等 ≤ 3 s--> 
+                        --(仍在) SIGKILL(-pgid) --等 ≤ 2 s-->
+                        --确认 kill(-pgid, 0) 失败--> 删本次临时成片 --> canceled
+```
+
+- **信号顺序**：先 `SIGTERM` 整组（CLI 有机会中止 FFmpeg、删临时成片），3 s 内整组没消失才 `SIGKILL` 整组，再等 2 s；两次等待都用 `kill(-pgid, 0)` 轮询确认，不看 CLI 的退出码自述。
+- **终态条件**：只有「整组确认退出 + 临时产物清理完成」之后才置 `canceled`，同时写 `canceledAt`、`finishedAt`，并把 `progress` 停在取消那一刻的值（绝不补到 100）。`lastProgress` 保留最后一帧快照，`logs` 保留 stderr 尾部。
+- **清理失败 / 杀不掉不谎报**：进程组在两次等待后仍存在，或临时文件删不掉（例如路径被目录占用），任务进 `failure`，`error` 写明「渲染进程已终止，但临时产物清理失败：…」或「…仍未退出，需人工处理」，并保留现场（临时产物、记录文件、最后进度、日志）。记录相应写 `cleanup-failed`，不写 `aborted`。
+- **幂等**：任务不存在、已终态、取消已在进行中，一律 `200` + 当前快照，**不投递任何信号、不推进状态**；`canceledAt` 与最后进度不因重复点击而变化。
+- **已有成片一个字节都不动**：取消只删本次临时成片（`.<目标名>.partial-<pid>`，与目标同目录），目标成片只在 CLI 正常完成并 `rename` 时才被替换。清理函数在「临时路径 == 目标路径」时直接拒绝。
+- **独占槽位**：`canceled` / `failure` 都是终态，取消完成后即可接受新的 `POST /api/render`，不排队。
+
+落盘记录与任务状态的对应关系：`canceled → aborted`、清理失败 → `cleanup-failed`、正常完成 → `finished`、其他失败 → `failed`。记录文件保留在 `out/.render-state/runs/`，供事后核对进程组与临时文件名。
+
+## 受管启动（进程组前提）
+
+服务以 `spawn(process.execPath, [cli/render.mjs, '--progress', '--supervised', …], { detached: true, shell: false })` 启动 CLI：CLI 自建进程组（`pid === pgid`），FFmpeg 继承同组。`--supervised` 做两件事：先等 stdin 的一行启动信号（服务写完监管记录才放行，因此「记录先于第一帧」是硬保证；服务在放行前死掉时 stdin EOF，CLI 什么都不做就退出），随后每 200 ms 检查父进程存活，父进程消失即 `SIGKILL` 整组。不传 `--supervised` 时 CLI 行为与以前完全一致。
+
+## 启动对账
+
+服务在处理**第一个** `POST /api/render` 之前完成一次对账（幂等，只跑一次）：扫 `out/.render-state/runs/*.json`，跳过终态记录与「服务进程仍存活」的记录；对仍在的进程组做三重身份核对（组长 pid 存活且 `pid === pgid`、组长启动时刻与记录相差 ≤ 3 s、组长命令行包含记录里的 `commandMatch`），全部通过才 `SIGKILL` 整组；确认整组消失后才删记录里的临时文件。核对不通过或组杀不掉 → 记录写 `cleanup-failed` 并保留现场，绝不误杀、绝不谎报。实现见 `editor/render-reconcile.mjs` 与 `editor/proc-inspect.mjs`（`ps` 取不到身份时退回 macOS libproc；两条都拿不到就按 §5 第 5 步退化为不杀）。
+
 
 ## 后果与验收
 

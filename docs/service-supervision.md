@@ -64,10 +64,13 @@ out/.render-state/runs/<runId>.json
 | `startedAt` | ISO 8601 | CLI 启动时刻；对账时的身份核对基准 |
 | `cliPid` | number | CLI pid（= 组长 pid） |
 | `pgid` | number | 进程组 id，必须等于 `cliPid` |
+| `commandMatch` | string | 对账时组长命令行必须包含的字符串（服务写入 CLI 的绝对路径） |
 | `projectPath` / `preset` | string | 本次渲染的输入，仅用于诊断展示 |
 | `targetPath` | string | 目标成片绝对路径 |
 | `tempPath` | string | 本次临时成片绝对路径（同目录、同名加后缀） |
 | `exit` / `finishedAt` | object / ISO | CLI 正常收尾时写入 |
+| `cancel` / `canceledAt` | object / ISO | 取消时写入：信号顺序、是否强制 SIGKILL、整组消失耗时 |
+| `cleanup` | object | 临时产物清理结果（删除成功 / 失败原因与路径） |
 | `reconcile` | object | 对账动作与证据（见 §5.3），只由对账写入 |
 
 写入时机：spawn CLI **之后、把输出路径交给 FFmpeg 之前**（顺序：先拿 pid → 写记录 → 渲染继续）；
@@ -89,9 +92,11 @@ CLI 结束、成片校验与 `rename` 完成后改成 `finished` 或 `failed`。
 | 场景 | 顺序 | 说明 |
 | --- | --- | --- |
 | 正常完成 | CLI 退出码 0 → 输出检查（存在、非空、ffprobe 规格）→ 报告生成 → `rename` → 记录 `finished` | 已有成片在新成片成功前不被覆盖 |
-| 用户取消（票 06） | `SIGTERM` 整组 → 等 ≤ 5 s → `SIGKILL` 整组 → 确认 `kill(-pgid,0)` 失败 → 删本次临时文件 → 记录 `aborted` / 任务 `canceled` | 与 §5 共用同一套「确认消失才删文件」 |
+| 用户取消（票 06） | `SIGTERM` 整组 → 等 ≤ 3 s → `SIGKILL` 整组 → 再等 ≤ 2 s → 确认 `kill(-pgid,0)` 失败 → 删本次临时文件 → 记录 `aborted` / 任务 `canceled` | 与 §5 共用同一套「确认消失才删文件」；清理失败或组杀不掉 → 记录 `cleanup-failed`、任务 `failure`，保留现场 |
 | 服务被 `SIGKILL`（异常退出） | CLI 轮询发现父进程消失 → 先落看门狗诊断 → `SIGKILL` `-pgid`（不 graceful：服务已死，没人能落报告） | 记录会停在 `running`，由重启对账收尾 |
 | 服务重启 | 启动对账（§5）→ 再接受新任务 | 对账必须在 `POST /api/render` 能成功之前完成 |
+
+写入时机（票 06 落地）：服务 `spawn(..., { detached: true })` 拿到 `pid` 后**同步**写记录并 `rename`，再给 CLI 的 `--supervised` 启动信号（stdin 一行）；CLI 收到信号才开始校验与渲染，因此「记录先于第一帧」是硬保证，服务在放行前死掉时 CLI 读到 EOF 自行退出。
 
 服务端自身**不注册** `process.on('exit')` 作为兜底；可以有日志类钩子，但正确性不得依赖它。
 
@@ -100,13 +105,13 @@ CLI 结束、成片校验与 `rename` 完成后改成 `finished` 或 `failed`。
 服务进程启动、开始监听 HTTP 之前执行一次（同步或 await 完成）：
 
 1. 列 `out/.render-state/runs/*.json`；不是合法 JSON 的记录跳过并在日志里写明文件名与错误。
-2. `phase` 已是 `finished` / `aborted` / `reconciled` → 跳过（不再代表有进程在跑）。
+2. `phase` 已是 `finished` / `failed` / `aborted` / `reconciled` / `cleanup-failed` → 跳过（不再代表有进程在跑；`cleanup-failed` 是「已查清、等人工」的结论，重复对账只会擦掉现场）。
 3. `servicePid` 仍存活，或等于当前服务 pid → 跳过（那是另一个仍在运行的服务实例的记录）。
 4. 进程组已不存在（`kill(-pgid, 0)` 抛 `ESRCH`）：不必杀进程，直接进入第 6 步删临时文件。
 5. 进程组仍存在：先做**身份核对**，全部通过才 `SIGKILL` `-pgid`：
    - 组内存在 `pid === pgid` 的组长；
-   - 组长启动时刻与记录 `startedAt` 相差 ≤ 3 s（`ps -o lstart= -p <pid>`；本 spike 用 libproc）；
-   - 组长命令行包含 `cli/render.mjs`（防御性二次确认）；
+   - 组长启动时刻与记录 `startedAt` 相差 ≤ 3 s（`ps -o lstart= -p <pid>`；取不到时退回 macOS libproc）；
+   - 组长命令行包含记录里的 `commandMatch`（服务写入 CLI 的绝对路径，防御性二次确认）；
    - 任一项不通过 → 判为 pid/pgid 复用，**不动这组进程**，记录写 `cleanup-failed` 并保留现场。
    杀完轮询 `kill(-pgid, 0)` 直到失败，最多 5 s。
 6. 组确认消失后才删 `tempPath`（同时满足 §3.3 命名规则）；删失败也写进记录，不影响其余流程。
@@ -117,7 +122,8 @@ CLI 结束、成片校验与 `rename` 完成后改成 `finished` 或 `failed`。
    （它可能还在被写）。
 
 记录保留：`reconciled` / `finished` 的记录可以按时间保留最近 N 条（建议 50）后清理；
-`cleanup-failed` 一律保留，直到人工确认。
+`cleanup-failed` 一律保留，直到人工确认。实现（票 06）：每次对账结束时回收最旧的已收尾记录、
+只保留最近 50 条；`cleanup-failed`、`running`、解析不了的记录都不在回收范围。
 
 ### 5.1 什么算成功
 
@@ -137,6 +143,11 @@ CLI 结束、成片校验与 `rename` 完成后改成 `finished` 或 `failed`。
 
 - 机器休眠 / 换用户会话不在验证范围；看门狗依赖 `process.ppid` 变化与 `kill(ppid, 0)`，在 launchd
   重新收养时立即生效。
-- `pgid` 复用防护依赖 `ps`（正常用户会话可用）。沙箱 / 受限环境取不到启动时刻时，按 §5 第 5 步
-  退化为「不杀、标记 `cleanup-failed`」，宁可留一个可诊断的孤儿，也不误杀无关进程。
+- `pgid` 复用防护依赖 `ps`（正常用户会话可用）。沙箱 / 受限环境取不到启动时刻时，
+  按 §5 第 5 步退化为「不杀、标记 `cleanup-failed`」，宁可留一个可诊断的孤儿，也不误杀无关进程。
+  票 06 的实现（`editor/proc-inspect.mjs`）在 `ps` 被策略拒绝时退回 `python3` + macOS
+  libproc / `kern.procargs2`（取 pid / pgid / 启动时刻 / 完整 argv）；两条都不可用才退化。
+- 实现位置（票 06）：记录读写 `editor/render-runs.mjs`、进程组探测与身份核对
+  `editor/proc-inspect.mjs`、启动对账 `editor/render-reconcile.mjs`、CLI 侧
+  `cli/supervision.mjs`（`--supervised` 启动信号 + 看门狗）。
 - Windows 未验证；若将来支持，`detached` 与信号语义需另行定案。

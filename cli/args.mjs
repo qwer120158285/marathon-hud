@@ -32,6 +32,8 @@ const BOOLEAN_FLAGS = new Map([
   ['--validate-only', 'validateOnly'],
   ['--dry-run', 'dryRun'],
   ['--progress', 'progress'],
+  // 受管启动（编辑器服务专用）：等 stdin 的一行启动信号，再启用父进程存活看门狗（ADR-0008）。
+  ['--supervised', 'supervised'],
   ['-h', 'help'],
   ['--help', 'help'],
 ]);
@@ -51,10 +53,13 @@ export const WEATHER_VALUE_FLAGS = Object.freeze({
  * 解析命令行参数。
  * @param {string[]} argv 不含 node 与脚本路径的参数数组
  * @returns {{ project?: string, preset?: string, out?: string, atFrame?: number,
- *             dryRun: boolean, validateOnly: boolean, progress: boolean, help: boolean }}
+ *             dryRun: boolean, validateOnly: boolean, progress: boolean, supervised: boolean,
+ *             help: boolean }}
  */
 export function parseArgs(argv) {
-  const args = { dryRun: false, validateOnly: false, progress: false, help: false };
+  const args = {
+    dryRun: false, validateOnly: false, progress: false, supervised: false, help: false,
+  };
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
