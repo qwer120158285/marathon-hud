@@ -63,3 +63,68 @@
    「数字动、条不动」，见 A1）。
 
 两个 HUD 组件若要共享"当前位置"，共享的是这份 `metrics` 快照，而不是各自保存的状态。
+
+## 唯一计算顺序与核心 / 适配器职责（ADR-0007）
+
+正式渲染与浏览器预览都必须经过同一个共享 HUD 核心 `core/hud-core.mjs`。该核心位于
+`shared/` 之上（它可以 import `data/interpolate.mjs`），但依然只使用纯模块、由适配层注入
+`createCanvas`，不碰 `node:*`、FFmpeg、HTTP 或文件 IO。
+
+固定顺序只有一处定义：
+
+```
+帧号 → 时间轴映射（frameTimeMs / motionAt） → HUD 有效区间判断
+     → 淡入淡出 alpha → HUD 合成（drawFrame）
+```
+
+### `createHudRenderer` 的职责
+
+| 输入 | 说明 |
+| --- | --- |
+| `preset` / `components` | 画布预设与布局 |
+| `motion` / `fps` / `alignmentOffsetMs` | 有时间轴时按帧号取运动指标 |
+| `metrics` | 没有时间轴的浏览器预览用的静态层参考帧 |
+| `activity` / `weatherSnapshot` / `timezone` | 静态覆盖数据 |
+| `fade` | 淡入淡出参数（工程配置的 `fade`，两端开关 + 毫秒）；未传时按 `shared/fade.js` 的默认值，两端关闭、alpha 恒 1 |
+| `createCanvas` | 适配层注入的画布工厂 |
+
+核心在构造时预绘一次静态层，之后复用同一张输出画布，对外提供两个方法：
+
+- `renderFrame(frame)`：按上面的固定顺序返回 `{ frame, timeMs, metrics, active, alpha, canvas }`；
+  CLI 帧循环只用它，不再自己算时间轴或调用 `drawFrame`。
+- `renderMetrics(metrics)`：只做「合成一帧 HUD」，不经过帧号映射；浏览器编辑器没有播放时间轴，
+  用它把当前示意指标画出来。`renderFrame` 内部复用它，所以绘制规则与 alpha 合成只有一处实现。
+
+alpha 规则：区间外输出全透明帧（`clearRect` 后不画）；`alpha === 1` 直接画到复用画布；
+`0 < alpha < 1` 先画到内部分层画布，再用 `globalAlpha` 整体合成到输出画布——不把 `globalAlpha`
+加在每次 draw 上，否则文字与底板会叠加两次 alpha。
+
+### HUD 有效区间与淡入淡出的归属
+
+**HUD 有效区间**判断与**淡入淡出** alpha 属于**时间驱动路径**：只有按帧号枚举、每一帧都对应一个
+运动时刻的渲染链路（CLI 正式渲染、抽帧预览）才有「这一时刻是否落在区间内」可判断，所以规则只在
+`core/hud-core.mjs` 的 `renderFrame` 里执行一次。
+
+**区间边界的唯一定义**是 `shared/fade.js` 的 `isWithinHudInterval({ timeMs, interval })`：闭区间，
+首末采样点本身算区间内，`interval === null`（无时间轴）视为始终有效。核心的 `active` 与
+`fadeAlphaAt` 都调用它，任何一处都不得再自己写 `>= && <=`——否则「区间内」与「alpha 非 0」会出现
+两套口径。
+
+浏览器编辑预览不走这条路径：编辑器没有播放时间轴，它展示的是「当前示意指标」的**静态一帧**——
+使用者在编辑器里确认的是布局与配色，而不是某个时刻的合成结果。因此 `renderMetrics` 只做合成，
+**不判断 HUD 有效区间**、也不计算淡入淡出 alpha（`metrics` 模式下 `createHudRenderer` 的 `interval`
+恒为 `null`）：若把区间规则塞进 `renderMetrics`，编辑器必须凭空造一个运动时刻才能出图，得出的
+透明度与任何真实帧都无关，反而会让使用者以为区间配置有问题。
+
+两条路径共用同一份 `drawFrame` 绘制与同一份 alpha 合成实现，因此区间与淡入淡出接入后不会出现
+「编辑器看到的和成片不一样」的绘制差异；区别只在「画哪一刻」这一步。等编辑器有了播放时间轴
+（spec #30 未纳入 v1），预览直接改用 `renderFrame`，规则无需第二遍实现。
+
+### 适配器职责
+
+- **CLI**：`cli/frame-loop.mjs` 枚举帧号、向核心取 RGBA、处理 sink 背压；`cli/render.mjs`
+  构造核心，静态层由核心内部 `prepareStatic` 完成。
+- **浏览器**：`editor/editor.js` 用同一个 `createHudRenderer` 的 `renderMetrics` 生成预览帧；
+  `editor/preview.js` 仍只提供 `createCanvas` / `registerFonts`，不出现坐标或排版计算。
+- 任何适配器都不得重新实现时间轴映射、区间判断、alpha 或绘制规则。
+

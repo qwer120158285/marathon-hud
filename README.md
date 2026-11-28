@@ -81,16 +81,35 @@ npm run editor          # 默认 http://127.0.0.1:8000/
 
 - **布局**：拖动 / Resize / 切换显隐 → 保存。保存前用与 CLI 完全相同的 Schema 与联合校验
   （全部 `targetPresets`）检查，越界或非法字段会被拒绝并列出预设、组件与越界量，磁盘文件保持不变。
+- **淡入淡出**：渲染面板里的「淡入 / 淡出」开关与毫秒输入（默认关闭、2000 ms、线性 alpha）。
+  只改变 HUD 的透明度，源视频画面不变；任一端超过 HUD 有效区间一半时出片按半区间截断，
+  渲染报告会写实际生效时长，命令行同时以「提示：」写 stderr。
 - **素材**面板：从「授权根目录」开始浏览视频或 TCX 文件，点选后服务端只读探测规格并把路径与探测值
   写回当前项目，沿用上面的保存流程落盘（探测失败则保留原配置）。默认只授权仓库根；要用仓库之外的
   素材，启动时用可重复的 `--allow-root` 显式声明，目录在启动时解析为真实路径，越权（含符号链接逃逸）
   一律 403 拒绝。
 - **渲染**面板：目标预设从项目的 `targetPresets` 里选，输出路径默认取配置的 `output.path`、可覆盖，
-  解析后必须落在仓库目录内（含 `..` 但最终仍在仓库内可接受）。点「开始渲染」后显示「总体进度 +
-  当前阶段」（HUD 帧生成 / FFmpeg 编码 / 完成）与三态结果、退出码和渲染 CLI 的最终报告；不做实时预览。
-  轮询用的 `GET /api/render` 在运行中会附带可选的 `progress` 快照，任务状态仍是
-  `running` / `success` / `failure` 三态。已有任务在跑时再启动会收到明确拒绝（409），不排队；
-  任务只存在服务进程内存里——刷新页面仍能查到当前或最近一次任务，服务重启则清空。
+  解析后必须落在仓库目录内（含 `..` 但最终仍在仓库内可接受）。点「开始渲染」后，面板就地变成任务状态区：
+  显示当前阶段（准备 / 渲染 / 收尾）、渲染阶段的真实百分比与已用时间，成功后才显示 100%，并保留退出码与
+  渲染 CLI 的最终报告；准备与收尾没有帧进度，不显示伪造百分比。进度来自 CLI 的结构化 NDJSON 事件、
+  由服务端计算并以服务进程内存为唯一事实来源——刷新页面或另开标签都看到同一份状态。
+  已有任务在跑时再启动会收到明确拒绝（409），不排队；服务重启则清空任务。不做实时预览。
+- **暂停 / 恢复渲染**：任务运行中点「暂停渲染」（`POST /api/render/pause`）。服务给整个渲染进程组
+  `SIGSTOP`，**确认组内全部成员进入停止态之后**才把任务标为 `paused`，状态区显示「已暂停（可恢复）、
+  暂停于 …、停在 N%」；点「恢复渲染」（`POST /api/render/resume`）发 `SIGCONT`、确认回到运行态后
+  从原帧继续，不重做已完成工作。暂停期间进度停止不会被判失败；重复点击幂等（不重复发信号、`pausedAt` /
+  `resumedAt` 不变），确认失败返回 500 并保持原状态，绝不谎报已暂停。暂停只在服务端内存里，
+  服务重启即清空。暂停机制的门槛验证见 `docs/pause-validation-product.md`。
+- **取消渲染**：任务运行中点「取消渲染」（`POST /api/render/cancel`）。服务先给整个渲染进程组
+  `SIGTERM`（暂停中的任务先 `SIGCONT` 再 `SIGTERM`，否则停止态进程不处理 `SIGTERM`），
+  3 s 内没退出再 `SIGKILL`，**确认整组退出并删掉本次临时成片之后**才显示「已取消」；
+  期间状态区显示「取消中」，重复点击幂等、不会重复发信号。取消不清进度快照与日志，也**绝不动已有成片**；
+  临时文件删不掉时任务进失败并写明原因与路径，不谎报取消完成。
+- **抽帧预览**：渲染面板里的「抽帧预览」默认 7 张（首帧、尾帧与中间五张，数量可调），
+  只读已保存的 `project.json`；有未保存改动时按钮禁用并提示先保存。预览只处理指定帧，
+  复用与正式渲染完全相同的 HUD 核心与 FFmpeg 合成规则，产物落在 `out/preview/<UTC 时间戳>/`，
+  面板显示缩略图网格、可点开原图。预览与正式渲染共用单例：一方在跑时另一方 409；
+  预览不支持暂停，失败也不会覆盖上一次正式渲染的报告与成片。
 
 素材画幅是否匹配仍由渲染 CLI 的 ffprobe 校验链负责；画幅不符时拒绝导出，缩放 / 裁剪 / 填充需在素材
 准备阶段自行完成（见「准备素材」）。
@@ -136,17 +155,22 @@ node cli/render.mjs --project project.landscape.json --preset bilibili-landscape
 `--out` 覆盖 `output.path`（相对当前目录）；不写时用 `project.json` 里的 `output.path`（相对配置文件目录）。
 输出目录不会自动创建：写不进去就是 FFmpeg 报错、CLI 退出码 3。
 
-排查长素材时再加上可选的进度文件（不影响 stdout 报告与退出码）：
+成片是**原子替换**的：渲染先写同目录的 `.<成片名>.partial-<pid>`，只有 FFmpeg 正常退出、
+输出检查（存在、非空、ffprobe 实测的宽高 / 帧数 / 时长与预期一致）与报告生成全部通过后，
+才用 `rename` 一次性换成目标成片。所以失败、中断（`Ctrl-C` / `SIGTERM`）都只删本次临时文件，
+上一次成功的成片始终完好；报告里出现的路径永远是目标成片，不是临时文件。
+
+排查长素材时还可另开一条文件快照通道（不影响 stdout 报告与退出码，编辑器不用它）：
 
 ```bash
 node cli/render.mjs --project project.json --preset douyin-portrait \
   --out out/portrait.mp4 --progress-file out/portrait.progress.ndjson
 ```
 
-每条 NDJSON 事件都是完整快照：`stage`（`hud-frame` / `ffmpeg-encode` / `done`）、
+每条 NDJSON 都是完整快照：`stage`（`hud-frame` / `ffmpeg-encode` / `done`）、
 `hud.currentFrame` / `hud.totalFrames` / `hud.pct`、`ffmpeg.processedTimeMs` / `ffmpeg.totalTimeMs` /
-`ffmpeg.pct`、`overallPct`。运行中总体进度钳制在 0–99，只有成片真正通过完工校验后才写
-`stage: "done"` / `100`。显式传入的进度文件在渲染后保留；不传则完全不产生该文件。
+`ffmpeg.pct`、`overallPct`。运行中总体进度钳制在 0–99，只有成片通过完工校验后才写
+`stage: "done"` / `100`。显式传入的进度文件渲染后保留；不传则完全不产生该文件。
 
 ### 5. 核对某一帧的运动数据
 
@@ -166,10 +190,52 @@ npm run weather -- --project project.json
 按「活动开始时刻 + 首个有效 GPS」取一次 Open-Meteo 历史归档的小时值，冻结成 `weatherSnapshot`
 写回 `project.json`。渲染期只读这份快照，不联网；手填快照同样能出片。
 
+### 7. 结构化进度（NDJSON，供脚本与服务端消费）
+
+```bash
+node cli/render.mjs --project project.json --preset douyin-portrait --out out/portrait.mp4 --progress
+```
+
+传 `--progress` 后 **stdout 每行一个纯 NDJSON 事件**（无前缀、无缩进），普通日志与提示全部转到 stderr：
+
+```
+{"version":1,"type":"stage","stage":"preparing","at":1764300000000}
+{"version":1,"type":"progress","frame":0,"totalFrames":360}
+{"version":1,"type":"report","text":"校验通过：…"}
+```
+
+- 阶段固定三选一：`preparing`（Schema / 联合校验 / 源视频探测 / 字体与静态层）、
+  `rendering`（帧循环）、`finalizing`（合成器退出、输出检查与报告落定），进入阶段时各发一次。
+- `progress.frame` 从 0 起连续、单调，只报「已经画完并交给 sink」的帧，`totalFrames` 与报告里的帧数一致。
+- 成功时最后是 `report` 事件，`text` 就是不带 `--progress` 时打印的同一份文本报告；失败时**不发**
+  `report`，错误全文只在 stderr，退出码不变。
+- `--dry-run` 三个阶段照发；`--validate-only` / `--at-frame` 没有渲染阶段，只发 `preparing` 与 `report`。
+
+不传 `--progress` 时 stdout 仍然只有最终文本报告，脚本无需改动。
+
+`--supervised` 是编辑器服务专用的受管启动开关（ADR-0008）：CLI 先等 stdin 的一行启动信号再开始，
+并在父进程消失时 `SIGKILL` 自己所在的整个进程组（连 FFmpeg）。服务在写完 `out/.render-state/runs/<runId>.json`
+监管记录之后才发启动信号，因此「记录先于第一帧」；服务在放行前崩溃时 stdin 直接 EOF，CLI 什么都不做就退出。
+不传这个开关时 CLI 行为与以前完全一致（人在终端里跑不会因为关掉终端而被整组杀）。
+
+### 8. 抽帧预览（PNG，不写正式成片）
+
+```bash
+node cli/render.mjs --project project.json --preset douyin-portrait --preview --preview-frames 7
+```
+
+- `--preview` 与 `--out` 互斥：预览只读 `project.json`，不写正式成片、不产生临时成片、不触发原子替换。
+- 默认 7 张：首帧、尾帧与中间五张按视频时间均匀分布；总帧数不足时不重复。数量只作本次请求参数，不写入配置。
+- 每帧都调用与正式渲染相同的共享 HUD 核心；定位用 `[0:v]fps=<fps>` 后的 `select=eq(n\,<frame>)`，
+  禁止 `-ss` 近似 seek。每帧单独一次 FFmpeg，只处理指定帧，不做完整编码。
+- 产物：`out/preview/<UTC 时间戳>/frame-<6 位补零>.png` 与 `manifest.json`
+  （每张记录 `frameIndex` 与 `timeSec = frameIndex / fps`）。`--preview-dir` 可覆盖目录，相对项目配置所在目录解析。
+- `--progress` 下预览只发 `stage` / `report`，**不发**逐帧 `progress`：预览图数量不是视频帧进度。
+
 ## HUD 能力与编码
 
 所有动态元素（距离数字、距离进度条、海拔当前位置、路线已完成段、双时间）在**同一帧读取同一份运动指标快照**，
-帧号是唯一播放位置；契约见 ADR 0008。
+帧号是唯一播放位置；契约见 ADR 0011。
 
 - **路线**：已完成段亮绿 `#2ECC71`、未完成段低对比 `rgba(255,255,255,0.28)`、方向箭头红色 `#FF4D4F`；
   横竖屏共用同一组主题颜色。
@@ -181,7 +247,7 @@ npm run weather -- --project project.json
 - **编码预设**：`output.codec` + `output.crf` + `output.preset` 的组合。`crf` 取 0–51、默认 19，
   `preset` 用 FFmpeg 词表、默认 `medium`；默认仍是 `libx264` / `yuv420p`，不开放码率，也不引入
   `quality` 间接字段。编码基线实验（13 组、含 CRF19 控制组）的数据与阈值见
-  `docs/encoding-baseline-report.md` 与 ADR 0007；**实验未改变默认配置**，如需调整须经用户审查。
+  `docs/encoding-baseline-report.md` 与 ADR 0010；**实验未改变默认配置**，如需调整须经用户审查。
 
 ## 退出码
 
@@ -221,7 +287,7 @@ npm run golden:browser       # 只跑浏览器侧基准图比对
 
 - 断点续跑（中断后只能重跑）
 - PTS 精确校验
-- 把编码器吞吐量对比做成产品能力（spec #19 的一次性基线实验见 ADR 0007，不改变首版范围）
+- 把编码器吞吐量对比做成产品能力（spec #19 的一次性基线实验见 ADR 0010，不改变首版范围）
 - GPU 加速
 - AI 跑者追踪
 - 自动裁剪构图
@@ -234,7 +300,7 @@ npm run golden:browser       # 只跑浏览器侧基准图比对
 
 时间轴同步仍是硬性要求：固定 FPS、视频与 HUD 同一输出时间轴、帧数与时长对齐、
 `alignmentOffsetMs` 生效、渲染耗时不影响运动数据时间；同一帧的动态 HUD 元素共用一份运动指标快照
-（ADR 0008）。
+（ADR 0011）。
 
 ## 归档
 

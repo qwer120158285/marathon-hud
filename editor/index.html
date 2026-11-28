@@ -43,7 +43,7 @@
     <section class="panel">
       <h2>组件</h2>
       <ul id="component-list" class="component-list"></ul>
-      <p class="hint">预览由 shared/hud.js 的 drawFrame 实时输出；尚未实现绘制的组件只显示边框。</p>
+      <p class="hint">预览由共享 HUD 核心（core/hud-core.mjs）实时输出；尚未实现绘制的组件只显示边框。</p>
     </section>
 
     <section class="panel">
@@ -67,6 +67,25 @@
       <p class="hint" id="asset-status"></p>
       <p class="hint" id="asset-probe-spec"></p>
       <p class="hint" id="asset-probe-tcx-spec"></p>
+
+      <div class="offset-panel" id="offset-panel">
+        <h3>建议偏移量</h3>
+        <p class="hint" id="offset-creation-time">容器创建时刻：—</p>
+        <p class="hint" id="offset-first-sample">运动记录首点时刻：—</p>
+        <p class="hint" id="offset-delta">时间差：—</p>
+        <p class="hint" id="offset-source">数据来源：—</p>
+        <p class="hint" id="offset-suggestion">建议偏移量：—</p>
+        <p class="hint" id="offset-reason" hidden></p>
+        <p class="hint">容器创建时刻只作建议依据，不代表绝对可信的拍摄时刻；建议值经「采用」才会写入对齐偏移。</p>
+        <p class="hint" id="offset-current">当前已确认对齐偏移：— ms</p>
+        <div class="row">
+          <label class="hint" for="offset-input">微调（ms）</label>
+          <input id="offset-input" type="number" step="1" aria-label="对齐偏移（毫秒）">
+          <button id="offset-apply" type="button">采用建议值</button>
+          <button id="offset-save" type="button">保存偏移</button>
+        </div>
+        <p class="hint">负数 = 视频开始早于运动记录开始；正数 = 晚于。</p>
+      </div>
     </section>
 
     <section class="panel" id="render-panel">
@@ -79,16 +98,49 @@
         <input id="render-out" type="text" spellcheck="false" aria-label="成片输出路径">
       </div>
       <p class="hint">输出路径相对项目配置所在目录解析，最终必须落在仓库内。</p>
+
+      <div class="fade-panel" id="fade-panel">
+        <h3>淡入淡出</h3>
+        <div class="row">
+          <label class="toggle"><input id="fade-in-enabled" type="checkbox"> 淡入</label>
+          <input id="fade-in-ms" type="number" step="100" aria-label="淡入时长（毫秒）">
+          <span class="hint">ms</span>
+        </div>
+        <div class="row">
+          <label class="toggle"><input id="fade-out-enabled" type="checkbox"> 淡出</label>
+          <input id="fade-out-ms" type="number" step="100" aria-label="淡出时长（毫秒）">
+          <span class="hint">ms</span>
+        </div>
+        <p class="hint">只作用于 HUD 的透明通道，源视频画面不变；淡入锚定 HUD 有效区间起点、淡出锚定终点，线性渐变。</p>
+        <p class="hint">任一端超过有效区间一半时，出片会截断为该端半区间并给出提示（报告里写明实际生效时长）。</p>
+        <p class="hint" id="fade-summary">—</p>
+        <ul id="fade-errors" class="message-list error"></ul>
+        <ul id="fade-warnings" class="message-list"></ul>
+      </div>
       <div class="row row-between">
         <div id="render-status" class="summary">尚未启动</div>
-        <button id="render-start" type="button" class="primary">开始渲染</button>
-      </div>
-      <div id="render-progress" class="render-progress" hidden>
-        <span id="render-progress-pct" class="hint">总体进度 0%</span>
-        <span id="render-stage" class="hint">当前阶段：HUD 帧生成</span>
+        <div class="row">
+          <button id="render-pause" type="button" hidden>暂停渲染</button>
+          <button id="render-cancel" type="button" hidden>取消渲染</button>
+          <button id="render-start" type="button" class="primary">开始渲染</button>
+        </div>
       </div>
       <ul id="render-errors" class="message-list error"></ul>
       <pre id="render-report" class="report" hidden></pre>
+
+      <div class="preview-panel" id="preview-panel">
+        <h3>抽帧预览</h3>
+        <div class="row">
+          <label class="hint" for="preview-frames">张数</label>
+          <input id="preview-frames" type="number" min="1" step="1" value="7" aria-label="抽帧数量">
+          <button id="preview-start" type="button">抽帧预览</button>
+        </div>
+        <p class="hint">默认 7 张：首帧、尾帧与中间五张；数量只作本次请求参数，不写入工程。</p>
+        <p class="hint" id="preview-hint"></p>
+        <p class="hint" id="preview-status">尚未预览</p>
+        <ul id="preview-errors" class="message-list error"></ul>
+        <div id="preview-grid" class="preview-grid"></div>
+      </div>
     </section>
   </aside>
 

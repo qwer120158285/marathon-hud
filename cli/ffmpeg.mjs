@@ -12,6 +12,7 @@
  */
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import path from 'node:path';
 
 /** stderr 只保留尾部这么多字符：报错要带 FFmpeg 原文，但不能无限涨。 */
 const STDERR_TAIL_LIMIT = 4000;
@@ -24,6 +25,34 @@ const STDERR_TAIL_LIMIT = 4000;
  * 裁剪点可能落在半行上：半行的键名必然是残缺的（例如 `ut_time_us`），不会被误读。
  */
 const STDOUT_TAIL_LIMIT = 64_000;
+
+/** 成片扩展名 → FFmpeg 复用器名。临时成片名字不是以扩展名结尾，只能显式指定容器。 */
+const MUXERS = new Map([
+  ['.mp4', 'mp4'],
+  ['.m4v', 'mp4'],
+  ['.mov', 'mov'],
+  ['.mkv', 'matroska'],
+  ['.webm', 'webm'],
+]);
+
+/**
+ * 由目标成片的扩展名决定容器格式。
+ *
+ * 正式渲染写的是 `.<basename>.partial-<pid>`，FFmpeg 无法从这种名字推断输出格式
+ * （会直接报 «Unable to find a suitable output format»），而容器必须和使用者
+ * 指定的成片扩展名一致——照扩展名给 `-f`，临时成片与目标成片的格式才是同一个。
+ *
+ * @param {string} outputPath 目标成片路径
+ * @returns {string} 例如 `mp4`
+ */
+export function outputFormatOf(outputPath) {
+  const extension = path.extname(outputPath).toLowerCase();
+  const muxer = MUXERS.get(extension);
+  if (muxer === undefined) {
+    throw new RangeError(`无法从扩展名 ${extension === '' ? '（无）' : extension} 判断容器格式：${outputPath}`);
+  }
+  return muxer;
+}
 
 /** FFmpeg 启动失败 / 非零退出 / 提前退出统一用这个错误类型，由 CLI 转成退出码 3。 */
 export class FfmpegError extends Error {
@@ -100,7 +129,7 @@ function stderrExcerpt(stderr) {
  * @param {{
  *   inputPath: string, outputPath: string, width: number, height: number,
  *   fps: number, totalFrames: number, codec?: string, pixFmt?: string,
- *   crf?: number, preset?: string, audioBitrate?: string,
+ *   crf?: number, preset?: string, audioBitrate?: string, outputFormat?: string,
  * }} options
  *
  * @returns {string[]}
@@ -117,6 +146,7 @@ export function buildFfmpegArgs({
   crf = 19,
   preset = 'medium',
   audioBitrate = '192k',
+  outputFormat = null,
 }) {
   // preset 是编码器速度档，词表由 project Schema 约束，这里不再重复维护枚举。
   if (!Number.isInteger(totalFrames) || totalFrames <= 0) {
@@ -165,6 +195,59 @@ export function buildFfmpegArgs({
     '-c:a', 'aac',
     '-b:a', audioBitrate,
     '-movflags', '+faststart',
+    // 临时成片的名字不是扩展名结尾：容器必须显式给出，否则 FFmpeg 猜不出格式。
+    ...(outputFormat === null ? [] : ['-f', outputFormat]),
+    outputPath,
+  ];
+}
+
+/**
+ * 抽帧预览（#42）的单帧合成参数。
+ *
+ * 必须与正式渲染的帧定义完全一致：先 `[0:v]fps=<fps>` 锁帧率，再用
+ * `select=eq(n\,<frame>)` 取指定帧号；**禁止**用 `-ss` 近似 seek。
+ * HUD 是一张已按同一共享核心画好的 PNG，走与正式渲染相同的 `format=rgba` + `overlay=0:0`。
+ *
+ * 只处理这一帧：`-frames:v 1 -update 1` 保证输出是单张 PNG。
+ *
+ * @param {{
+ *   inputPath: string, hudPath: string, outputPath: string,
+ *   fps: number, frame: number, width: number, height: number,
+ * }} options
+ * @returns {string[]}
+ */
+export function buildPreviewFrameArgs({
+  inputPath, hudPath, outputPath, fps, frame, width, height,
+}) {
+  if (!Number.isFinite(fps) || fps <= 0) {
+    throw new RangeError(`帧率必须是正数，实际为 ${fps}`);
+  }
+  if (!Number.isInteger(frame) || frame < 0) {
+    throw new RangeError(`帧号必须是非负整数，实际为 ${frame}`);
+  }
+  for (const value of [width, height]) {
+    if (!Number.isInteger(value) || value <= 0) {
+      throw new RangeError(`画布尺寸必须是正整数，实际为 ${width} × ${height}`);
+    }
+  }
+
+  const filter = [
+    `[0:v]fps=${fps},select=eq(n\\,${frame}),setpts=PTS-STARTPTS[base]`,
+    '[1:v]setpts=PTS-STARTPTS,format=rgba[ov]',
+    '[base][ov]overlay=0:0:format=auto:shortest=1[v]',
+  ].join(';');
+
+  return [
+    '-hide_banner',
+    '-loglevel', 'error',
+    '-y',
+    '-i', inputPath,
+    '-i', hudPath,
+    '-filter_complex', filter,
+    '-map', '[v]',
+    '-frames:v', '1',
+    // 单张 PNG 输出：同一路径可重复覆盖，不会尝试写多帧序列。
+    '-update', '1',
     outputPath,
   ];
 }

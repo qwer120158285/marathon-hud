@@ -37,6 +37,7 @@
       "description": "视频 0 秒对应的运动时刻偏移，与时区是两个概念"
     },
     "weatherSnapshot": { "$ref": "#/$defs/weatherSnapshot" },
+    "fade": { "$ref": "#/$defs/fade" },
     "fonts": {
       "type": "array",
       "items": { "$ref": "#/$defs/font" }
@@ -191,6 +192,30 @@
               "type": "integer"
             }
           }
+        }
+      }
+    },
+    "fade": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "淡入淡出：只作用于 HUD alpha，不改变源视频画面；缺省整个字段视为两端关闭，老工程行为不变。区间外透明始终优先于淡入淡出",
+      "properties": {
+        "in": { "$ref": "#/$defs/fadeSide", "description": "淡入：锚定 HUD 有效区间起点" },
+        "out": { "$ref": "#/$defs/fadeSide", "description": "淡出：锚定 HUD 有效区间终点" }
+      }
+    },
+    "fadeSide": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "description": "淡入淡出一端：线性 alpha；时长超过 HUD 有效区间一半时截断为该端半区间并提示",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false, "description": "默认关闭" },
+        "ms": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2000,
+          "description": "渐变时长（毫秒），默认 2000；超过 HUD 有效区间一半时截断并提示，不设单端绝对上限"
         }
       }
     },

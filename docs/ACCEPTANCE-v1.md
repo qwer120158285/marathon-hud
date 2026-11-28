@@ -266,16 +266,18 @@ npm run accept:video                          # 两段真实素材的完整链�
 ## 9. 编辑器轻量工作流验收（素材面板与渲染面板）
 
 对应 #12 的浏览器轻量工作流，作为 ADR 0006 修订 1 的逐项核对。证据全部来自进程内启动的本地 HTTP 服务与
-Chrome headless 自动断言；只记录 #12 当时已实现的行为——不提供实时预览与素材预处理
-（画幅不符仍由现有 ffprobe 校验链拒绝导出）。渲染进度是 spec #19 后续加入的能力，见第 10 节。
+Chrome headless 自动断言；只记录已实现的行为——本版不提供实时预览与素材预处理
+（画幅不符仍由现有 ffprobe 校验链拒绝导出）。渲染面板的阶段与真实进度见 #35 / ADR-0009，
+本节的「三态」描述指任务终态，不排除进行中的阶段与百分比进度。
 
 **怎么验证**
 
 ```bash
 npm run editor        # http://127.0.0.1:8000/ → 素材面板浏览/探测 → 写回 → 渲染面板选预设/定输出 → 出片
 node --test tests/asset-browse.test.mjs tests/asset-probe.test.mjs tests/asset-probe-tcx.test.mjs \
-  tests/render-task.test.mjs tests/editor-browser.test.mjs
-npm test              # 全量回归（当前 421 通过）
+  tests/render-task.test.mjs tests/render-cancel.test.mjs tests/render-supervision.test.mjs \
+  tests/service-reconcile.test.mjs tests/render-watchdog.test.mjs tests/editor-browser.test.mjs
+npm test              # 全量回归（本文件其余条目在合并后统一复跑）
 ```
 
 **实测结论（headless 自动断言，均通过）**
@@ -288,12 +290,35 @@ npm test              # 全量回归（当前 421 通过）
   距离 / 采样点 / Lap；`relativePath` 以项目配置所在目录为基准（授权根在仓库外时可含 `..`）；写回经现有
   `PUT /api/project` 落盘、通过 CLI Schema 校验，探测失败保留原配置。
   覆盖：`tests/asset-probe.test.mjs`、`tests/asset-probe-tcx.test.mjs`、`tests/editor-browser.test.mjs`。
-- [x] **三态渲染任务与最终 CLI 报告**：`POST /api/render` 立即 202 → `running`，进程结束后转 `success` /
-  `failure`，带回退出码与 stdout 报告、失败时附错误文本；CLI 以参数数组、`shell: false` 启动，两个输出流
-  持续 drain。覆盖：`tests/render-task.test.mjs`、`tests/editor-browser.test.mjs`。
+- [x] **渲染任务状态区（阶段 + 真实进度 + 终态报告）**：`POST /api/render` 立即 202 → `running`，
+  返回 `stage`（准备 / 渲染 / 收尾）与 `progress`（帧号、总帧数、服务端算的百分比）；渲染阶段百分比
+  单调不减且封顶 99，成功落定后才到 100，准备与收尾不显示伪造百分比。进程结束后转 `success` /
+  `failure`，带回退出码、报告与失败时的错误文本；CLI 以参数数组、`shell: false` 启动，
+  stdout 按行消费 NDJSON 进度事件，两个输出流持续 drain。覆盖：`tests/render-progress.test.mjs`、
+  `tests/render-task.test.mjs`、`tests/editor-browser.test.mjs`。
 - [x] **刷新页面仍可查任务**：`GET /api/render` 从服务进程内存返回当前或最近任务；重复 GET 不清空报告。
   覆盖：`tests/render-task.test.mjs`（成功用例里重复 GET 比对报告）、`tests/editor-browser.test.mjs`（轮询
   持续查询任务状态）。
+- [x] **取消渲染（幂等，确认退出与清理后才落终态）**：渲染面板运行中出现「取消渲染」
+  （`POST /api/render/cancel`，无请求体）；服务按 `SIGTERM` 整组 → 等 ≤ 3 s → `SIGKILL` 整组 →
+  确认整组消失 → 删本次临时成片 → 才把任务置 `canceled`，并保留 `canceledAt`、最后进度与 stderr 尾部；
+  重复取消只返回当前快照，状态不倒退。清理失败或进程杀不掉进 `failure` 并写明原因与路径，不谎报取消完成；
+  已有成片在取消前后逐字节不变。覆盖：`tests/render-cancel.test.mjs`。
+- [x] **暂停与恢复渲染（幂等，确认后才改状态）**：渲染面板运行中出现「暂停渲染 / 恢复渲染」按钮
+  （`POST /api/render/pause`、`/resume`，无请求体）。暂停对渲染进程组整组 `SIGSTOP`，
+  **确认组内全部存活成员进入停止态**后才置 `paused = true` 并记 `pausedAt`；恢复发 `SIGCONT`、
+  确认回到运行态后才清 `paused`、记 `resumedAt`，从原帧继续、不重做已完成工作。暂停期间帧号零前进、
+  `status` 仍 `running`、`stage` 仍 `rendering`，不会被判失败；重复点击幂等（不重复发信号、
+  `pausedAt` / `resumedAt` 不变），确认失败返回 500 且不改状态，绝不谎报。暂停状态只在服务端内存，
+  重启即清空；暂停中取消先 `SIGCONT` 再 `SIGTERM`，取消仍能优雅清理临时产物。三次暂停恢复后的成片
+  与不暂停对照规格一致、整文件同 SHA-256。覆盖：`tests/render-pause-control.test.mjs`、
+  `tests/render-pause.test.mjs`、`tests/editor-pause-browser.test.mjs`。
+- [x] **渲染进程组与启动对账**：CLI 以 `detached: true` 自建进程组（`pid === pgid`），
+  服务在接受新任务前把 `runId / pgid / 启动时刻 / 命令行标识 / 目标与临时文件` 写进
+  `out/.render-state/runs/<runId>.json`（202 之前已落盘）；服务被强杀后 CLI 看门狗整组自杀，
+  下次启动对账按三重身份核对（组长 pid、启动时刻 ±3 s、命令行）收拾残留组并删临时文件，
+  核对不过则 `cleanup-failed` 保留现场。覆盖：`tests/render-supervision.test.mjs`、
+  `tests/render-watchdog.test.mjs`、`tests/service-reconcile.test.mjs`。
 - [x] **服务重启清空任务**：任务只存在进程内存，重启后 `GET /api/render` 返回 `task: null`。
   覆盖：`tests/render-task.test.mjs`（`任务只在服务进程内存：服务重启后查不到旧任务`）。
 - [x] **409 忙冲突**：已有 `running` 任务时新请求 409 并带回当前任务，不排队。
@@ -306,7 +331,8 @@ npm test              # 全量回归（当前 421 通过）
 
 ## 10. spec #19 能力补记（进度 / 组件 / 编码）
 
-对应 ADR 0006 修订 2（可选进度协议）、ADR 0007（编码基线与实验方法）、ADR 0008（统一运动快照）。
+对应 ADR-0006 修订 2（范围解禁）、ADR-0010（编码基线与实验方法）、ADR-0011（统一运动快照）；
+`--progress-file` 的文件快照通道见 ADR-0012，任务控制与真实进度见 ADR-0009。
 本节只记录**已经落地并有自动断言**的行为；不改变 ADR 0003 的画幅约束，也不改变 CLI 中文报告 /
 退出码语义与零新增依赖的约束。
 
@@ -346,11 +372,13 @@ npm run accept:golden
 - [x] **不传进度参数时行为不变**：stdout 中文报告、stderr 错误提示与退出码 0 / 2 / 3 / 4 逐字节 / 逐语义不变；
   FFmpeg 的 `-progress` 输出由忽略改为管道 drain，不改变滤镜链与画幅。覆盖：`tests/cli-contract.test.mjs`、
   `tests/progress-cli.test.mjs`、`tests/ffmpeg-progress-stream.test.mjs`。
-- [x] **编辑器只显示总体进度 + 阶段**：面板显示「总体进度 n%」与「当前阶段：HUD 帧生成 / FFmpeg 编码 / 完成」，
-  同一任务取已显示最大值、终态前钳制 99%；分项百分比不进入 UI。三态文案仍由服务端 `task.status` 决定。
-  覆盖：`tests/editor-browser.test.mjs`。
+- [x] **面板显示阶段 + 真实百分比**（合并后按 ADR-0009 口径）：状态区显示中文阶段名
+  （准备 / 渲染 / 收尾）、渲染阶段的真实百分比与已用时间；准备与收尾不显示伪造百分比，
+  只有成功落定后才 100%；分项百分比不进入 UI。三态文案仍由服务端 `task.status` 决定，
+  另有暂停 / 恢复与取消入口。
+  覆盖：`tests/editor-browser.test.mjs`、`tests/render-task.test.mjs`、`tests/editor-pause-browser.test.mjs`。
 - [x] **距离进度条与数字同步**：动态层每帧按当前快照 `distanceM / totalDistanceM` 现算填充宽度，
-  不再复用规划期比例；同一快照驱动距离数字、进度条、海拔标记、路线完成段与双时间（ADR 0008）。
+  不再复用规划期比例；同一快照驱动距离数字、进度条、海拔标记、路线完成段与双时间（ADR 0011）。
   覆盖：`tests/hud.test.mjs`、`tests/elevation-profile.test.mjs`。
 - [x] **海拔剖面**：`progress.subcomponents.elevationProfile` 默认关闭；按累计距离定位，过滤无效海拔 /
   距离，相同累计距离精确相等才用中位数合并（偶数取中间两数平均），再按距离升序、仅对绘制 y 做

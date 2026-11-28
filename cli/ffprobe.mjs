@@ -44,6 +44,25 @@ function ratioLabel(width, height) {
 }
 
 /**
+ * 解析容器级创建时刻 `format.tags.creation_time`（UTC ISO 8601）。
+ *
+ * 它只是建议偏移量的推导依据，不代表绝对可信的拍摄时刻：缺失、ffprobe 的 `N/A`
+ * 或无法解析时一律返回 `null`，不抛错——探测素材不该因为少这个标签就失败。
+ * 归一化成 ISO 字符串，便于原样展示与跨时区比较。
+ *
+ * @param {{ format?: object }} json
+ * @returns {string | null}
+ */
+export function parseCreationTime(json) {
+  const value = json?.format?.tags?.creation_time;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed === 'N/A') return null;
+  const timeMs = Date.parse(trimmed);
+  return Number.isFinite(timeMs) ? new Date(timeMs).toISOString() : null;
+}
+
+/**
  * 解析 `ffprobe -show_streams -show_format -of json` 的输出。
  *
  * 旋转标记优先取 `side_data_list`（Display Matrix，ffprobe 4.4.1 的现行位置），
@@ -86,11 +105,16 @@ export function parseProbeJson(json) {
 }
 
 /**
- * 用 ffprobe 读取源视频规格。
+ * 运行 ffprobe 并返回原始 JSON；文件缺失、启动失败、退出码非零都抛 ProbeError。
+ * 只跑一次进程，规格、创建时刻与（可选的）帧数从同一份输出里各取所需。
+ *
+ * `countFrames` 打开 `-count_frames`（逐帧解码，慢但精确）：成片落定前要核对帧数，
+ * 而容器元数据里的 `nb_frames` 由编码器写入、并不可靠，所以这里数实际帧。
+ *
  * @param {string} filePath
- * @param {{ ffprobePath?: string }} [options]
+ * @param {{ ffprobePath?: string, countFrames?: boolean }} [options]
  */
-export function probeVideo(filePath, { ffprobePath = 'ffprobe' } = {}) {
+function readProbeJson(filePath, { ffprobePath = 'ffprobe', countFrames = false } = {}) {
   if (!existsSync(filePath)) {
     throw new ProbeError(`无法读取源视频：${filePath}（文件不存在）`);
   }
@@ -98,6 +122,7 @@ export function probeVideo(filePath, { ffprobePath = 'ffprobe' } = {}) {
   const result = spawnSync(ffprobePath, [
     '-v', 'error',
     '-print_format', 'json',
+    ...(countFrames ? ['-count_frames'] : []),
     '-show_streams',
     '-show_format',
     filePath,
@@ -111,17 +136,43 @@ export function probeVideo(filePath, { ffprobePath = 'ffprobe' } = {}) {
     throw new ProbeError(`ffprobe 无法解析源视频：${filePath}（${detail}）`);
   }
 
-  let json;
   try {
-    json = JSON.parse(result.stdout);
+    return JSON.parse(result.stdout);
   } catch (error) {
     throw new ProbeError(`ffprobe 输出不是合法 JSON：${filePath}（${error.message}）`);
   }
+}
 
-  // 容器的 format.duration 是成片时长比对的唯一期望来源（spec #19）。
-  // 单独探测（probeFormatDurationMs）而不是并进这里：素材探测的字段契约保持不变，
-  // 编辑器 / 素材接口不会因为内部进度口径多出字段。
-  return parseProbeJson(json);
+/**
+ * 用 ffprobe 读取源视频规格。
+ *
+ * `countFrames` 打开 `-count_frames`，额外返回 `frames`（数不出来时为 `null`）；
+ * 不打开时不带这个字段，`--show_streams` 的成本与原来一样。
+ *
+ * @param {string} filePath
+ * @param {{ ffprobePath?: string, countFrames?: boolean }} [options]
+ */
+export function probeVideo(filePath, options = {}) {
+  const json = readProbeJson(filePath, options);
+  const probe = parseProbeJson(json);
+  if (!options.countFrames) return probe;
+
+  const stream = (json.streams ?? []).find((entry) => entry.codec_type === 'video');
+  const frames = Number(stream?.nb_read_frames);
+  // 数不出来就明确给 null：调用方据此报「帧数无法核对」，而不是拿 0 当真值。
+  return { ...probe, frames: Number.isInteger(frames) ? frames : null };
+}
+
+/**
+ * 规格 + 容器创建时刻一次读全（建议偏移量用）。
+ * 返回形状在 probeVideo 的基础上多一个 `creationTime`（不可解析时为 null）。
+ *
+ * @param {string} filePath
+ * @param {{ ffprobePath?: string }} [options]
+ */
+export function probeVideoDetails(filePath, options = {}) {
+  const json = readProbeJson(filePath, options);
+  return { ...parseProbeJson(json), creationTime: parseCreationTime(json) };
 }
 
 /**

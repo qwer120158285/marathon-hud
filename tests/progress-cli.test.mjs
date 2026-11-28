@@ -11,12 +11,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 
 import { makeRenderProject as makeProject, runCliAsync } from './helpers/render-project.mjs';
-import { parseProgressEvents } from '../cli/progress.mjs';
+import { parseProgressEvents } from '../cli/progress-file.mjs';
 
 function readProgress(filePath) {
   return parseProgressEvents(readFileSync(filePath, 'utf8'));
@@ -196,7 +196,8 @@ test('FFmpeg 退出 0 但成片规格不符：不发 done，以退出码 3 失�
   writeFileSync(fakeProbe, [
     '#!/bin/sh',
     'case "$*" in',
-    `  *${outputPath}*)`,
+    // 正式渲染先写同目录的 .<成片名>.partial-<pid>（#34 原子替换），要按临时名匹配。
+    '  *.partial-*)',
     '    echo \'{"streams":[{"codec_type":"video","width":1080,"height":1920,"avg_frame_rate":"30/1","duration":"60.000000"}],"format":{"duration":"60.000000"}}\'',
     '    exit 0',
     '    ;;',
@@ -217,6 +218,10 @@ test('FFmpeg 退出 0 但成片规格不符：不发 done，以退出码 3 失�
   const events = readProgress(progressFile);
   assert.equal(events.some((event) => event.stage === 'done'), false);
   assert.equal(events.some((event) => event.overallPct === 100), false);
-  // 成片本身是 FFmpeg 正常写出的，只是没通过校验；文件仍存在但不算完工。
-  assert.equal(existsSync(outputPath), true);
+  // 校验不过的成片是本次临时文件：删掉，目标成片不落地，目录里不留 .partial 残骸。
+  assert.equal(existsSync(outputPath), false);
+  assert.deepEqual(
+    readdirSync(dir).filter((name) => name.includes('.partial-')),
+    [],
+  );
 });

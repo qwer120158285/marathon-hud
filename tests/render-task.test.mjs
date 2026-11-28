@@ -6,18 +6,77 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
-import {
-  getRender,
-  postRender,
-  renderRoot,
-  waitTerminal,
-  withServer,
-} from './helpers/render-task.mjs';
+import { readValidProject } from './helpers/cli.mjs';
 import { makeVideo } from './helpers/video.mjs';
+
+const OUT_BASE = path.join(REPO_ROOT, 'out');
+
+/** 起一个临时服务，测试结束自动关闭。 */
+async function withServer(t, options, run) {
+  const handle = await startEditorServer(options);
+  t.after(() => handle.close());
+  return run(handle);
+}
+
+/**
+ * 在仓库 `out/` 下建一个临时工程根。
+ *
+ * 工程必须写在服务根内，才能让 `project` 以相对路径通过项目路径守卫；
+ * `withSpaces` 让工程目录名带空格，若服务端用了 shell 拼字符串，这类路径必然出片失败。
+ */
+function renderRoot(t, {
+  withSpaces = false,
+  video = null,
+  presetIds = ['douyin-portrait'],
+  outputPath = './out/final.mp4',
+} = {}) {
+  mkdirSync(OUT_BASE, { recursive: true });
+  const root = mkdtempSync(path.join(OUT_BASE, withSpaces ? 'render task ' : 'render-task-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, 'out'), { recursive: true });
+
+  const project = readValidProject();
+  project.targetPresets = presetIds;
+  if (video !== null) {
+    project.sourceVideo = { path: path.relative(root, video) };
+    project.tcx = { path: path.relative(root, path.join(REPO_ROOT, 'activity_662602587.tcx')) };
+  }
+  project.output = { ...project.output, path: outputPath };
+  writeFileSync(path.join(root, 'project.json'), JSON.stringify(project, null, 2));
+  return root;
+}
+
+async function postRender(server, body) {
+  const response = await fetch(`${server.url}/api/render`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+async function getRender(server) {
+  const response = await fetch(`${server.url}/api/render`);
+  return { status: response.status, body: await response.json() };
+}
+
+const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** 轮询到三态之一；真实出片只跑 1 s 素材，等待上限留足余量。 */
+async function waitTerminal(server, timeoutMs = 90000) {
+  const deadline = Date.now() + timeoutMs;
+  let latest;
+  while (Date.now() < deadline) {
+    latest = await getRender(server);
+    if (latest.body.task && latest.body.task.status !== 'running') return latest.body;
+    await new Promise((resolve) => { setTimeout(resolve, 250); });
+  }
+  throw new Error(`渲染任务未在 ${timeoutMs} ms 内结束：${JSON.stringify(latest)}`);
+}
 
 test('GET /api/render 在无任务时返回 task:null', async (t) => {
   await withServer(t, { root: REPO_ROOT }, async (server) => {
@@ -120,6 +179,73 @@ test('POST 启动真实 CLI 出片：202 运行中 → 成功，报告与退出�
   });
 });
 
+test('运行中暴露阶段与真实进度：百分比单调不减、成功才 100，刷新与新连接看到同一份状态', { timeout: 120000 }, async (t) => {
+  const video = makeVideo({
+    key: 'render-task-progress', width: 1080, height: 1920, seconds: 5, color: '0x2E8B57',
+  });
+  const root = renderRoot(t, { video });
+  await withServer(t, { root }, async (server) => {
+    const payload = { project: 'project.json', preset: 'douyin-portrait', out: './out/progress.mp4' };
+    const started = await postRender(server, payload);
+    assert.equal(started.status, 202);
+
+    // POST 响应与紧接着的 GET 都必须带阶段与三位一体的 progress。
+    for (const task of [started.body.task, (await getRender(server)).body.task]) {
+      assert.equal(task.status, 'running');
+      assert.ok(
+        ['preparing', 'rendering', 'finalizing'].includes(task.stage),
+        `阶段取值非法：${JSON.stringify(task)}`,
+      );
+      assert.deepEqual(
+        Object.keys(task.progress).sort(),
+        ['frame', 'percent', 'totalFrames'],
+        `progress 字段不完整：${JSON.stringify(task.progress)}`,
+      );
+      assert.ok(task.startedAt);
+    }
+
+    // 忙时第二次 POST 先返回 409，带回的是同一个任务（开始时间相同），不排队。
+    const busy = await postRender(server, payload);
+    assert.equal(busy.status, 409);
+    assert.equal(busy.body.task.status, 'running');
+    assert.equal(busy.body.task.startedAt, started.body.task.startedAt);
+
+    // 连续轮询：百分比只前进不倒退，渲染阶段封顶 99。
+    const samples = [];
+    let latest = started.body.task;
+    const deadline = Date.now() + 90000;
+    let lastPercent = -1;
+    while (Date.now() < deadline) {
+      latest = (await getRender(server)).body.task;
+      samples.push(latest);
+      if (latest.status !== 'running') break;
+      const percent = latest.progress.percent;
+      if (Number.isInteger(percent)) {
+        assert.ok(percent >= lastPercent, `百分比倒退：${lastPercent} → ${percent}`);
+        assert.ok(percent <= 99, `运行中的百分比不得到 100：${percent}`);
+        lastPercent = percent;
+      }
+      await delay(50);
+    }
+
+    assert.notEqual(latest.status, 'running', '任务应在超时前结束');
+    assert.ok(
+      samples.some((task) => task.stage === 'rendering'),
+      `5 s 素材应能观察到渲染阶段：${JSON.stringify(samples.map((task) => task.stage))}`,
+    );
+
+    // 成功终态：100% 只在成片检查与落定完成后出现，报告仍含成片信息。
+    assert.equal(latest.status, 'success');
+    assert.equal(latest.progress.percent, 100);
+    assert.match(latest.report, /成片/);
+    assert.ok(existsSync(started.body.task.out));
+
+    // 新连接（新标签 / 刷新）看到完全相同的服务端状态。
+    const again = await getRender(server);
+    assert.deepEqual(again.body.task, latest);
+  });
+});
+
 test('已有任务运行时新请求 409 并带回当前运行中任务', { timeout: 120000 }, async (t) => {
   const video = makeVideo({
     key: 'render-task-busy', width: 1080, height: 1920, seconds: 2, color: '0x2E8B57',
@@ -200,6 +326,11 @@ test('画幅与画布预设不符：真实 CLI 校验失败，三态为失败并
       `失败报告应包含画幅不符原因，实际：${JSON.stringify(finished.report)}`,
     );
     assert.ok(finished.finishedAt);
+    // 失败不是成功：百分比不得被补到 100，阶段与错误原因仍可读。
+    assert.notEqual(finished.progress.percent, 100);
+    assert.ok(['preparing', 'rendering', 'finalizing'].includes(finished.stage));
+    assert.equal(typeof finished.error, 'string');
+    assert.notEqual(finished.error.trim(), '');
     assert.equal(existsSync(first.body.task.out), false, '校验失败不应写出成片');
 
     // 下一次启动覆盖上一次结果：新任务的报告/开始时间与旧任务不同。

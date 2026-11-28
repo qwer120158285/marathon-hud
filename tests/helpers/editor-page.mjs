@@ -21,9 +21,14 @@ export async function evaluate(cdp, sessionId, expression) {
   return result?.value;
 }
 
-/** 轮询页面状态，直到条件满足或超时。 */
+/**
+ * 轮询页面状态，直到条件满足或超时。
+ *
+ * 预算 45 s 而不是 15 s：`node --test` 会并行跑多个浏览器用例，同机还有 ffmpeg 出片，
+ * 一段 3 s 素材在满载时可能跑到 15 s 以上。等待预算只影响失败发现得早或晚，不放宽任何断言。
+ */
 export async function waitFor(cdp, sessionId, expression, predicate, label) {
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + 45000;
   let value;
   while (Date.now() < deadline) {
     value = await evaluate(cdp, sessionId, expression);

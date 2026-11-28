@@ -10,22 +10,35 @@
  */
 import { spawn } from 'node:child_process';
 import {
-  createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  rmSync, statSync,
+  createReadStream, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
-import { probeVideo } from '../cli/ffprobe.mjs';
-import { parseProgressEvents } from '../cli/progress.mjs';
+import { probeVideoDetails } from '../cli/ffprobe.mjs';
+import { tempOutputPath, discardTempOutput } from '../cli/output-file.mjs';
+import {
+  DEFAULT_PREVIEW_FRAMES,
+  previewTimestamp,
+} from '../cli/preview-naming.mjs';
 import { readTcx } from '../data/tcx.mjs';
 import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
 import { resolvePreset } from '../shared/presets.js';
 
 import { createResponder } from './http-response.mjs';
+import { createProgressSnapshot, settleProgress } from './render-progress.mjs';
+import {
+  absorbFailureOutput,
+  applyProgressToTask,
+  captureExitFacts,
+  createLineBuffer,
+  settleFailure,
+  snapshotLastProgress,
+  STDERR_TAIL_CHARS,
+} from './supervised-task.mjs';
 import {
   checkRealAncestor,
   createPathGuard,
@@ -34,12 +47,22 @@ import {
   resolveInRoots,
   uniqueRealRoots,
 } from './path-guard.mjs';
+import {
+  RUN_RECORD_VERSION,
+  newRunId,
+  runRecordPathOf,
+  updateRunRecord,
+  writeRunRecord,
+} from './render-runs.mjs';
+import { reconcileRuns } from './render-reconcile.mjs';
+import { createRenderPause } from './render-pause.mjs';
+import { signalGroup, sleep, waitGroupGone } from './proc-inspect.mjs';
 
 /** 仓库根目录（文档根）。 */
 export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 /** 允许静态访问的目录前缀；其余路径一律 404，避免把 TCX / 视频等大文件暴露出去。 */
-const STATIC_PREFIXES = ['/editor/', '/shared/', '/data/', '/tests/fixtures/'];
+const STATIC_PREFIXES = ['/editor/', '/core/', '/shared/', '/data/', '/tests/fixtures/'];
 
 /** 默认页面。 */
 const INDEX_PATH = '/editor/index.html';
@@ -47,14 +70,18 @@ const INDEX_PATH = '/editor/index.html';
 /** 请求体上限：project.json 正常只有几 KB，给 4 MB 足够且能挡住误传的大文件。 */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
+/**
+ * 取消的信号时序（ADR-0009 取消一节 / docs/service-supervision.md §4）：
+ * SIGTERM 整组 → 等 3 s → SIGKILL 整组 → 再等 2 s → 确认消失才删临时文件。
+ */
+const CANCEL_TERM_WAIT_MS = 3000;
+const CANCEL_KILL_WAIT_MS = 2000;
+
+/** 进程组消失后等 CLI 的 close 事件（拿退出码与日志）的兜底上限。 */
+const CANCEL_CLOSE_WAIT_MS = 2000;
+
 /** 渲染 CLI 只有这一份实现；与注入的文档根无关，始终指向仓库里的 cli/render.mjs。 */
 const RENDER_CLI = path.join(REPO_ROOT, 'cli/render.mjs');
-
-/** 每次渲染任务的临时进度目录都建在仓库 out/ 下，任务结束（成功或失败）即删除。 */
-const RENDER_PROGRESS_ROOT = path.join(REPO_ROOT, 'out');
-
-/** 临时进度目录名前缀；测试据此断言按任务清理，不与其它渲染产物混淆。 */
-const RENDER_PROGRESS_PREFIX = 'render-progress-';
 
 /**
  * 从启动参数解析可重复的 `--allow-root <目录>`，统一解析为真实路径。
@@ -416,6 +443,109 @@ function resolveAssetFile(assetRoots, requestedPath) {
   };
 }
 
+/** 建议偏移量的数据来源（展示用，明确「哪两个时刻相减」）。 */
+const CREATION_TIME_SOURCE = 'ffprobe format.tags.creation_time';
+const FIRST_SAMPLE_SOURCE = 'TCX activity startTimeUtc';
+
+/**
+ * 从当前工程的 TCX 读首点时刻，作为建议偏移量的另一半依据。
+ *
+ * 读取失败不算探测失败：视频本身是好的，调用方只需要拿到具体原因并给出「不可信」。
+ * 工程不在授权根内、TCX 缺失或损坏都各给一条可诊断的中文原因。
+ *
+ * @returns {{ok:true, firstSampleTime:string} | {ok:false, firstSampleTime:null, reason:string}}
+ */
+function readProjectFirstSampleTime(assetRoots, realRoots, projectAbsolutePath) {
+  let project;
+  try {
+    project = JSON.parse(readFileSync(projectAbsolutePath, 'utf8'));
+  } catch (error) {
+    return {
+      ok: false,
+      firstSampleTime: null,
+      reason: `当前工程配置无法读取（${error.message}），取不到运动记录首点时刻`,
+    };
+  }
+
+  const tcxPath = project?.tcx?.path;
+  if (typeof tcxPath !== 'string' || tcxPath.trim() === '') {
+    return { ok: false, firstSampleTime: null, reason: '当前工程没有指定运动记录文件（TCX），取不到首点时刻' };
+  }
+
+  const absoluteTcx = path.resolve(path.dirname(projectAbsolutePath), tcxPath.trim());
+  if (!isInsideRoots(assetRoots.map((root) => root.lexical), absoluteTcx)) {
+    return { ok: false, firstSampleTime: null, reason: '当前工程的运动记录文件不在授权根目录内，无法读取首点时刻' };
+  }
+
+  // 词法命中后再用真实路径复核，避免工程里的路径经由符号链接读到授权范围外。
+  let realTcx;
+  try {
+    realTcx = realpathSync(absoluteTcx);
+  } catch {
+    return { ok: false, firstSampleTime: null, reason: `无法读取当前工程的运动记录文件（TCX）：${tcxPath}（文件不存在）` };
+  }
+  if (!isInsideRoots(realRoots, realTcx)) {
+    return { ok: false, firstSampleTime: null, reason: '当前工程的运动记录文件经真实路径解析后不在授权根目录内，无法读取首点时刻' };
+  }
+
+  try {
+    return { ok: true, firstSampleTime: readTcx(realTcx).startTimeUtc };
+  } catch (error) {
+    return {
+      ok: false,
+      firstSampleTime: null,
+      reason: `无法读取当前工程的运动记录文件（TCX）：${error.message}`,
+    };
+  }
+}
+
+/**
+ * 由创建时刻与运动记录首点时刻推导建议偏移量（Q37）。
+ *
+ * 符号口径：`creationTime − firstSampleTime`，即视频 0 秒对应的运动时刻。
+ * 视频开始早于运动记录 → 负数，晚于 → 正数。
+ * 只有三项条件同时满足才可信：创建时刻可解析、首点存在、|差值| ≤ 视频时长；
+ * 否则只回原始时刻与具体不可信原因，绝不给出建议值。
+ */
+function buildOffsetSuggestion({ creationTime, probed, firstSample }) {
+  const suggestion = {
+    creationTime,
+    firstSampleTime: firstSample.ok ? firstSample.firstSampleTime : null,
+    deltaMs: null,
+    videoDurationMs: Math.round(probed.durationSec * 1000),
+    source: `${CREATION_TIME_SOURCE} − ${FIRST_SAMPLE_SOURCE}`,
+    trustworthy: false,
+    suggestedOffsetMs: null,
+    reason: null,
+  };
+
+  // 创建时刻只是建议依据，缺了就没什么可算的；这里不把它当「拍摄时刻」宣传。
+  if (creationTime === null) {
+    return { ...suggestion, reason: '容器创建时刻缺失或无法解析，无法推导建议偏移量' };
+  }
+  if (!firstSample.ok) {
+    return { ...suggestion, reason: `${firstSample.reason}，无法推导建议偏移量` };
+  }
+
+  const creationMs = Date.parse(creationTime);
+  const firstSampleMs = Date.parse(suggestion.firstSampleTime);
+  if (!Number.isFinite(creationMs) || !Number.isFinite(firstSampleMs)) {
+    return { ...suggestion, reason: '创建时刻或运动记录首点时刻无法解析为时间，无法推导建议偏移量' };
+  }
+
+  const deltaMs = Math.round(creationMs - firstSampleMs);
+  if (Math.abs(deltaMs) > suggestion.videoDurationMs) {
+    return {
+      ...suggestion,
+      deltaMs,
+      reason: `创建时刻与运动记录首点时刻相差 ${Math.round(deltaMs / 1000)} s，`
+        + `超过视频时长 ${(suggestion.videoDurationMs / 1000).toFixed(3)} s，超出合理范围`,
+    };
+  }
+
+  return { ...suggestion, deltaMs, trustworthy: true, suggestedOffsetMs: deltaMs };
+}
+
 /**
  * `GET /api/asset/probe`：只读探测授权根内的素材，返回规格与相对项目配置的路径。
  *
@@ -426,7 +556,7 @@ function resolveAssetFile(assetRoots, requestedPath) {
  * 端点完全不写项目配置——写回仍走编辑器现有的 `saveProject()` → `PUT /api/project`。
  */
 function handleAssetProbe(
-  assetRoots, root, requestedAsset, requestedProject, { sendJson, sendErrors },
+  assetRoots, realRoots, root, requestedAsset, requestedProject, { sendJson, sendErrors },
 ) {
   const resolved = resolveAssetFile(assetRoots, requestedAsset);
   if (!resolved.ok) {
@@ -448,13 +578,28 @@ function handleAssetProbe(
 
   if (kind === 'video') {
     let probed;
+    let creationTime;
     try {
-      probed = probeVideo(resolved.absolutePath);
+      const details = probeVideoDetails(resolved.absolutePath);
+      const { creationTime: parsedCreationTime, ...spec } = details;
+      probed = spec;
+      creationTime = parsedCreationTime;
     } catch (error) {
       sendErrors(422, resolved.path, [`源视频探测失败：${error.message}`]);
       return;
     }
-    sendJson(200, { ok: true, path: resolved.path, relativePath, kind: 'video', probed });
+    // 建议值需要视频与 TCX 两条信息；TCX 读不到只降级为「不可信」，不让整个探测失败。
+    const firstSample = readProjectFirstSampleTime(
+      assetRoots, realRoots, projectResolved.absolutePath,
+    );
+    sendJson(200, {
+      ok: true,
+      path: resolved.path,
+      relativePath,
+      kind: 'video',
+      probed,
+      offsetSuggestion: buildOffsetSuggestion({ creationTime, probed, firstSample }),
+    });
     return;
   }
 
@@ -472,7 +617,16 @@ function handleAssetProbe(
       trackpoints: activity.trackpointCount,
       laps: activity.laps.length,
     };
-    sendJson(200, { ok: true, path: resolved.path, relativePath, kind: 'tcx', probed });
+    sendJson(200, {
+      ok: true,
+      path: resolved.path,
+      relativePath,
+      kind: 'tcx',
+      probed,
+      // 首点时刻是建议偏移量的依据之一；展示在探测结果里，供使用者核对原始来源。
+      firstSampleTime: activity.startTimeUtc,
+      firstSampleSource: `TCX 首个 Trackpoint 时刻（${FIRST_SAMPLE_SOURCE}）`,
+    });
     return;
   }
 
@@ -481,11 +635,9 @@ function handleAssetProbe(
 
 /**
  * 创建 HTTP 服务（不监听端口）。
- * @param {{ root?: string, allowRoots?: string[], progressRoot?: string }} [options]
+ * @param {{ root?: string, allowRoots?: string[] }} [options]
  */
-export function createEditorServer({
-  root = REPO_ROOT, allowRoots, progressRoot = RENDER_PROGRESS_ROOT,
-} = {}) {
+export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   const absoluteRoot = path.resolve(root);
   const assetRoots = normalizeRoots(allowRoots === undefined ? [absoluteRoot] : allowRoots);
   const realRoots = uniqueRealRoots(assetRoots);
@@ -494,135 +646,628 @@ export function createEditorServer({
   /** 服务进程级单例渲染任务；进程重启即清空，结束后的报告保留到下一次启动。 */
   let renderTask = null;
 
-  /** 当前任务的临时进度文件；每个任务独立，终态读取最后快照后立刻删除。 */
-  let renderProgress = null;
-
-  /** 当前任务派生的 CLI 子进程；服务关闭时据此中止未完成任务。 */
-  let renderChild = null;
-
-  /** 当前 CLI 子进程的退出信号；服务关闭时等它退干净再让调用方收尾。 */
-  let renderChildClosed = Promise.resolve();
+  /** 当前任务的进程组控制面（只有在跑的任务才有）；取消、收尾与记录落定都用它。 */
+  let renderRun = null;
 
   /**
-   * 读取 NDJSON 进度文件的最后一份完整快照。
-   * 文件还没创建 / 正被 CLI 重写 / 一行都没写完时返回 null，轮询照旧可用。
+   * 暂停 / 恢复控制面（#38）：对 `renderRun.pgid` 整组投递信号，确认生效后才改任务状态。
+   * 无内部状态（串行队列挂在 `renderRun` 上），一个服务实例一份即可。
    */
-  function readLatestProgress(filePath) {
-    let text;
-    try {
-      text = readFileSync(filePath, 'utf8');
-    } catch {
-      return null;
-    }
-    const events = parseProgressEvents(text);
-    return events.length === 0 ? null : events[events.length - 1];
-  }
+  const renderPause = createRenderPause();
 
   /**
-   * 把最新完整快照挂到任务对象上。
-   * 单调性由 CLI 保证（文件内的 overallPct 永不倒退），UI 侧仍取 max，
-   * 服务端不再重复维护一份单调量，只负责转发最后一份完整快照。
+   * 抽帧预览任务（#42）：轻量、无暂停、不落监管记录。
+   * 与正式渲染共用同一个「同时只跑一个」的槽位；预览失败不碰 renderTask。
    */
-  function attachProgress(task, snapshot) {
-    if (snapshot === null || typeof snapshot !== 'object') return;
-    task.progress = snapshot;
+  let previewTask = null;
+
+  /** 当前在跑的任务（渲染或预览）：单例互斥只认这一个判断。 */
+  function runningTask() {
+    if (renderTask !== null && renderTask.status === 'running') return renderTask;
+    if (previewTask !== null && previewTask.status === 'running') return previewTask;
+    return null;
   }
 
-  /** 删除本任务独占的临时进度目录；成功、失败、异常路径都必须走到这里。 */
-  function cleanupRenderProgress() {
-    if (renderProgress === null) return;
-    const { dir } = renderProgress;
-    renderProgress = null;
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // 清理尽力而为：删不掉也不影响任务结果，下次启动仍会新建独立目录。
-    }
-  }
-
-  /** 为一次渲染任务建独立临时目录；进度根不存在时递归创建。 */
-  function createRenderProgressWorkspace() {
-    mkdirSync(progressRoot, { recursive: true });
-    const dir = mkdtempSync(path.join(progressRoot, RENDER_PROGRESS_PREFIX));
-    return { dir, filePath: path.join(dir, 'progress.ndjson') };
-  }
+  /** 本服务实例的启动时刻：写进监管记录，用于识别「已死的上一代服务」留下的记录。 */
+  const serviceStartedAt = new Date().toISOString();
 
   /**
-   * 服务关闭 / 进程收到停止信号时中止未完成任务。
+   * 启动对账（ADR-0008）：只做一次，且**在第一个渲染请求被接受之前**必须完成。
    *
-   * 只负责结束 CLI 子进程；临时目录由子进程 `close` 后的 `settle()` 清理。
-   * 不能在子进程退出前删目录：CLI 启动时会递归创建进度文件父目录，
-   * 先删会被它重新创建，留下 `out/render-progress-*` 残留。
+   * 放在第一次 POST 而不是 listen 之前，是为了不拖慢页面打开；对账本身幂等，
+   * 重复调用共用同一个 promise。
    */
-  function shutdownRender() {
-    if (renderChild !== null && renderChild.exitCode === null && !renderChild.killed) {
-      renderChild.kill('SIGTERM');
+  let reconcilePromise = null;
+  function ensureReconciled() {
+    if (reconcilePromise === null) {
+      reconcilePromise = reconcileRuns({
+        root: absoluteRoot,
+        currentServicePid: process.pid,
+        currentServiceStartedAt: serviceStartedAt,
+      }).catch((error) => {
+        // 对账失败不能把服务变成不可用：留下日志，仍允许新任务启动。
+        console.error(`启动对账失败：${error.message}`);
+        return null;
+      });
     }
-    renderChild = null;
+    return reconcilePromise;
+  }
+
+  /** GET /api/render：没有任务时明确返回 null；任务字段以服务端内存为唯一事实来源。 */
+  function handleGetRender({ sendJson }) {
+    sendJson(200, { ok: true, task: renderTask });
+  }
+
+  /** GET /api/preview：当前 / 最近一次预览任务；没有则 task:null（与 /api/render 同形状）。 */
+  function handleGetPreview({ sendJson }) {
+    sendJson(200, { ok: true, task: previewTask });
+  }
+
+  /** 预览图的可读 URL：写入时按仓库根算相对路径，读取时只认 `out/preview/` 之下。 */
+  function previewImageUrl(absolutePngPath) {
+    const relative = path.relative(absoluteRoot, absolutePngPath).split(path.sep).join('/');
+    return `/api/preview/image?path=${encodeURIComponent(relative)}`;
   }
 
   /**
-   * GET /api/render：运行中的任务顺带读取临时进度文件，挂上最新完整快照。
-   * 没有任务时明确返回 null；status 三态与其余字段不变，旧客户端可忽略 progress。
+   * 启动抽帧预览 CLI：进度协议、受管启动与渲染一致，但不写监管记录、不占临时成片。
+   *
+   * 预览没有暂停 / 取消：它以 `--supervised` 随服务进程组存活，服务被强杀时由 CLI 的
+   * 父进程看门狗整组退出；正常结束时只保留产物目录与 manifest。
    */
-  function handleGetRender({ sendJson }) {
-    if (renderTask !== null && renderTask.status === 'running' && renderProgress !== null) {
-      attachProgress(renderTask, readLatestProgress(renderProgress.filePath));
+  function launchPreview(task, absoluteProjectPath, absolutePreviewDir) {
+    const child = spawn(process.execPath, [
+      RENDER_CLI,
+      '--progress',
+      '--supervised',
+      '--preview',
+      '--project', absoluteProjectPath,
+      '--preset', task.preset,
+      '--preview-frames', String(task.frames),
+      '--preview-dir', absolutePreviewDir,
+    ], {
+      shell: false, cwd: REPO_ROOT, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const pid = child.pid;
+    if (!Number.isInteger(pid) || pid <= 0) {
+      throw new Error('预览 CLI 启动失败：没有拿到进程 pid');
     }
-    sendJson(200, { ok: true, task: renderTask });
+    task.pgid = pid;
+
+    child.stdin.on('error', () => { /* CLI 退出后写管道失败属正常收尾 */ });
+    child.stdin.end('\n');
+
+    let stderr = '';
+    let settled = false;
+
+    const lines = createLineBuffer((line) => applyProgressToTask(task, line));
+    child.stdout.on('data', (chunk) => lines.push(chunk));
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+
+    /** 成功时把 manifest 读成任务快照：帧号、时间点与可读 URL 都由产物决定。 */
+    function attachManifest() {
+      const manifest = JSON.parse(
+        readFileSync(path.join(absolutePreviewDir, 'manifest.json'), 'utf8'),
+      );
+      task.manifest = manifest;
+      task.dir = path.relative(absoluteRoot, absolutePreviewDir).split(path.sep).join('/');
+      task.images = manifest.frames.map((frame) => ({
+        ...frame,
+        url: previewImageUrl(frame.path),
+      }));
+    }
+
+    function settle(exitCode, fallbackError, signal = null) {
+      if (settled) return;
+      settled = true;
+
+      // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则模块会忽略。
+      lines.flush();
+      captureExitFacts(task, { exitCode, stderr });
+
+      // 与正式渲染同一套骨架：取消进行中只吸收输出、不改状态。预览没有取消入口
+      // （`cancelRequestedAt` 永远不会被设置），这条分支在这里是不可达的，但保留同一形状，
+      // 避免两份 settle 各长一套规则（见 ADR-0009「抽帧预览任务」一节）。
+      if (task.cancelRequestedAt !== undefined) {
+        absorbFailureOutput(task, stderr);
+        return;
+      }
+
+      if (exitCode === 0) {
+        try {
+          attachManifest();
+          task.progress = settleProgress(task, 'success').progress;
+          task.status = 'success';
+        } catch (error) {
+          task.progress = settleProgress(task, 'failure').progress;
+          task.status = 'failure';
+          task.error = `预览完成但产物读取失败：${error.message}`;
+        }
+        return;
+      }
+
+      settleFailure(task, { stderr, fallbackError, exitCode, cliLabel: '预览 CLI' });
+    }
+
+    child.on('error', (error) => {
+      settle(null, `预览 CLI 启动失败：${error.message}`);
+    });
+    child.on('close', (code, signal) => {
+      settle(code, '', signal);
+    });
+  }
+
+  /**
+   * POST /api/preview：`{project, preset?, frames?}`。
+   *
+   * 忙检查与原子占用必须 FIRST（与 /api/render 同一套单例）：渲染在跑、预览在跑都 409，
+   * 不排队。占用之后的校验失败会归还槽位，上一次正式渲染任务与报告完全不受影响。
+   */
+  async function handlePostPreview(payload, { sendJson, sendErrors }) {
+    let body;
+    try {
+      body = JSON.parse(payload);
+    } catch (error) {
+      sendErrors(422, undefined, [`请求体不是合法 JSON：${error.message}`]);
+      return;
+    }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      sendErrors(422, undefined, ['请求体必须是 JSON 对象']);
+      return;
+    }
+
+    // 与渲染共用启动对账：上一代服务留下的进程组不能和本次预览抢同一个工程目录。
+    await ensureReconciled();
+
+    const running = runningTask();
+    if (running !== null) {
+      sendJson(409, {
+        ok: false,
+        errors: ['已有渲染或预览任务正在运行，请等待当前任务结束后再启动'],
+        task: running,
+      });
+      return;
+    }
+
+    const previousTask = previewTask;
+    const task = { status: 'running' };
+    previewTask = task;
+    const reject = (status, requestedPath, errors) => {
+      previewTask = previousTask;
+      sendErrors(status, requestedPath, errors);
+    };
+
+    try {
+      const resolved = resolveProjectPath(absoluteRoot, body.project ?? null);
+      if (!resolved.ok) {
+        reject(resolved.status, body.project, [resolved.message]);
+        return;
+      }
+      if (!existsSync(resolved.absolutePath) || !statSync(resolved.absolutePath).isFile()) {
+        reject(404, resolved.relativePath, [`文件不存在：${resolved.relativePath}`]);
+        return;
+      }
+      let project;
+      try {
+        project = JSON.parse(readFileSync(resolved.absolutePath, 'utf8'));
+      } catch (error) {
+        reject(422, resolved.relativePath, [`project.json 不是合法 JSON：${error.message}`]);
+        return;
+      }
+
+      const targets = Array.isArray(project.targetPresets) ? project.targetPresets : [];
+      let preset = typeof body.preset === 'string' ? body.preset.trim() : '';
+      if (preset === '') {
+        if (targets.length !== 1) {
+          reject(422, resolved.relativePath, [
+            `项目有 ${targets.length} 个目标预设，预览时必须指定 preset：${targets.join('、') || '（空）'}`,
+          ]);
+          return;
+        }
+        [preset] = targets;
+      }
+      if (!targets.includes(preset)) {
+        reject(422, resolved.relativePath, [
+          `目标预设 ${JSON.stringify(preset)} 不属于项目的目标预设集合：${targets.join('、') || '（空）'}`,
+        ]);
+        return;
+      }
+
+      const frames = body.frames === undefined ? DEFAULT_PREVIEW_FRAMES : Number(body.frames);
+      if (!Number.isInteger(frames) || frames < 1) {
+        reject(422, resolved.relativePath, [
+          `抽帧数量必须是正整数，实际为 ${JSON.stringify(body.frames)}`,
+        ]);
+        return;
+      }
+
+      // 产物目录固定按 project.json 所在目录解析；仍要求最终落在服务根内。
+      const previewDir = path.join(
+        path.dirname(resolved.absolutePath), 'out/preview', previewTimestamp(),
+      );
+      if (!isInsideRoots([absoluteRoot], previewDir)) {
+        reject(403, resolved.relativePath, ['预览目录越界：解析后不在仓库目录内']);
+        return;
+      }
+      const realCheck = checkRealAncestor(absoluteRoot, previewDir);
+      if (!realCheck.ok) {
+        reject(403, resolved.relativePath, [`预览目录校验失败：${realCheck.message}`]);
+        return;
+      }
+
+      const snapshot = createProgressSnapshot();
+      Object.assign(task, {
+        project: resolved.relativePath,
+        preset,
+        frames,
+        dir: path.relative(absoluteRoot, previewDir).split(path.sep).join('/'),
+        startedAt: new Date().toISOString(),
+        finishedAt: undefined,
+        exitCode: undefined,
+        stage: snapshot.stage,
+        progress: snapshot.progress,
+        report: snapshot.report,
+        manifest: null,
+        images: [],
+      });
+
+      try {
+        launchPreview(task, resolved.absolutePath, previewDir);
+      } catch (error) {
+        previewTask = previousTask;
+        throw error;
+      }
+      sendJson(202, { ok: true, task: { ...task } });
+    } catch (error) {
+      previewTask = previousTask;
+      throw error;
+    }
+  }
+
+  /**
+   * 预览图只允许来自 `…/out/preview/` 之下。
+   *
+   * 只靠「仓库根内」不够：那会把 project.json、基准图、使用者任意 PNG 都变成可读资源。
+   * 预览产物目录是唯一合法的图源，所以按路径段判定（`..` 已经在解析时归一化掉），
+   * 且要求 `preview` 之后还有至少一段（目录本身不可读）。
+   */
+  function isInsidePreviewDir(relativePath) {
+    const segments = relativePath.split(path.sep);
+    for (let index = 0; index + 2 < segments.length; index += 1) {
+      if (segments[index] === 'out' && segments[index + 1] === 'preview') return true;
+    }
+    return false;
+  }
+
+  /** GET /api/preview/image?path=<相对仓库根>：只读预览产物 PNG 的端点。 */
+  function handlePreviewImage(requestedPath, response, sendErrors) {
+    const requested = requestedPath === null || requestedPath === undefined
+      ? ''
+      : String(requestedPath).trim();
+    const outside = () => sendErrors(403, requested || undefined, [
+      '预览图越界：只允许读取 out/preview/ 下的预览图',
+    ]);
+
+    if (requested === '') {
+      outside();
+      return;
+    }
+
+    // 通用守卫仍先跑一遍：绝对路径、空字符、符号链接逃逸都由同一套规则挡下；
+    // 但本端点的答复统一成 403，不靠状态码差异透露仓库里有什么。
+    const guard = createPathGuard([absoluteRoot]);
+    const resolved = guard.resolve(requested);
+    if (!resolved.ok) {
+      outside();
+      return;
+    }
+    if (!isInsidePreviewDir(resolved.relativePath)) {
+      outside();
+      return;
+    }
+    if (path.extname(resolved.absolutePath).toLowerCase() !== '.png') {
+      sendErrors(400, requestedPath, ['预览图只允许 PNG 文件']);
+      return;
+    }
+    if (!existsSync(resolved.absolutePath) || !statSync(resolved.absolutePath).isFile()) {
+      sendErrors(404, requestedPath, [`文件不存在：${resolved.relativePath}`]);
+      return;
+    }
+    response.writeHead(200, {
+      'content-type': 'image/png',
+      'cache-control': 'no-store',
+    });
+    createReadStream(resolved.absolutePath).pipe(response);
   }
 
   /**
    * 以参数数组启动真正出片的 CLI，并持续消费两个输出流，避免长报告填满管道缓冲后卡死。
-   * 进程 close 后才把报告、退出码与三态一次性写回任务；不复制、不迁移任何渲染逻辑。
-   * `--progress-file` 指向本任务独占的临时文件，绝不与上一次渲染共用。
+   *
+   * `--progress` 让 CLI 在 stdout 上逐行发 NDJSON 事件：这里按行解析，只把 stage / progress /
+   * report 三类事件应用到一个纯状态模块（editor/render-progress.mjs），非法、未知、重复、
+   * 乱序的行一律由模块忽略。进程 close 后才把报告、退出码与终态写回任务；不复制任何渲染逻辑。
+   *
+   * 进程形态（ADR-0008）：`detached: true` 让 CLI 自建进程组（pid === pgid），FFmpeg 继承同组，
+   * 这样「按组终止」既不会连服务一起杀，也能收走 FFmpeg。`--supervised` 是两件事：
+   * 1) CLI 先等 stdin 的一行启动信号再渲染；本函数在**写完监管记录之后**才放行，
+   *    因此「记录先于第一帧」是硬保证（服务在放行前死掉，CLI 读到 EOF 就自行退出）；
+   * 2) CLI 内嵌父进程存活看门狗（服务被 SIGKILL 时整组自杀）。
    */
-  function launchRender(task, absoluteProjectPath, absoluteOut, progressFile) {
+  function launchRender(task, absoluteProjectPath, absoluteOut) {
+    const runId = newRunId();
+    const recordFile = runRecordPathOf(absoluteRoot, runId);
     const child = spawn(process.execPath, [
       RENDER_CLI,
+      '--progress',
+      '--supervised',
       '--project', absoluteProjectPath,
       '--preset', task.preset,
       '--out', absoluteOut,
-      '--progress-file', progressFile,
-    ], { shell: false, cwd: REPO_ROOT });
-    renderChild = child;
-    renderChildClosed = new Promise((resolve) => { child.once('close', resolve); });
+    ], {
+      shell: false, cwd: REPO_ROOT, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
+    });
 
-    let stdout = '';
+    const pid = child.pid;
+    if (!Number.isInteger(pid) || pid <= 0) {
+      throw new Error('渲染 CLI 启动失败：没有拿到进程 pid');
+    }
+
+    // detached 下 CLI 自己就是组长，pid 即 pgid；临时成片名里的 pid 与它一致。
+    const pgid = pid;
+    const tempPath = tempOutputPath(absoluteOut, pgid);
+    const startedAt = new Date().toISOString();
+    const run = {
+      task,
+      child,
+      runId,
+      pgid,
+      tempPath,
+      recordFile,
+      settled: false,
+      closed: new Promise((resolve) => {
+        child.once('close', (code, signal) => resolve({ code, signal }));
+        child.once('error', () => resolve({ code: null, signal: null }));
+      }),
+    };
+    // `runId` 只进落盘记录与内部 run 句柄，不进对外任务快照（规格 Out of Scope：不引入任务 ID）；
+    // `pgid` 保留：它是进程组诊断信息，取消与暂停都要靠它，不是任务标识。
+    task.pgid = pgid;
+
+    // 记录必须在这一刻同步落盘：202 与新任务的第一帧都排在它之后。
+    try {
+      writeRunRecord(recordFile, {
+        version: RUN_RECORD_VERSION,
+        runId,
+        phase: 'running',
+        servicePid: process.pid,
+        serviceStartedAt,
+        cliPid: pid,
+        pgid,
+        startedAt,
+        // 对账时的命令行标识：组长命令行必须包含它（这里是 CLI 的绝对路径）。
+        commandMatch: RENDER_CLI,
+        projectPath: absoluteProjectPath,
+        preset: task.preset,
+        targetPath: absoluteOut,
+        tempPath,
+      });
+    } catch (error) {
+      try { process.kill(-pgid, 'SIGKILL'); } catch { /* 组已经空了 */ }
+      throw new Error(`渲染监管记录写入失败：${error.message}（${recordFile}）`);
+    }
+
+    renderRun = run;
+
+    // 放行：CLI 收到这一行才开始校验与渲染；服务在放行前死掉时 stdin 直接 EOF，CLI 自行退出。
+    child.stdin.on('error', () => { /* CLI 退出后写管道失败属正常收尾 */ });
+    child.stdin.end('\n');
+
     let stderr = '';
-    let settled = false;
-    child.stdout.on('data', (chunk) => { stdout += chunk; });
+
+    // 行缓冲与「一行进、快照出」的解析与预览共用同一份实现（editor/supervised-task.mjs）。
+    const lines = createLineBuffer((line) => applyProgressToTask(task, line));
+    child.stdout.on('data', (chunk) => lines.push(chunk));
     child.stderr.on('data', (chunk) => { stderr += chunk; });
 
-    function settle(exitCode, fallbackError) {
-      if (settled) return;
-      settled = true;
-      renderChild = null;
-      // 先取最后一份完整快照再删文件：终态任务仍能返回 done 供机器可读通道查看。
-      if (renderProgress !== null) {
-        attachProgress(task, readLatestProgress(renderProgress.filePath));
-      }
-      cleanupRenderProgress();
-      task.exitCode = exitCode;
-      task.finishedAt = new Date().toISOString();
-      if (exitCode === 0) {
-        // 成功报告沿用 stdout（stderr 只可能有「提示」等非报告内容）。
-        task.report = stdout;
-        task.status = 'success';
-      } else {
-        // 配置 / 画幅校验失败时 CLI 把报告写在 stderr，stdout 可能完全为空；
-        // 两流都 drain 后合并呈现，失败报告才不会变成空字符串。
-        task.report = [stdout.trim(), stderr.trim()].filter(Boolean).join('\n');
-        task.status = 'failure';
-        task.error = fallbackError || stderr.trim() || `渲染 CLI 以退出码 ${exitCode} 结束`;
+    /** stderr 尾部：终态要能诊断「为什么停的」，但不必把整段日志塞进任务快照。 */
+    const stderrTail = () => stderr.trim().slice(-STDERR_TAIL_CHARS);
+
+    /** 落定监管记录；失败只写日志，不影响任务状态（记录是诊断资产，不是正确性依赖）。 */
+    function writeRunPhase(phase, patch = {}) {
+      try {
+        updateRunRecord(recordFile, { phase, ...patch });
+      } catch (error) {
+        console.error(`渲染监管记录落定失败（${phase}）：${error.message}（${recordFile}）`);
       }
     }
 
-    child.on('error', (error) => settle(null, `渲染 CLI 启动失败：${error.message}`));
-    child.on('close', (code) => {
-      // 启动失败时 error 会先落定一次，紧随其后的 close 不再覆盖结果。
-      if (task.status === 'running') settle(code, '');
+    function settle(exitCode, fallbackError, signal = null) {
+      // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则模块会忽略。
+      lines.flush();
+      captureExitFacts(task, { exitCode, stderr });
+      snapshotLastProgress(task);
+
+      // 取消进行中：终态只能由取消流程在「确认进程组退出 + 清理完成」后落定（ADR-0009 取消一节）。
+      // 这里保留退出码、日志与最后进度，但绝不改 status、也不落记录终态。
+      if (task.cancelRequestedAt !== undefined) {
+        absorbFailureOutput(task, stderr);
+        return;
+      }
+
+      if (exitCode === 0) {
+        // 成功：百分比 100 只在这里落定（CLI 已完成成片检查与报告），报告来自 report 事件。
+        task.progress = settleProgress(task, 'success').progress;
+        task.status = 'success';
+        writeRunPhase('finished', { exit: { code: 0, signal }, finishedAt: task.finishedAt });
+        return;
+      }
+
+      // 失败：CLI 按协议不发 report 事件，错误全文在 stderr；stdout 是 NDJSON，不能当报告。
+      settleFailure(task, { stderr, fallbackError, exitCode, cliLabel: '渲染 CLI' });
+      writeRunPhase('failed', { exit: { code: exitCode, signal }, finishedAt: task.finishedAt });
+    }
+
+    run.settle = settle;
+    run.stderrTail = stderrTail;
+    run.writeRunPhase = writeRunPhase;
+
+    child.on('error', (error) => {
+      if (run.settled) return;
+      run.settled = true;
+      settle(null, `渲染 CLI 启动失败：${error.message}`);
     });
+    child.on('close', (code, signal) => {
+      // 启动失败时 error 会先落定一次，紧随其后的 close 不再覆盖结果。
+      if (run.settled) return;
+      run.settled = true;
+      settle(code, '', signal);
+    });
+  }
+
+  /**
+   * 取消一个正在跑的渲染（后台执行，HTTP 只返回当前快照）。
+   *
+   * 顺序是硬要求：`SIGTERM` 整组（给 CLI 落取消状态的机会）→ 等 ≤ 3 s → 仍未消失则 `SIGKILL`
+   * 整组 → 再等 ≤ 2 s → **确认整组消失** → 删本次临时成片 → 才把任务置 `canceled`。
+   * 任一步没达成都不进 `canceled`：清理失败进 `failure` 并写明原因，进程杀不掉也进 `failure`，
+   * 都不删临时文件、不谎报取消完成（ADR-0009、Q32）。
+   */
+  async function finishCancel(run) {
+    const { task, pgid } = run;
+
+    // 暂停中取消必须先唤醒：停在 T 状态的进程只会把 SIGTERM 挂着，直到恢复才处理
+    // （不先 SIGCONT 的话，下面必然白等 3 s 再 SIGKILL，丢掉 CLI 优雅清理的机会）。
+    const release = await renderPause.releaseForCancel(run);
+
+    const term = signalGroup(pgid, 'SIGTERM');
+    let clearedMs = term.alreadyGone === true ? 0 : await waitGroupGone(pgid, CANCEL_TERM_WAIT_MS);
+    let forcedKill = false;
+    if (clearedMs === null) {
+      forcedKill = true;
+      signalGroup(pgid, 'SIGKILL');
+      clearedMs = await waitGroupGone(pgid, CANCEL_KILL_WAIT_MS);
+    }
+
+    // 整组消失后 close 一般紧随其后；给 2 s 兜底，避免状态永远卡在 running。
+    if (!run.settled) await Promise.race([run.closed, sleep(CANCEL_CLOSE_WAIT_MS)]);
+
+    // 取消请求与正常收尾撞车：CLI 已经以退出码 0 结束（成片已 rename、临时文件已消失），
+    // 这时如实报成功，不能把一次正常完成谎报成取消。
+    if (task.exitCode === 0) {
+      task.status = 'success';
+      task.finishedAt = task.finishedAt ?? new Date().toISOString();
+      task.progress = settleProgress(task, 'success').progress;
+      task.lastProgress = { ...task.progress };
+      run.writeRunPhase('finished', {
+        exit: { code: 0, signal: null },
+        finishedAt: task.finishedAt,
+        cancel: { requestedAt: task.cancelRequestedAt, lostRaceToSuccess: true },
+      });
+      return;
+    }
+
+    const settleFacts = {
+      finishedAt: task.finishedAt ?? new Date().toISOString(),
+      exit: { code: task.exitCode ?? null, signal: forcedKill ? 'SIGKILL' : 'SIGTERM' },
+      cancel: {
+        requestedAt: task.cancelRequestedAt,
+        termSent: term.ok,
+        alreadyGone: term.alreadyGone === true,
+        resumedFromPause: release.resumed === true,
+        forcedKill,
+        forcedKillWaitMs: CANCEL_KILL_WAIT_MS,
+        clearedAfterMs: clearedMs,
+      },
+    };
+
+    if (clearedMs === null) {
+      task.status = 'failure';
+      task.finishedAt = settleFacts.finishedAt;
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = `取消失败：渲染进程组 ${pgid} 在 SIGTERM（${CANCEL_TERM_WAIT_MS} ms）与 `
+        + `SIGKILL（${CANCEL_KILL_WAIT_MS} ms）之后仍未退出，临时产物未清理，需人工处理：${run.tempPath}`;
+      run.writeRunPhase('cleanup-failed', settleFacts);
+      return;
+    }
+
+    // 只删本次临时成片：与目标成片同路径时 `discardTempOutput` 会拒绝，绝不误删已有成片。
+    const cleanup = discardTempOutput({ tempPath: run.tempPath, outputPath: task.out });
+    if (cleanup.error !== null) {
+      task.status = 'failure';
+      task.finishedAt = settleFacts.finishedAt;
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = `渲染进程已终止，但临时产物清理失败：${cleanup.error.message}（${run.tempPath}）`;
+      run.writeRunPhase('cleanup-failed', {
+        ...settleFacts,
+        cleanup: { removed: false, reason: cleanup.error.message, path: run.tempPath },
+      });
+      return;
+    }
+
+    task.status = 'canceled';
+    task.canceledAt = new Date().toISOString();
+    task.finishedAt = settleFacts.finishedAt;
+    // 取消不是成功：百分比保持取消那一刻的值（绝不补到 100）。
+    task.progress = settleProgress(task, 'failure').progress;
+    task.lastProgress = task.lastProgress ?? { ...task.progress };
+    run.writeRunPhase('aborted', {
+      ...settleFacts,
+      canceledAt: task.canceledAt,
+      cleanup: { removed: cleanup.removed, path: run.tempPath },
+    });
+  }
+
+  /**
+   * POST /api/render/cancel：无请求体。
+   *
+   * 幂等是这一层的全部难点：没任务 / 已终态 / 已在取消中，都只返回当前快照，
+   * **不投递任何信号、不推进状态**。真正的终止在后台按 `finishCancel` 的顺序执行。
+   */
+  function handlePostRenderCancel({ sendJson }) {
+    const task = renderTask;
+    if (task === null || task.status !== 'running' || task.cancelRequestedAt !== undefined) {
+      sendJson(200, { ok: true, task });
+      return;
+    }
+
+    task.cancelRequestedAt = new Date().toISOString();
+    const run = renderRun;
+    if (run === null || run.task !== task) {
+      // 理论不可达：running 却没握住进程组句柄。绝不谎报取消，直接给可诊断的失败。
+      task.status = 'failure';
+      task.finishedAt = new Date().toISOString();
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = '取消失败：找不到当前任务的进程组记录，请人工检查是否仍有渲染进程在写文件';
+      sendJson(200, { ok: true, task });
+      return;
+    }
+
+    run.cancelPromise = finishCancel(run).catch((error) => {
+      task.status = 'failure';
+      task.finishedAt = task.finishedAt ?? new Date().toISOString();
+      task.error = `取消失败：${error.message}`;
+    });
+    sendJson(200, { ok: true, task });
+  }
+
+  /**
+   * POST /api/render/pause 与 POST /api/render/resume：无请求体。
+   *
+   * 幂等与「确认后才改状态」都由 `editor/render-pause.mjs` 负责：
+   * 没任务 / 已终态 / 取消中 / 已是目标状态 → 200 + 当前快照，不投递任何信号；
+   * 信号确认失败 → 500 + 可诊断原因，任务状态保持原样（绝不谎报已暂停 / 已恢复）。
+   */
+  async function handlePostRenderPause(paused, { sendJson }) {
+    const task = renderTask;
+    const result = paused
+      ? await renderPause.pause(task, renderRun)
+      : await renderPause.resume(task, renderRun);
+    if (result.ok !== true) {
+      sendJson(result.status, { ok: false, errors: result.errors, task });
+      return;
+    }
+    sendJson(200, { ok: true, task });
   }
 
   /**
@@ -642,19 +1287,25 @@ export function createEditorServer({
       return;
     }
 
-    // 已有 running 任务：直接 409 并带回当前任务；校验非法与否都不重要。
-    if (renderTask !== null && renderTask.status === 'running') {
+    // 启动对账必须先于任何新任务被接受：上一代服务留下的进程组还在写同一个目录时，
+    // 开一个新渲染只会让两份临时文件互相踩（ADR-0008）。对账幂等，这里只会真正执行一次。
+    await ensureReconciled();
+
+    // 已有 running 任务（渲染或预览）：直接 409 并带回当前任务；校验非法与否都不重要。
+    const running = runningTask();
+    if (running !== null) {
       sendJson(409, {
         ok: false,
-        errors: ['已有渲染任务正在运行，请等待当前任务结束后再启动'],
-        task: renderTask,
+        errors: ['已有渲染或预览任务正在运行，请等待当前任务结束后再启动'],
+        task: running,
       });
       return;
     }
 
     // 检查与占用之间没有 await：singleton 原子占用，后到请求立刻看到 running。
     const previousTask = renderTask;
-    const task = { status: 'running' };
+    // `paused` 从第一份快照就存在（缺省 false）：GET / 202 / 409 的形状一致，前端无需猜字段。
+    const task = { status: 'running', paused: false };
     renderTask = task;
     const reject = (status, requestedPath, errors) => {
       renderTask = previousTask;
@@ -701,14 +1352,9 @@ export function createEditorServer({
         return;
       }
 
-      // 每个任务独占一个临时进度文件：不与上一次渲染共用，也不复用旧 NDJSON。
-      try {
-        renderProgress = createRenderProgressWorkspace();
-      } catch (error) {
-        reject(500, resolved.relativePath, [`无法创建渲染进度文件：${error.message}`]);
-        return;
-      }
-
+      // 初始快照就带 stage/progress：POST 返回与紧随其后的 GET 都不会缺字段；
+      // 准备阶段没有帧，percent 必须是 null，不能靠阶段编造百分比。
+      const snapshot = createProgressSnapshot();
       Object.assign(task, {
         project: resolved.relativePath,
         preset,
@@ -716,19 +1362,19 @@ export function createEditorServer({
         startedAt: new Date().toISOString(),
         finishedAt: undefined,
         exitCode: undefined,
-        report: '',
+        stage: snapshot.stage,
+        progress: snapshot.progress,
+        report: snapshot.report,
       });
-      const accepted = { ...task };
       try {
-        launchRender(task, resolved.absolutePath, out.absolutePath, renderProgress.filePath);
+        launchRender(task, resolved.absolutePath, out.absolutePath);
       } catch (error) {
-        cleanupRenderProgress();
         renderTask = previousTask;
         throw error;
       }
-      sendJson(202, { ok: true, task: accepted });
+      // 快照在 launchRender 之后取：pgid 必须出现在 202 响应里（取消与诊断都要用）。
+      sendJson(202, { ok: true, task: { ...task } });
     } catch (error) {
-      cleanupRenderProgress();
       renderTask = previousTask;
       throw error;
     }
@@ -769,9 +1415,56 @@ export function createEditorServer({
           return;
         }
         handleAssetProbe(
-          assetRoots, absoluteRoot,
+          assetRoots, realRoots, absoluteRoot,
           url.searchParams.get('path'), url.searchParams.get('project'), responder,
         );
+        return;
+      }
+
+      if (url.pathname === '/api/preview/image') {
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET`]);
+          return;
+        }
+        handlePreviewImage(url.searchParams.get('path'), response, sendErrors);
+        return;
+      }
+
+      if (url.pathname === '/api/preview') {
+        if (request.method === 'GET') {
+          handleGetPreview(responder);
+          return;
+        }
+        if (request.method === 'POST') {
+          let payload;
+          try {
+            payload = await readBody(request);
+          } catch (error) {
+            sendErrors(413, undefined, [error.message]);
+            return;
+          }
+          await handlePostPreview(payload, responder);
+          return;
+        }
+        sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET / POST`]);
+        return;
+      }
+
+      if (url.pathname === '/api/render/cancel') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        handlePostRenderCancel(responder);
+        return;
+      }
+
+      if (url.pathname === '/api/render/pause' || url.pathname === '/api/render/resume') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        await handlePostRenderPause(url.pathname === '/api/render/pause', responder);
         return;
       }
 
@@ -812,24 +1505,26 @@ export function createEditorServer({
     }
   });
 
-  // 关闭服务（测试的 after 钩子、真实进程的信号处理）都要回收未完成任务。
-  server.on('close', shutdownRender);
-  /** 等当前 CLI 子进程退干净（目录清理在 settle 里完成）；调用方随后可安全删自己的目录。 */
-  server.waitForRenderChild = () => renderChildClosed;
+  /**
+   * 优雅关闭前释放暂停：暂停中的 CLI 停在 `T` 状态，它的父进程看门狗也在同组被停，
+   * 服务关掉之后既不会自尽也不会继续跑，只能等下次启动对账。这里先 `SIGCONT`
+   * 把组放回运行态，让它按既有路径（看门狗发现父进程消失 / 渲染自然完成）收尾。
+   */
+  server.releasePausedRender = () => renderPause.releaseForCancel(renderRun);
+
   return server;
 }
 
 /**
  * 启动服务。
- * @param {{ root?: string, allowRoots?: string[], progressRoot?: string, port?: number,
- *           host?: string }} [options]
+ * @param {{ root?: string, allowRoots?: string[], port?: number, host?: string }} [options]
  * @returns {Promise<{ server: import('node:http').Server, port: number, host: string,
  *                     url: string, close: () => Promise<void> }>}
  */
 export async function startEditorServer({
-  root = REPO_ROOT, allowRoots, progressRoot, port = 0, host = '127.0.0.1',
+  root = REPO_ROOT, allowRoots, port = 0, host = '127.0.0.1',
 } = {}) {
-  const server = createEditorServer({ root, allowRoots, progressRoot });
+  const server = createEditorServer({ root, allowRoots });
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -843,10 +1538,11 @@ export async function startEditorServer({
     host,
     url: `http://${host}:${actualPort}`,
     close: () => new Promise((resolve) => {
-      server.close(() => {
-        // shutdownRender 已发出终止信号；等 CLI 退出、settle 清完目录再 resolve。
-        server.waitForRenderChild().then(resolve, resolve);
-      });
+      // 先释放暂停（幂等，未暂停时是空操作），再关监听；两层都不会因对账/信号失败阻断关闭。
+      Promise.resolve()
+        .then(() => server.releasePausedRender?.())
+        .catch(() => {})
+        .then(() => server.close(resolve));
     }),
   };
 }
@@ -881,13 +1577,6 @@ if (invokedDirectly) {
     });
     console.log(`编辑器已启动：${handle.url}/（文档根 ${root}）`);
     console.log('按 Ctrl+C 停止。');
-
-    // 进程被中断时先让服务走关闭钩子：中止未完成的渲染并删掉临时进度目录。
-    const stop = () => {
-      handle.close().finally(() => process.exit(0));
-    };
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
   } catch (error) {
     console.error(`启动失败：${error.message}`);
     process.exit(1);

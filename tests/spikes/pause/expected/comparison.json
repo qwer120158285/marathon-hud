@@ -1,0 +1,177 @@
+{
+  "sampleFrames": [
+    0,
+    150,
+    299,
+    300,
+    301,
+    449,
+    450,
+    451,
+    749,
+    750,
+    751,
+    899,
+    900
+  ],
+  "extractedCounts": {
+    "control": 13,
+    "paused": 13
+  },
+  "controlProbe": {
+    "stream": {
+      "codec_name": "h264",
+      "width": 1080,
+      "height": 1920,
+      "pix_fmt": "yuv420p",
+      "r_frame_rate": "30/1",
+      "avg_frame_rate": "30/1",
+      "nb_frames": "901"
+    },
+    "format": {
+      "duration": "30.033333",
+      "size": "166155293"
+    }
+  },
+  "pausedProbe": {
+    "stream": {
+      "codec_name": "h264",
+      "width": 1080,
+      "height": 1920,
+      "pix_fmt": "yuv420p",
+      "r_frame_rate": "30/1",
+      "avg_frame_rate": "30/1",
+      "nb_frames": "901"
+    },
+    "format": {
+      "duration": "30.033333",
+      "size": "166155293"
+    }
+  },
+  "frameComparisons": [
+    {
+      "frameIndex": 0,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 150,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 299,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 300,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 301,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 449,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 450,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 451,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 749,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 750,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 751,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 899,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    },
+    {
+      "frameIndex": 900,
+      "differingPixels": 0,
+      "totalPixels": 2073600,
+      "ratio": 0,
+      "maxChannelDiff": 0
+    }
+  ],
+  "reportsEqual": false,
+  "controlPlainLogs": [
+    "校验通过：/tmp/pause-spike-20261128/project.json",
+    "",
+    "画布预设  douyin-portrait（抖音竖屏）",
+    "  画布尺寸      1080 × 1920",
+    "  源视频        /tmp/pause-spike-20261128/clip.mp4",
+    "  视频规格      1920×1080，SAR 未标注（按 1:1 处理），DAR 未标注（按画面宽高处理），旋转 -90°，时长 30.030 s",
+    "  帧率          30 fps（固定），对齐偏移 0 ms",
+    "",
+    "成片  /tmp/pause-spike-20261128/out/control.mp4",
+    "  宽高          1080 × 1920",
+    "  帧率          30 fps",
+    "  帧数          901（= round(30.03 × 30)）",
+    "  合成          overlay 0:0，源视频构图未被 scale / crop / pad 改动",
+    "  RGBA 管道     901 帧，7473254400 字节（= 8294400 × 901）"
+  ],
+  "pausedPlainLogs": [
+    "校验通过：/tmp/pause-spike-20261128/project.json",
+    "",
+    "画布预设  douyin-portrait（抖音竖屏）",
+    "  画布尺寸      1080 × 1920",
+    "  源视频        /tmp/pause-spike-20261128/clip.mp4",
+    "  视频规格      1920×1080，SAR 未标注（按 1:1 处理），DAR 未标注（按画面宽高处理），旋转 -90°，时长 30.030 s",
+    "  帧率          30 fps（固定），对齐偏移 0 ms",
+    "",
+    "成片  /tmp/pause-spike-20261128/out/paused.mp4",
+    "  宽高          1080 × 1920",
+    "  帧率          30 fps",
+    "  帧数          901（= round(30.03 × 30)）",
+    "  合成          overlay 0:0，源视频构图未被 scale / crop / pad 改动",
+    "  RGBA 管道     901 帧，7473254400 字节（= 8294400 × 901）"
+  ]
+}

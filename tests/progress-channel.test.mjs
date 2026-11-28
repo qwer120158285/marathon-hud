@@ -20,7 +20,7 @@ import {
   createProgressReporter,
   openProgressChannel,
   parseProgressEvents,
-} from '../cli/progress.mjs';
+} from '../cli/progress-file.mjs';
 
 /** 新建临时目录下的进度文件路径。 */
 function tempFile(name = 'progress.ndjson') {

@@ -75,6 +75,17 @@ test('帧循环交出直通 RGBA：半透明白的 R/G/B 保持 255，alpha 才�
   assert.ok(Math.abs(a - 107) <= 1, `alpha ${a} 应为 0.42 × 255 ≈ 107`);
 });
 
+// 区间外帧（全透明）经过反预乘必须保持全 0：0 不能当除数，也不能被「修正」成别的值。
+// 否则区间外的 HUD 帧会带上颜色，盖住源视频画面（#39）。
+test('全透明帧经过反预乘仍逐字节为 0', () => {
+  const { canvas, ctx } = createCanvas({ width: 4, height: 4 });
+  ctx.clearRect(0, 0, 4, 4);
+  assert.ok([...canvas.data()].every((byte) => byte === 0), '清屏后画布应当全 0');
+
+  const buffer = readFrameRgba(canvas);
+  assert.ok([...buffer].every((byte) => byte === 0), '全透明帧反预乘后必须仍为全 0');
+});
+
 test('写入字节数 = W × H × 4 × 帧数，且每次 write 恰好一帧', async () => {
   const lengths = [];
   const sink = {
@@ -115,6 +126,29 @@ test('计数 sink 统计的字节数与帧数和帧循环返回值一致', async
   assert.equal(sink.frames, 3);
   assert.equal(sink.bytes, bytesPerFrame(TINY) * 3);
   assert.equal(result.bytesWritten, sink.bytes);
+});
+
+// 进度上报的时序契约（ticket #33）：onFrame 只能报「已经画完并交给 sink」的帧号。
+test('onFrame 在每帧交给 sink 之后才回调，帧号从 0 连续到 totalFrames-1', async () => {
+  const sink = createCountingSink();
+  const reported = [];
+
+  await runFrameLoop({
+    motion: FLAT_MOTION,
+    preset: TINY,
+    fps: 30,
+    totalFrames: 3,
+    static: emptyStaticLayer(TINY),
+    sink,
+    onFrame(frame, totalFrames) {
+      // 回调时这一帧必须已经进了 sink：报得比写得早，消费者就会看到不存在的帧。
+      assert.equal(sink.frames, frame + 1, `第 ${frame} 帧在交给 sink 之前就被上报了`);
+      assert.equal(totalFrames, 3);
+      reported.push(frame);
+    },
+  });
+
+  assert.deepEqual(reported, [0, 1, 2]);
 });
 
 // #7 的背压要挂在 write 返回值上：异步 write 必须逐帧等待，不能并发堆积帧。

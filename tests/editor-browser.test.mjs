@@ -1,6 +1,6 @@
 /**
  * 编辑器渲染面板冒烟测试：Chrome headless 真实加载页面，启动真实渲染任务，
- * 检查三态文本、总体进度 + 当前阶段展示、CLI 报告保留与刷新恢复。
+ * 检查状态区文案（阶段 + 渲染阶段百分比 + 已用时间）、CLI 报告保留与刷新恢复。
  *
  * 几何正确性由 editor-layout.test.mjs 覆盖；其余编辑器 UI 冒烟在
  * editor-ui-basics.test.mjs。拆文件是为了把单文件真实 Chrome 时长留在
@@ -50,9 +50,10 @@ test(
         hasStart: !!document.getElementById('render-start'),
         hasStatus: !!document.getElementById('render-status'),
         hasReport: !!document.getElementById('render-report'),
-        hasProgress: !!document.getElementById('render-progress'),
-        hasProgressPct: !!document.getElementById('render-progress-pct'),
-        hasStage: !!document.getElementById('render-stage'),
+        // 合并后状态区只有一个 #render-status（阶段 + 渲染阶段百分比 + 已用时间），
+        // 另有暂停 / 取消两个动作入口；不再有独立的进度区。
+        hasPause: !!document.getElementById('render-pause'),
+        hasCancel: !!document.getElementById('render-cancel'),
       }))()`);
       assert.deepEqual(panel, {
         exists: true,
@@ -61,9 +62,8 @@ test(
         hasStart: true,
         hasStatus: true,
         hasReport: true,
-        hasProgress: true,
-        hasProgressPct: true,
-        hasStage: true,
+        hasPause: true,
+        hasCancel: true,
       });
 
       await evaluate(cdp, sessionId, `(() => {
@@ -90,19 +90,9 @@ test(
       // 在页面内高频采样状态与进度文本：渲染中只持续几秒，CDP 轮询可能刚好错过。
       await evaluate(cdp, sessionId, `(() => {
         window.__renderStatusLog = [];
-        window.__renderProgressLog = [];
         window.__renderStatusTimer = setInterval(() => {
           const text = document.getElementById('render-status').textContent;
           if (window.__renderStatusLog.at(-1) !== text) window.__renderStatusLog.push(text);
-          const box = document.getElementById('render-progress');
-          const pct = document.getElementById('render-progress-pct').textContent;
-          const stage = document.getElementById('render-stage').textContent;
-          const last = window.__renderProgressLog.at(-1);
-          if (box.hidden) {
-            if (last?.hidden !== true) window.__renderProgressLog.push({ hidden: true, pct, stage });
-          } else if (last?.hidden !== false || last.pct !== pct || last.stage !== stage) {
-            window.__renderProgressLog.push({ hidden: false, pct, stage });
-          }
         }, 30);
         return true;
       })()`);
@@ -122,12 +112,6 @@ test(
           errors: document.getElementById('render-errors').textContent,
           report: document.getElementById('render-report').textContent,
           statusLog: window.__renderStatusLog,
-          progress: {
-            hidden: document.getElementById('render-progress').hidden,
-            pct: document.getElementById('render-progress-pct').textContent,
-            stage: document.getElementById('render-stage').textContent,
-          },
-          progressLog: window.__renderProgressLog,
           panelText: document.getElementById('render-panel').textContent,
           consoleErrors: document.body.dataset.consoleErrors,
         }))()`,
@@ -138,29 +122,34 @@ test(
         snapshot.statusLog.some((text) => /渲染中/.test(text)),
         `未观察到渲染中状态：${JSON.stringify(snapshot.statusLog)}`,
       );
+      // 准备阶段只显示阶段名与耗时，绝不出现伪造百分比。
+      const preparing = snapshot.statusLog.find((text) => /准备中/.test(text));
+      assert.ok(preparing, `未观察到准备阶段文案：${JSON.stringify(snapshot.statusLog)}`);
+      assert.doesNotMatch(preparing, /%/, `准备阶段不应出现百分比：${preparing}`);
+      // 渲染阶段显示服务端算出的真实百分比（整数 + %）。
+      assert.ok(
+        snapshot.statusLog.some((text) => /渲染中 \d+%/.test(text)),
+        `未观察到渲染阶段的百分比：${JSON.stringify(snapshot.statusLog)}`,
+      );
+      assert.match(snapshot.status, /成功 100%/);
+      assert.match(snapshot.status, /已用/);
       assert.match(snapshot.status, /退出码 0/);
       assert.match(snapshot.report, /成片/);
       assert.match(snapshot.report, /帧数/);
       assert.equal(snapshot.consoleErrors, '0');
 
-      // 面板只展示「总体进度 + 当前阶段」两项，成功终态为 100% / 完成。
-      assert.equal(snapshot.progress.hidden, false, '有任务时进度区必须可见');
-      assert.match(snapshot.progress.pct, /^总体进度 100%$/);
-      assert.match(snapshot.progress.stage, /^当前阶段：完成$/);
-
-      const progressEntries = snapshot.progressLog.filter((entry) => entry.hidden === false);
-      assert.ok(progressEntries.length > 0, '采样期间应至少看到一次进度区内容');
+      // 状态区只有一行文本：阶段（准备 / 渲染 / 收尾）+ 渲染阶段百分比 + 已用时间，
+      // 采样序列里的百分比必须单调不减，且 100% 只在成功终态出现。
+      const percentOf = (text) => {
+        const matched = text.match(/(\d+)%/);
+        return matched === null ? null : Number(matched[1]);
+      };
       let previousPct = -1;
-      for (const entry of progressEntries) {
-        assert.match(entry.pct, /^总体进度 \d+%$/, `进度文案格式不符：${entry.pct}`);
-        assert.match(
-          entry.stage,
-          /^当前阶段：(HUD 帧生成|FFmpeg 编码|完成)$/,
-          `阶段文案必须是三阶段之一：${entry.stage}`,
-        );
-        const pct = Number(entry.pct.match(/(\d+)%/)[1]);
-        assert.ok(pct >= previousPct, `已显示进度不得倒退：${previousPct} → ${pct}`);
-        assert.ok(pct < 100 || /完成/.test(entry.stage), `未完成前不得显示 100%：${entry.pct}`);
+      for (const text of snapshot.statusLog) {
+        const pct = percentOf(text);
+        if (pct === null) continue;
+        assert.ok(pct >= previousPct, `已显示进度不得倒退：${previousPct} → ${pct}（${text}）`);
+        assert.ok(pct < 100 || /成功/.test(text), `未成功前不得显示 100%：${text}`);
         previousPct = pct;
       }
       // 只显示总体百分比：HUD / FFmpeg 分项百分比不得出现在面板里。
