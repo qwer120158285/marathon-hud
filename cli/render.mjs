@@ -24,7 +24,14 @@ import {
 import { createCanvas } from './adapter.mjs';
 import { createCountingSink, runFrameLoop } from './frame-loop.mjs';
 import { createProgressEmitter, emitReport } from './progress.mjs';
-import { buildFfmpegArgs, startFfmpeg, FfmpegError } from './ffmpeg.mjs';
+import { buildFfmpegArgs, outputFormatOf, startFfmpeg, FfmpegError } from './ffmpeg.mjs';
+import {
+  commitRenderedOutput,
+  discardTempOutput,
+  OutputCheckError,
+  tempOutputPath,
+  verifyRenderedOutput,
+} from './output-file.mjs';
 import { StageError, runExportValidation } from './validate-pipeline.mjs';
 import { createHudRenderer } from '../core/hud-core.mjs';
 import { formatFadeSummary } from '../shared/fade.js';
@@ -49,7 +56,8 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
                      {"version":1,"type":"progress","frame":<0 起>,"totalFrames":<n>}
                      {"version":1,"type":"report","text":"<最终文本报告原文>"}
                      阶段边界：preparing 含 Schema / 联合校验 / 源视频探测 / 字体与静态层；
-                     rendering 是帧循环；finalizing 含合成器退出、输出检查与报告落定。
+                     rendering 是帧循环；finalizing 含合成器退出、输出检查、原子替换与报告落定
+                     （report 事件一定晚于成片替换）。
                      --dry-run 三个阶段的 stage / progress / report 照发；--validate-only 与
                      --at-frame 没有渲染阶段，只发 preparing + report。失败时不发 report 事件，
                      错误全文只走 stderr，退出码不变。
@@ -58,7 +66,11 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
 导出前校验顺序：配置 Schema → 联合校验（全部目标预设）→ 字体与资源 →
 ffprobe 的 width/height/SAR/DAR/旋转元数据 → HUD 帧尺寸 → 启动 FFmpeg。
 
-退出码：0 成功；2 配置或校验失败；3 FFmpeg 失败；4 数据源缺失。`;
+成片落定：正式渲染先写同目录的 .<basename>.partial-<pid>，FFmpeg 正常退出、输出检查
+与报告生成全部通过后才 rename 成 --out / output.path 指定的成片。失败或中断只删本次
+临时文件，上一次成功的成片始终完好。
+
+退出码：0 成功；2 配置或校验失败；3 FFmpeg 失败（含输出检查不过、被信号中断）；4 数据源缺失。`;
 
 /**
  * 比例字段 → 报告文本。
@@ -303,7 +315,12 @@ async function dryRun({ args, loaded, progress }) {
 /**
  * 完整渲染：校验通过后启动 FFmpeg，把帧循环的 sink 接到它的 stdin。
  *
- * 退出码口径：校验失败 2 / 数据源缺失 4 / FFmpeg 启动失败、非零退出、提前退出一律 3。
+ * 成片落定走「临时成片 + 原子替换」（ADR-0006 修订 2）：FFmpeg 写的是同目录的
+ * `.<basename>.partial-<pid>`，只有 FFmpeg 正常退出、输出检查与报告生成都通过之后，
+ * 才 `rename` 成目标成片。所以失败、中断都不会删掉或覆盖上一次成功的成片。
+ *
+ * 退出码口径：校验失败 2 / 数据源缺失 4 / FFmpeg 启动失败、非零退出、提前退出、
+ * 输出检查不过、被信号中断一律 3。
  * 输出路径不做自动建目录：写不进去就交给 FFmpeg 报错，工具不隐式改动文件系统。
  */
 async function renderVideo({ args, loaded, progress }) {
@@ -320,6 +337,24 @@ async function renderVideo({ args, loaded, progress }) {
   const outputPath = args.out === undefined
     ? path.resolve(projectDir, configuredPath)
     : path.resolve(args.out);
+  const tempPath = tempOutputPath(outputPath);
+
+  /**
+   * 失败统一收尾：删本次临时成片（删不掉就把原因说清楚），逐行打印错误，返回退出码。
+   * 目标成片一律不碰——这是本票唯一不可协商的约束。
+   */
+  function fail(stageId, messages, exitCode) {
+    const cleanup = discardTempOutput({ tempPath, outputPath });
+    const lines = [...messages];
+    if (cleanup.error !== null) {
+      lines.push(`临时成片清理失败（${cleanup.error.message}）：${tempPath}`);
+    }
+    const stage = new StageError(stageId, lines, exitCode);
+    for (const message of stage.message.split('\n')) {
+      process.stderr.write(`错误：${message}\n`);
+    }
+    return exitCode;
+  }
 
   const prepared = await prepareExport({ args, loaded, progress });
   if (prepared.exitCode !== undefined) return prepared.exitCode;
@@ -330,56 +365,114 @@ async function renderVideo({ args, loaded, progress }) {
 
   const argsForFfmpeg = buildFfmpegArgs({
     inputPath: validation.videoPath,
-    outputPath,
+    outputPath: tempPath,
     width: preset.width,
     height: preset.height,
     fps,
     totalFrames,
     codec: project.output?.codec ?? 'libx264',
     pixFmt: project.output?.pixFmt ?? 'yuv420p',
+    // 写的是临时成片名（.partial-<pid> 结尾），容器只能按目标成片的扩展名显式指定。
+    outputFormat: outputFormatOf(outputPath),
   });
 
   const ffmpeg = startFfmpeg({ args: argsForFfmpeg });
-  let stats;
-  try {
-    progress.stage('rendering');
-    stats = await runFrameLoop({
-      preset,
-      fps,
-      totalFrames,
-      renderer,
-      sink: ffmpeg.sink,
-      onFrame: (frame, total) => progress.frame(frame, total),
-    });
-    // 收尾从帧循环返回开始：合成器退出、成片检查与报告落定都在这个阶段里。
-    progress.stage('finalizing');
-    await ffmpeg.finish();
-  } catch (error) {
+
+  // 中断（SIGTERM / SIGINT）：中止 FFmpeg、删本次临时成片、以非 0 退出码退出。
+  // 这不是取消接口（那是票 06），只是保证「被打断时上一版成片还完整可用」。
+  let interrupted = false;
+  const onSignal = (signal) => {
+    if (interrupted) return;
+    interrupted = true;
     ffmpeg.abort();
-    if (error instanceof FfmpegError) {
-      // 环节名沿用导出前校验的最后一步，错误文本里能看出是 FFmpeg 这一步挂的。
-      const stage = new StageError('ffmpeg-start', error.message.split('\n'), EXIT_FFMPEG_ERROR);
-      for (const message of stage.message.split('\n')) {
-        process.stderr.write(`错误：${message}\n`);
+    const cleanup = discardTempOutput({ tempPath, outputPath });
+    process.stderr.write(
+      `错误：收到 ${signal}，渲染已中断；目标成片未改动：${outputPath}\n`,
+    );
+    if (cleanup.error !== null) {
+      process.stderr.write(`错误：临时成片清理失败（${cleanup.error.message}）：${tempPath}\n`);
+    }
+    process.exit(EXIT_FFMPEG_ERROR);
+  };
+  process.on('SIGTERM', onSignal);
+  process.on('SIGINT', onSignal);
+
+  try {
+    let stats;
+    try {
+      progress.stage('rendering');
+      stats = await runFrameLoop({
+        preset,
+        fps,
+        totalFrames,
+        renderer,
+        sink: ffmpeg.sink,
+        onFrame: (frame, total) => progress.frame(frame, total),
+      });
+      // 收尾从帧循环返回开始：合成器退出、输出检查、原子替换与报告落定都在这个阶段里，
+      // 因此 `report` 事件一定晚于 `rename`，不会出现「报告已说成功、成片还没替换」。
+      progress.stage('finalizing');
+      await ffmpeg.finish();
+    } catch (error) {
+      ffmpeg.abort();
+      if (error instanceof FfmpegError) {
+        // 环节名沿用导出前校验的最后一步，错误文本里能看出是 FFmpeg 这一步挂的。
+        return fail('ffmpeg-start', error.message.split('\n'), EXIT_FFMPEG_ERROR);
       }
-      return EXIT_FFMPEG_ERROR;
+      throw error;
+    }
+
+    // 输出检查：临时成片存在、非空，ffprobe 读回的宽高 / 帧数 / 时长与本次预期一致。
+    // 不过属于出片失败（退出码 3），与 FFmpeg 非零退出同一类，不新造退出码。
+    try {
+      verifyRenderedOutput({ tempPath, preset, fps, totalFrames });
+    } catch (error) {
+      if (error instanceof OutputCheckError) {
+        return fail('ffmpeg-output', error.issues, EXIT_FFMPEG_ERROR);
+      }
+      throw error;
+    }
+
+    // 报告先生成好（报告生成本身也可能失败），再一次性替换目标成片。
+    const report = formatRenderReport({
+      projectPath,
+      preset,
+      videoPath: validation.videoPath,
+      video: validation.video,
+      fps,
+      alignmentOffsetMs,
+      fadeSummary,
+      totalFrames,
+      outputPath,
+      stats,
+    });
+
+    try {
+      commitRenderedOutput({ tempPath, outputPath });
+    } catch (error) {
+      if (error instanceof OutputCheckError) {
+        return fail('ffmpeg-output', error.issues, EXIT_FFMPEG_ERROR);
+      }
+      throw error;
+    }
+
+    // 报告里只写目标成片路径：临时成片的文件名是内部细节，不暴露给使用者。
+    emitReport(progress, report);
+    return EXIT_SUCCESS;
+  } catch (error) {
+    // 没被上面各环节归类的异常（例如共享绘制层抛的普通 Error）会交给 CLI 边界定退出码；
+    // 这里兜底清掉本次临时成片，免得失败后目录里留一个使用者看不懂的 .partial 文件。
+    // 目标成片依旧不碰：`discardTempOutput` 本身拒绝动与目标同路径的文件。
+    ffmpeg.abort();
+    const cleanup = discardTempOutput({ tempPath, outputPath });
+    if (cleanup.error !== null) {
+      process.stderr.write(`错误：临时成片清理失败（${cleanup.error.message}）：${tempPath}\n`);
     }
     throw error;
+  } finally {
+    process.off('SIGTERM', onSignal);
+    process.off('SIGINT', onSignal);
   }
-
-  emitReport(progress, formatRenderReport({
-    projectPath,
-    preset,
-    videoPath: validation.videoPath,
-    video: validation.video,
-    fps,
-    alignmentOffsetMs,
-    fadeSummary,
-    totalFrames,
-    outputPath,
-    stats,
-  }));
-  return EXIT_SUCCESS;
 }
 
 /** `--validate-only` / `--at-frame`：只查配置、布局与数据源，不碰媒体文件。 */

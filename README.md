@@ -139,6 +139,11 @@ node cli/render.mjs --project project.landscape.json --preset bilibili-landscape
 `--out` 覆盖 `output.path`（相对当前目录）；不写时用 `project.json` 里的 `output.path`（相对配置文件目录）。
 输出目录不会自动创建：写不进去就是 FFmpeg 报错、CLI 退出码 3。
 
+成片是**原子替换**的：渲染先写同目录的 `.<成片名>.partial-<pid>`，只有 FFmpeg 正常退出、
+输出检查（存在、非空、ffprobe 实测的宽高 / 帧数 / 时长与预期一致）与报告生成全部通过后，
+才用 `rename` 一次性换成目标成片。所以失败、中断（`Ctrl-C` / `SIGTERM`）都只删本次临时文件，
+上一次成功的成片始终完好；报告里出现的路径永远是目标成片，不是临时文件。
+
 ### 5. 核对某一帧的运动数据
 
 ```bash

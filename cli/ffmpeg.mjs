@@ -12,9 +12,38 @@
  */
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import path from 'node:path';
 
 /** stderr 只保留尾部这么多字符：报错要带 FFmpeg 原文，但不能无限涨。 */
 const STDERR_TAIL_LIMIT = 4000;
+
+/** 成片扩展名 → FFmpeg 复用器名。临时成片名字不是以扩展名结尾，只能显式指定容器。 */
+const MUXERS = new Map([
+  ['.mp4', 'mp4'],
+  ['.m4v', 'mp4'],
+  ['.mov', 'mov'],
+  ['.mkv', 'matroska'],
+  ['.webm', 'webm'],
+]);
+
+/**
+ * 由目标成片的扩展名决定容器格式。
+ *
+ * 正式渲染写的是 `.<basename>.partial-<pid>`，FFmpeg 无法从这种名字推断输出格式
+ * （会直接报 «Unable to find a suitable output format»），而容器必须和使用者
+ * 指定的成片扩展名一致——照扩展名给 `-f`，临时成片与目标成片的格式才是同一个。
+ *
+ * @param {string} outputPath 目标成片路径
+ * @returns {string} 例如 `mp4`
+ */
+export function outputFormatOf(outputPath) {
+  const extension = path.extname(outputPath).toLowerCase();
+  const muxer = MUXERS.get(extension);
+  if (muxer === undefined) {
+    throw new RangeError(`无法从扩展名 ${extension === '' ? '（无）' : extension} 判断容器格式：${outputPath}`);
+  }
+  return muxer;
+}
 
 /** FFmpeg 启动失败 / 非零退出 / 提前退出统一用这个错误类型，由 CLI 转成退出码 3。 */
 export class FfmpegError extends Error {
@@ -51,7 +80,7 @@ function stderrExcerpt(stderr) {
  * @param {{
  *   inputPath: string, outputPath: string, width: number, height: number,
  *   fps: number, totalFrames: number, codec?: string, pixFmt?: string,
- *   crf?: number, x264Preset?: string, audioBitrate?: string,
+ *   crf?: number, x264Preset?: string, audioBitrate?: string, outputFormat?: string,
  * }} options
  * @returns {string[]}
  */
@@ -67,6 +96,7 @@ export function buildFfmpegArgs({
   crf = 19,
   x264Preset = 'medium',
   audioBitrate = '192k',
+  outputFormat = null,
 }) {
   if (!Number.isInteger(totalFrames) || totalFrames <= 0) {
     throw new RangeError(`总帧数必须是正整数，实际为 ${totalFrames}`);
@@ -111,6 +141,8 @@ export function buildFfmpegArgs({
     '-c:a', 'aac',
     '-b:a', audioBitrate,
     '-movflags', '+faststart',
+    // 临时成片的名字不是扩展名结尾：容器必须显式给出，否则 FFmpeg 猜不出格式。
+    ...(outputFormat === null ? [] : ['-f', outputFormat]),
     outputPath,
   ];
 }
