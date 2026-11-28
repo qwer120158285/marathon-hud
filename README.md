@@ -153,6 +153,29 @@ npm run weather -- --project project.json
 按「活动开始时刻 + 首个有效 GPS」取一次 Open-Meteo 历史归档的小时值，冻结成 `weatherSnapshot`
 写回 `project.json`。渲染期只读这份快照，不联网；手填快照同样能出片。
 
+### 7. 结构化进度（NDJSON，供脚本与服务端消费）
+
+```bash
+node cli/render.mjs --project project.json --preset douyin-portrait --out out/portrait.mp4 --progress
+```
+
+传 `--progress` 后 **stdout 每行一个纯 NDJSON 事件**（无前缀、无缩进），普通日志与提示全部转到 stderr：
+
+```
+{"version":1,"type":"stage","stage":"preparing","at":1764300000000}
+{"version":1,"type":"progress","frame":0,"totalFrames":360}
+{"version":1,"type":"report","text":"校验通过：…"}
+```
+
+- 阶段固定三选一：`preparing`（Schema / 联合校验 / 源视频探测 / 字体与静态层）、
+  `rendering`（帧循环）、`finalizing`（合成器退出、输出检查与报告落定），进入阶段时各发一次。
+- `progress.frame` 从 0 起连续、单调，只报「已经画完并交给 sink」的帧，`totalFrames` 与报告里的帧数一致。
+- 成功时最后是 `report` 事件，`text` 就是不带 `--progress` 时打印的同一份文本报告；失败时**不发**
+  `report`，错误全文只在 stderr，退出码不变。
+- `--dry-run` 三个阶段照发；`--validate-only` / `--at-frame` 没有渲染阶段，只发 `preparing` 与 `report`。
+
+不传 `--progress` 时 stdout 仍然只有最终文本报告，脚本无需改动。
+
 ## 退出码
 
 | 退出码 | 含义 |

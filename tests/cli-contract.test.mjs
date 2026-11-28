@@ -10,7 +10,7 @@ import {
   EXIT_DATA_MISSING,
 } from '../cli/args.mjs';
 
-// 期望值来源：SPEC-v1 第 4 节 CLI 参数表。
+// 期望值来源：SPEC-v1 第 4 节 CLI 参数表；`--progress` 见规格 #30 §4.4。
 test('解析全部 CLI 参数', () => {
   const args = parseArgs([
     '--project', 'tests/fixtures/project.valid.json',
@@ -18,6 +18,7 @@ test('解析全部 CLI 参数', () => {
     '--out', 'out/final.mp4',
     '--dry-run',
     '--validate-only',
+    '--progress',
   ]);
 
   assert.deepEqual(args, {
@@ -26,6 +27,7 @@ test('解析全部 CLI 参数', () => {
     out: 'out/final.mp4',
     dryRun: true,
     validateOnly: true,
+    progress: true,
     help: false,
   });
 });
