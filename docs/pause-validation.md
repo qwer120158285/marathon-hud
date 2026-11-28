@@ -1,6 +1,6 @@
 # 暂停机制技术验证方案（独立，不修改产品代码）
 
-> 本方案已执行并通过，实测数据与结论见 `docs/pause-validation-report.md`。
+> 本方案已执行并通过，实测数据与结论见 `docs/pause-validation-report.md`；可复现脚本、补丁、配置与原始结果归档在 `tests/spikes/pause/`。
 
 ## 目的
 

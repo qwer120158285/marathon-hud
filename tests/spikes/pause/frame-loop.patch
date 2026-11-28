@@ -1,0 +1,10 @@
+--- a/cli/frame-loop.mjs
++++ b/cli/frame-loop.mjs
+@@ -139,6 +139,7 @@
+     }
+ 
+     bytesWritten += buffer.length;
++    process.stdout.write(`${JSON.stringify({ version: 1, type: 'progress', frame, totalFrames })}\n`);
+   }
+ 
+   return { frames: totalFrames, bytesPerFrame, bytesWritten, width: preset.width, height: preset.height };
