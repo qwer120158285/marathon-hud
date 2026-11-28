@@ -23,6 +23,7 @@ import {
 } from './data.mjs';
 import { createCanvas } from './adapter.mjs';
 import { createCountingSink, runFrameLoop } from './frame-loop.mjs';
+import { createProgressEmitter, emitReport } from './progress.mjs';
 import { buildFfmpegArgs, startFfmpeg, FfmpegError } from './ffmpeg.mjs';
 import { StageError, runExportValidation } from './validate-pipeline.mjs';
 import { createHudRenderer } from '../core/hud-core.mjs';
@@ -42,6 +43,15 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
   --dry-run          执行到导出前全量校验为止（含 ffprobe 尺寸比对），再跑完整帧循环、
                      把每帧 RGBA 写进计数 sink；不启动 FFmpeg
   --out <path>       覆盖 output.path（相对当前目录；未指定时用 project.json 里的相对路径）
+  --progress         stdout 改发纯 NDJSON 进度事件（每行一个 JSON，普通日志仍走 stderr）：
+                     {"version":1,"type":"stage","stage":"preparing"|"rendering"|"finalizing","at":<ms>}
+                     {"version":1,"type":"progress","frame":<0 起>,"totalFrames":<n>}
+                     {"version":1,"type":"report","text":"<最终文本报告原文>"}
+                     阶段边界：preparing 含 Schema / 联合校验 / 源视频探测 / 字体与静态层；
+                     rendering 是帧循环；finalizing 含合成器退出、输出检查与报告落定。
+                     --dry-run 三个阶段的 stage / progress / report 照发；--validate-only 与
+                     --at-frame 没有渲染阶段，只发 preparing + report。失败时不发 report 事件，
+                     错误全文只走 stderr，退出码不变。
   -h, --help         显示本帮助
 
 导出前校验顺序：配置 Schema → 联合校验（全部目标预设）→ 字体与资源 →
@@ -162,8 +172,11 @@ function loadDataOrExit(project, projectDir) {
  *
  * @returns {Promise<object>} 失败时返回 `{ exitCode }`
  */
-async function prepareExport({ args, loaded }) {
+async function prepareExport({ args, loaded, progress }) {
   const { project, path: projectPath, dir: projectDir } = loaded;
+
+  // 阶段边界（规格 §4.4）：校验、探测、字体与静态层全部属于 preparing，进入时只报一次。
+  progress.stage('preparing');
 
   let validation;
   try {
@@ -228,8 +241,8 @@ async function prepareExport({ args, loaded }) {
  * `--dry-run`：导出前全量校验 → 真实跑完整帧循环 → 统计报告。
  * 帧循环把 RGBA 写进计数 sink，不 spawn 任何进程。
  */
-async function dryRun({ args, loaded }) {
-  const prepared = await prepareExport({ args, loaded });
+async function dryRun({ args, loaded, progress }) {
+  const prepared = await prepareExport({ args, loaded, progress });
   if (prepared.exitCode !== undefined) return prepared.exitCode;
 
   const {
@@ -237,15 +250,20 @@ async function dryRun({ args, loaded }) {
   } = prepared;
 
   const sink = createCountingSink();
+  progress.stage('rendering');
   const stats = await runFrameLoop({
     preset,
     fps,
     totalFrames,
     renderer,
     sink,
+    onFrame: (frame, total) => progress.frame(frame, total),
   });
 
-  process.stdout.write(`${formatDryRunReport({
+  // 收尾阶段：没有合成器，但报告生成与落定仍属于收尾，阶段序列与出片保持一致。
+  progress.stage('finalizing');
+
+  emitReport(progress, formatDryRunReport({
     projectPath,
     preset,
     videoPath: validation.videoPath,
@@ -253,7 +271,7 @@ async function dryRun({ args, loaded }) {
     fps,
     alignmentOffsetMs,
     stats,
-  })}\n`);
+  }));
   return EXIT_SUCCESS;
 }
 
@@ -263,7 +281,7 @@ async function dryRun({ args, loaded }) {
  * 退出码口径：校验失败 2 / 数据源缺失 4 / FFmpeg 启动失败、非零退出、提前退出一律 3。
  * 输出路径不做自动建目录：写不进去就交给 FFmpeg 报错，工具不隐式改动文件系统。
  */
-async function renderVideo({ args, loaded }) {
+async function renderVideo({ args, loaded, progress }) {
   const { project, dir: projectDir } = loaded;
 
   // 成片路径：--out 优先（相对当前目录），否则 output.path（相对 project.json 所在目录）。
@@ -278,7 +296,7 @@ async function renderVideo({ args, loaded }) {
     ? path.resolve(projectDir, configuredPath)
     : path.resolve(args.out);
 
-  const prepared = await prepareExport({ args, loaded });
+  const prepared = await prepareExport({ args, loaded, progress });
   if (prepared.exitCode !== undefined) return prepared.exitCode;
 
   const {
@@ -299,13 +317,17 @@ async function renderVideo({ args, loaded }) {
   const ffmpeg = startFfmpeg({ args: argsForFfmpeg });
   let stats;
   try {
+    progress.stage('rendering');
     stats = await runFrameLoop({
       preset,
       fps,
       totalFrames,
       renderer,
       sink: ffmpeg.sink,
+      onFrame: (frame, total) => progress.frame(frame, total),
     });
+    // 收尾从帧循环返回开始：合成器退出、成片检查与报告落定都在这个阶段里。
+    progress.stage('finalizing');
     await ffmpeg.finish();
   } catch (error) {
     ffmpeg.abort();
@@ -320,7 +342,7 @@ async function renderVideo({ args, loaded }) {
     throw error;
   }
 
-  process.stdout.write(`${formatRenderReport({
+  emitReport(progress, formatRenderReport({
     projectPath,
     preset,
     videoPath: validation.videoPath,
@@ -330,13 +352,16 @@ async function renderVideo({ args, loaded }) {
     totalFrames,
     outputPath,
     stats,
-  })}\n`);
+  }));
   return EXIT_SUCCESS;
 }
 
 /** `--validate-only` / `--at-frame`：只查配置、布局与数据源，不碰媒体文件。 */
-function inspectOnly({ args, loaded }) {
+function inspectOnly({ args, loaded, progress }) {
   const { project, path: projectPath, dir: projectDir } = loaded;
+
+  // 没有渲染阶段：只报 preparing（校验与数据源解析）和最后的 report，不发 progress。
+  progress.stage('preparing');
 
   const errors = validateProject(project, loadSchema());
   if (errors.length > 0) {
@@ -397,7 +422,7 @@ function inspectOnly({ args, loaded }) {
       alignmentOffsetMs,
       availability: data.motion.availability,
     });
-    process.stdout.write(`${report}\n`);
+    emitReport(progress, report);
     return EXIT_SUCCESS;
   }
 
@@ -420,7 +445,7 @@ function inspectOnly({ args, loaded }) {
     );
   }
 
-  process.stdout.write(`${lines.join('\n')}\n`);
+  emitReport(progress, lines.join('\n'));
   return EXIT_SUCCESS;
 }
 
@@ -437,6 +462,7 @@ async function main(argv) {
   }
 
   if (args.help) {
+    // 帮助是给人读的：即使同时传了 --progress 也按原文打印，不进事件流。
     process.stdout.write(`${USAGE}\n`);
     return EXIT_SUCCESS;
   }
@@ -459,15 +485,18 @@ async function main(argv) {
     return EXIT_CONFIG_ERROR;
   }
 
+  // 进度协议在参数解析之后才建立：解析阶段的用法错误走 stderr + 退出码 2，stdout 保持为空。
+  const progress = createProgressEmitter({ enabled: args.progress === true });
+
   if (args.dryRun) {
-    return dryRun({ args, loaded });
+    return dryRun({ args, loaded, progress });
   }
 
   if (args.validateOnly || args.atFrame !== undefined) {
-    return inspectOnly({ args, loaded });
+    return inspectOnly({ args, loaded, progress });
   }
 
-  return renderVideo({ args, loaded });
+  return renderVideo({ args, loaded, progress });
 }
 
 /**
