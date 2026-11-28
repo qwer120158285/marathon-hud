@@ -213,9 +213,8 @@
         "ms": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 60000,
           "default": 2000,
-          "description": "渐变时长（毫秒），默认 2000，上限与 shared/fade.js 的 FADE_MAX_MS 一致"
+          "description": "渐变时长（毫秒），默认 2000；超过 HUD 有效区间一半时截断并提示，不设单端绝对上限"
         }
       }
     },

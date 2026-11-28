@@ -4,7 +4,7 @@
  * 期望值来源：
  * - 面板默认值必须与 shared/fade.js 同一口径（两端关闭、2000 ms）；
  * - 关闭的一端毫秒输入禁用，避免「看起来能填、实际不生效」；
- * - 越界值（0 ms）在界面拦下，不写盘（Schema 仍是最终把关方）。
+ * - 非法值（0 ms）在界面拦下，不写盘（Schema 仍是最终把关方）。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -102,7 +102,7 @@ test(
       const saved = JSON.parse(readFileSync(target, 'utf8'));
       assert.deepEqual(saved.fade, { in: { enabled: true, ms: 800 }, out: { enabled: false, ms: 2000 } });
 
-      // 越界值：界面拦下并写清范围，磁盘上的配置不变。
+      // 非法值（0 ms）：界面拦下并写清要求，磁盘上的配置不变。
       await evaluate(cdp, sessionId, `(() => {
         const input = document.getElementById('fade-in-ms');
         input.value = '0';
@@ -116,7 +116,7 @@ test(
         (value) => Array.isArray(value) && value.length > 0,
         '越界值给出提示',
       );
-      assert.match(errors[0], /1–60000 ms 的整数/);
+      assert.match(errors[0], /大于 0 的整数/);
       assert.deepEqual(JSON.parse(readFileSync(target, 'utf8')).fade, {
         in: { enabled: true, ms: 800 },
         out: { enabled: false, ms: 2000 },

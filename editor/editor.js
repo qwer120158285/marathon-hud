@@ -11,7 +11,6 @@
 import { BUILTIN_PRESETS, BUILTIN_PRESET_IDS, resolvePreset } from '../shared/presets.js';
 import { createHudRenderer } from '../core/hud-core.mjs';
 import {
-  FADE_MAX_MS,
   formatFadeSummary,
   normalizeFade,
   resolveFade,
@@ -772,8 +771,9 @@ async function commitFadeSide(side, patch) {
   const current = normalizeFade(state.project.fade);
   const nextSide = { ...current[side], ...patch };
   const label = side === 'in' ? '淡入' : '淡出';
-  if (!Number.isInteger(nextSide.ms) || nextSide.ms < 1 || nextSide.ms > FADE_MAX_MS) {
-    state.fadeErrors = [`${label}时长必须是 1–${FADE_MAX_MS} ms 的整数`];
+  // 只挡「不是正整数」：单端绝对上限已按规格取消，超半区间由 resolveFade 截断并提示。
+  if (!Number.isInteger(nextSide.ms) || nextSide.ms < 1) {
+    state.fadeErrors = [`${label}时长必须是大于 0 的整数（毫秒）`];
     renderFadePanel();
     return;
   }

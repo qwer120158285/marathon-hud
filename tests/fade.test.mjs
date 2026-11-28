@@ -16,7 +16,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  FADE_MAX_MS,
   FADE_DEFAULT_MS,
   formatFadeSummary,
   normalizeFade,
@@ -30,16 +29,16 @@ const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 /** 有效区间 0–2000 ms：半区间 1000 ms。 */
 const INTERVAL = { startMs: 0, endMs: 2000 };
 
-test('默认时长 2000 ms、上限 60000 ms，且与 Schema 的上限一致', () => {
+test('默认时长 2000 ms；毫秒只要求正整数，不设单端绝对上限', () => {
   assert.equal(FADE_DEFAULT_MS, 2000);
-  assert.equal(FADE_MAX_MS, 60000);
 
   const schema = JSON.parse(
     readFileSync(path.join(REPO_ROOT, 'docs/schema/project.schema.json'), 'utf8'),
   );
   const msSchema = schema.$defs.fadeSide.properties.ms;
-  assert.equal(msSchema.maximum, FADE_MAX_MS, 'Schema 上限必须与 FADE_MAX_MS 同源');
-  assert.equal(msSchema.minimum, 1);
+  assert.equal(msSchema.minimum, 1, '毫秒仍须至少 1 ms');
+  assert.equal(msSchema.type, 'integer', '毫秒仍须是整数');
+  assert.equal(msSchema.maximum, undefined, '规格只要求超半区间截断，不得设单端绝对上限');
 });
 
 test('缺 fade 配置：两端关闭、系数 1，alpha 在区间内恒为 1', () => {
@@ -108,6 +107,25 @@ test('区间外透明优先于淡入淡出：区间外的时刻 alpha 为 0', ()
   });
   assert.equal(fadeAlphaAt({ timeMs: -1, interval: INTERVAL, resolvedFade: resolved }), 0);
   assert.equal(fadeAlphaAt({ timeMs: 2001, interval: INTERVAL, resolvedFade: resolved }), 0);
+});
+
+test('5 分钟区间配 100 s 淡入：配置合法且不截断（规格内，不应被绝对上限拒绝）', () => {
+  const interval = { startMs: 0, endMs: 300000 };
+  const resolved = resolveFade({ fade: { in: { enabled: true, ms: 100000 } }, interval });
+  // 100000 < 半区间 150000：只有「超半区间」才截断，这条配置在规格内完全合法。
+  assert.deepEqual(resolved.warnings, []);
+  assert.equal(resolved.in.truncated, false);
+  assert.equal(resolved.in.effectiveMs, 100000);
+});
+
+test('5 分钟区间配 200 s 淡入：截断到半区间 150000 ms 并提示', () => {
+  const interval = { startMs: 0, endMs: 300000 };
+  const resolved = resolveFade({ fade: { in: { enabled: true, ms: 200000 } }, interval });
+  assert.equal(resolved.in.truncated, true);
+  assert.equal(resolved.in.ms, 200000);
+  assert.equal(resolved.in.effectiveMs, 150000);
+  assert.equal(resolved.warnings.length, 1);
+  assert.match(resolved.warnings[0], /超过 HUD 有效区间一半（150000 ms），已截断为 150000 ms/);
 });
 
 test('区间判断只有一处定义：isWithinHudInterval 是闭区间，fadeAlphaAt 与它同口径', () => {
@@ -225,7 +243,7 @@ test('老工程没有 fade 字段仍然合法（两端视为关闭）', () => {
 test('非法 fade 配置逐条被拒：越界、非整数、类型错误与未知字段', () => {
   const cases = [
     { fade: { in: { enabled: true, ms: 0 } }, pattern: /fade\.in\.ms 不能小于 1/ },
-    { fade: { in: { enabled: true, ms: 60001 } }, pattern: /fade\.in\.ms 不能大于 60000/ },
+    { fade: { in: { enabled: true, ms: -50 } }, pattern: /fade\.in\.ms 不能小于 1/ },
     { fade: { in: { enabled: true, ms: 2000.5 } }, pattern: /fade\.in\.ms 必须是整数/ },
     { fade: { out: { enabled: 'yes' } }, pattern: /fade\.out\.enabled 必须是布尔值/ },
     { fade: { out: { ms: 500 } }, pattern: /fade\.out\.enabled 是必填字段/ },

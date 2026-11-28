@@ -113,3 +113,48 @@ test('超过半区间：stderr 给出截断提示，报告写实际生效时长'
     rmSync(tcxDir, { recursive: true, force: true });
   }
 });
+
+test('5 分钟区间配 100 s 淡入：配置合法、不截断、无提示（原先被 60000 上限拒绝）', () => {
+  // 区间 0–300000 ms（4 个点、间隔 100 s）；半区间 150000 ms，100000 ms 未超，不应截断。
+  const tcxDir = mkdtempSync(path.join(tmpdir(), 'marathon-hud-fade-long-'));
+  const tcxPath = writeTcx(tcxDir, { count: 4, stepMs: 100000 });
+  const projectPath = projectWithVideo(VIDEO, (project) => {
+    project.tcx = { path: tcxPath };
+    project.fade = { in: { enabled: true, ms: 100000 }, out: { enabled: false } };
+  });
+
+  try {
+    const { code, stdout, stderr } = runCli([
+      '--project', projectPath, '--preset', 'douyin-portrait', '--dry-run',
+    ]);
+    assert.equal(code, 0, `规格内配置不应被拒（退出码 ${code}）：${stderr}`);
+    assert.doesNotMatch(stderr, /截断/, `未超半区间不该提示截断：${stderr}`);
+    assert.match(stdout, /淡入 100000 ms/, `报告应写实际生效时长：${stdout}`);
+  } finally {
+    rmSync(tcxDir, { recursive: true, force: true });
+  }
+});
+
+test('5 分钟区间配 200 s 淡入：合法但截断到 150 s，stderr 提示', () => {
+  const tcxDir = mkdtempSync(path.join(tmpdir(), 'marathon-hud-fade-long-trunc-'));
+  const tcxPath = writeTcx(tcxDir, { count: 4, stepMs: 100000 });
+  const projectPath = projectWithVideo(VIDEO, (project) => {
+    project.tcx = { path: tcxPath };
+    project.fade = { in: { enabled: true, ms: 200000 }, out: { enabled: false } };
+  });
+
+  try {
+    const { code, stdout, stderr } = runCli([
+      '--project', projectPath, '--preset', 'douyin-portrait', '--dry-run',
+    ]);
+    assert.equal(code, 0, stderr);
+    assert.match(
+      stderr,
+      /^提示：淡入时长 200000 ms 超过 HUD 有效区间一半（150000 ms），已截断为 150000 ms$/m,
+      `stderr 缺少截断提示：${stderr}`,
+    );
+    assert.match(stdout, /淡入 150000 ms（配置 200000 ms，超过区间一半已截断）/);
+  } finally {
+    rmSync(tcxDir, { recursive: true, force: true });
+  }
+});
