@@ -1,0 +1,1828 @@
+{
+  "meta": {
+    "startedAt": "2026-11-28T05:51:51.660Z",
+    "platform": "darwin",
+    "release": "21.6.0",
+    "node": "v22.23.4",
+    "ffmpeg": "ffmpeg version 4.4.1-tessus  https://evermeet.cx/ffmpeg/  Copyright (c) 2000-2021 the FFmpeg developers",
+    "python": "Python 3.13.12",
+    "repo": "/private/tmp/mh-spec30/wt/t32",
+    "workRoot": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z",
+    "observeWindowMs": 8000,
+    "assets": {
+      "runMp4": {
+        "path": "/Users/huangbo/code/marathon-hud/assets/run.mp4",
+        "bytes": 4665374,
+        "sha256": "6e2fe94e8548dabf7a9b9edbe0db7752ae271a8b921af27237c6dedac394bb22"
+      },
+      "tcx": {
+        "path": "/private/tmp/mh-spec30/wt/t32/activity_662602587.tcx",
+        "sha256": "71fc53bec9095249b5117d63d46916003290e950cd0469402400b9c00b76618e"
+      }
+    }
+  },
+  "finishedAt": "2026-11-28T05:52:36.661Z",
+  "scenarios": [
+    {
+      "key": "A-ppid-watch",
+      "label": "候选 A：CLI 内父进程存活监视",
+      "mode": "ppid-watch",
+      "workDir": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch",
+      "servicePid": 4784,
+      "cliPid": 4785,
+      "pgid": 4785,
+      "recordPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/.render-state/runs/A-ppid-watch-run.json",
+      "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/A-ppid-watch-run.partial-4784.mp4",
+      "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/A-ppid-watch-run.mp4",
+      "recordAtStart": {
+        "version": 1,
+        "runId": "A-ppid-watch-run",
+        "servicePid": 4784,
+        "serviceStartedAt": "2026-11-28T05:51:52.019Z",
+        "mode": "ppid-watch",
+        "startedAt": "2026-11-28T05:51:52.160Z",
+        "phase": "running",
+        "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/project.json",
+        "preset": "douyin-portrait",
+        "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/A-ppid-watch-run.mp4",
+        "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/A-ppid-watch-run.partial-4784.mp4",
+        "cliPid": 4785,
+        "pgid": 4785,
+        "supervisorPid": null
+      },
+      "beforeKill": {
+        "at": "2026-11-28T05:51:53.388Z",
+        "members": [
+          {
+            "pid": 4847,
+            "ppid": 4785,
+            "pgid": 4785,
+            "command": "ffmpeg",
+            "state": "RUN"
+          },
+          {
+            "pid": 4785,
+            "ppid": 4784,
+            "pgid": 4785,
+            "command": "node",
+            "state": "RUN"
+          }
+        ],
+        "tempSize": 48,
+        "targetExists": false
+      },
+      "recordCheck": {
+        "pgidMatchesCliPid": true,
+        "cliPidInGroup": true,
+        "allMembersSamePgid": true,
+        "pgid": 4785,
+        "memberPids": [
+          4847,
+          4785
+        ]
+      },
+      "kill": {
+        "signal": "SIGKILL",
+        "target": "service",
+        "servicePid": 4784,
+        "at": "2026-11-28T05:51:53.396Z"
+      },
+      "observation": {
+        "observeWindowMs": 8000,
+        "samples": [
+          {
+            "tMs": 0,
+            "groupAlive": true
+          },
+          {
+            "tMs": 102,
+            "groupAlive": true
+          },
+          {
+            "tMs": 203,
+            "groupAlive": false
+          },
+          {
+            "tMs": 303,
+            "groupAlive": false
+          },
+          {
+            "tMs": 403,
+            "groupAlive": false
+          },
+          {
+            "tMs": 503,
+            "groupAlive": false
+          },
+          {
+            "tMs": 751,
+            "groupAlive": false
+          },
+          {
+            "tMs": 853,
+            "groupAlive": false
+          },
+          {
+            "tMs": 956,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1056,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1249,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1351,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1452,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1554,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1656,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1757,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1858,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1960,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2062,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2256,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2357,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2459,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2560,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2660,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2762,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2863,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2965,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3066,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3168,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3269,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3370,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3471,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3573,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3675,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3776,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3877,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3977,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4079,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4280,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4380,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4485,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4585,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4686,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4788,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4889,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4990,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5091,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5193,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5294,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5396,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5498,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5598,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5700,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5802,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5902,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6003,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6104,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6206,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6308,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6410,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6510,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6610,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6711,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6812,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6912,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7013,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7114,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7215,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7315,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7417,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7517,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7617,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7717,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7819,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7920,
+            "groupAlive": false
+          }
+        ],
+        "groupClearedAfterMs": 203,
+        "groupAliveAtWindowEnd": false,
+        "checkpoints": [
+          {
+            "atMs": 500,
+            "snapshotMs": 503,
+            "pgid": 4785,
+            "count": 0,
+            "rows": []
+          },
+          {
+            "atMs": 1000,
+            "snapshotMs": 1056,
+            "pgid": 4785,
+            "count": 0,
+            "rows": []
+          },
+          {
+            "atMs": 2000,
+            "snapshotMs": 2062,
+            "pgid": 4785,
+            "count": 0,
+            "rows": []
+          },
+          {
+            "atMs": 4000,
+            "snapshotMs": 4079,
+            "pgid": 4785,
+            "count": 0,
+            "rows": []
+          }
+        ],
+        "tempSizeAtWindowEnd": 48,
+        "targetExistsAtWindowEnd": false
+      },
+      "serviceLogs": [
+        {
+          "at": "2026-11-28T05:51:52.149Z",
+          "servicePid": 4784,
+          "event": "reconciled-on-boot",
+          "scanned": 0,
+          "actions": 0
+        },
+        {
+          "at": "2026-11-28T05:51:52.260Z",
+          "servicePid": 4784,
+          "event": "cli-spawned",
+          "cliPid": 4785,
+          "pgid": 4785,
+          "recordPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/.render-state/runs/A-ppid-watch-run.json",
+          "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/A-ppid-watch-run.partial-4784.mp4"
+        }
+      ],
+      "serviceStderr": "",
+      "supervisorReport": null,
+      "watchdogReport": {
+        "fired": true,
+        "detectedAt": "2026-11-28T05:51:53.570Z",
+        "originalPpid": 4784,
+        "pgid": 4785,
+        "detectedAfterUptimeMs": 1372
+      },
+      "recordAfterKill": {
+        "version": 1,
+        "runId": "A-ppid-watch-run",
+        "servicePid": 4784,
+        "serviceStartedAt": "2026-11-28T05:51:52.019Z",
+        "mode": "ppid-watch",
+        "startedAt": "2026-11-28T05:51:52.160Z",
+        "phase": "running",
+        "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/project.json",
+        "preset": "douyin-portrait",
+        "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/A-ppid-watch-run.mp4",
+        "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/A-ppid-watch-run.partial-4784.mp4",
+        "cliPid": 4785,
+        "pgid": 4785,
+        "supervisorPid": null
+      },
+      "afterRestartReconcile": {
+        "report": {
+          "scanned": 1,
+          "reconciled": 1,
+          "cleanupFailed": 0,
+          "actions": [
+            {
+              "file": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/.render-state/runs/A-ppid-watch-run.json",
+              "runId": "A-ppid-watch-run",
+              "pgid": 4785,
+              "groupAliveBefore": false,
+              "temp": {
+                "removed": true
+              }
+            }
+          ]
+        },
+        "record": {
+          "version": 1,
+          "runId": "A-ppid-watch-run",
+          "servicePid": 4784,
+          "serviceStartedAt": "2026-11-28T05:51:52.019Z",
+          "mode": "ppid-watch",
+          "startedAt": "2026-11-28T05:51:52.160Z",
+          "phase": "reconciled",
+          "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/project.json",
+          "preset": "douyin-portrait",
+          "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/A-ppid-watch-run.mp4",
+          "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/A-ppid-watch-run.partial-4784.mp4",
+          "cliPid": 4785,
+          "pgid": 4785,
+          "supervisorPid": null,
+          "reconciledAt": "2026-11-28T05:52:01.509Z",
+          "reconcile": {
+            "file": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/A-ppid-watch/out/.render-state/runs/A-ppid-watch-run.json",
+            "runId": "A-ppid-watch-run",
+            "pgid": 4785,
+            "groupAliveBefore": false,
+            "temp": {
+              "removed": true
+            }
+          }
+        }
+      },
+      "final": {
+        "groupAlive": false,
+        "members": [],
+        "tempExists": false,
+        "targetExists": false
+      },
+      "durationMs": 9797
+    },
+    {
+      "key": "B-supervisor",
+      "label": "候选 B：独立 supervisor 进程",
+      "mode": "supervisor",
+      "workDir": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor",
+      "servicePid": 4925,
+      "cliPid": 4926,
+      "pgid": 4926,
+      "recordPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/.render-state/runs/B-supervisor-run.json",
+      "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/B-supervisor-run.partial-4925.mp4",
+      "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/B-supervisor-run.mp4",
+      "recordAtStart": {
+        "version": 1,
+        "runId": "B-supervisor-run",
+        "servicePid": 4925,
+        "serviceStartedAt": "2026-11-28T05:52:01.780Z",
+        "mode": "supervisor",
+        "startedAt": "2026-11-28T05:52:01.865Z",
+        "phase": "running",
+        "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/project.json",
+        "preset": "douyin-portrait",
+        "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/B-supervisor-run.mp4",
+        "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/B-supervisor-run.partial-4925.mp4",
+        "cliPid": 4926,
+        "pgid": 4926,
+        "supervisorPid": 4927
+      },
+      "beforeKill": {
+        "at": "2026-11-28T05:52:02.508Z",
+        "members": [
+          {
+            "pid": 5000,
+            "ppid": 4926,
+            "pgid": 4926,
+            "command": "ffmpeg",
+            "state": "RUN"
+          },
+          {
+            "pid": 4926,
+            "ppid": 4925,
+            "pgid": 4926,
+            "command": "node",
+            "state": "RUN"
+          }
+        ],
+        "tempSize": 0,
+        "targetExists": false
+      },
+      "recordCheck": {
+        "pgidMatchesCliPid": true,
+        "cliPidInGroup": true,
+        "allMembersSamePgid": true,
+        "pgid": 4926,
+        "memberPids": [
+          5000,
+          4926
+        ]
+      },
+      "kill": {
+        "signal": "SIGKILL",
+        "target": "service",
+        "servicePid": 4925,
+        "at": "2026-11-28T05:52:02.515Z"
+      },
+      "observation": {
+        "observeWindowMs": 8000,
+        "samples": [
+          {
+            "tMs": 0,
+            "groupAlive": true
+          },
+          {
+            "tMs": 101,
+            "groupAlive": true
+          },
+          {
+            "tMs": 201,
+            "groupAlive": true
+          },
+          {
+            "tMs": 303,
+            "groupAlive": false
+          },
+          {
+            "tMs": 405,
+            "groupAlive": false
+          },
+          {
+            "tMs": 507,
+            "groupAlive": false
+          },
+          {
+            "tMs": 707,
+            "groupAlive": false
+          },
+          {
+            "tMs": 809,
+            "groupAlive": false
+          },
+          {
+            "tMs": 910,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1013,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1262,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1362,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1463,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1563,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1663,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1764,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1866,
+            "groupAlive": false
+          },
+          {
+            "tMs": 1967,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2068,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2379,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2479,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2579,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2681,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2782,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2883,
+            "groupAlive": false
+          },
+          {
+            "tMs": 2983,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3084,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3184,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3285,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3386,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3488,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3590,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3690,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3791,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3891,
+            "groupAlive": false
+          },
+          {
+            "tMs": 3992,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4092,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4360,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4461,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4563,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4665,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4765,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4866,
+            "groupAlive": false
+          },
+          {
+            "tMs": 4967,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5067,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5167,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5269,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5371,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5471,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5571,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5674,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5775,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5877,
+            "groupAlive": false
+          },
+          {
+            "tMs": 5978,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6078,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6184,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6284,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6385,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6485,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6586,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6686,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6785,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6886,
+            "groupAlive": false
+          },
+          {
+            "tMs": 6986,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7086,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7188,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7289,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7390,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7491,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7592,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7693,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7793,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7893,
+            "groupAlive": false
+          },
+          {
+            "tMs": 7994,
+            "groupAlive": false
+          }
+        ],
+        "groupClearedAfterMs": 303,
+        "groupAliveAtWindowEnd": false,
+        "checkpoints": [
+          {
+            "atMs": 500,
+            "snapshotMs": 507,
+            "pgid": 4926,
+            "count": 0,
+            "rows": []
+          },
+          {
+            "atMs": 1000,
+            "snapshotMs": 1013,
+            "pgid": 4926,
+            "count": 0,
+            "rows": []
+          },
+          {
+            "atMs": 2000,
+            "snapshotMs": 2068,
+            "pgid": 4926,
+            "count": 0,
+            "rows": []
+          },
+          {
+            "atMs": 4000,
+            "snapshotMs": 4092,
+            "pgid": 4926,
+            "count": 0,
+            "rows": []
+          }
+        ],
+        "tempSizeAtWindowEnd": null,
+        "targetExistsAtWindowEnd": false
+      },
+      "serviceLogs": [
+        {
+          "at": "2026-11-28T05:52:01.859Z",
+          "servicePid": 4925,
+          "event": "reconciled-on-boot",
+          "scanned": 0,
+          "actions": 0
+        },
+        {
+          "at": "2026-11-28T05:52:01.918Z",
+          "servicePid": 4925,
+          "event": "cli-spawned",
+          "cliPid": 4926,
+          "pgid": 4926,
+          "recordPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/.render-state/runs/B-supervisor-run.json",
+          "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/B-supervisor-run.partial-4925.mp4"
+        },
+        {
+          "at": "2026-11-28T05:52:01.958Z",
+          "servicePid": 4925,
+          "event": "supervisor-spawned",
+          "supervisorPid": 4927
+        }
+      ],
+      "serviceStderr": "",
+      "supervisorReport": {
+        "role": "supervisor",
+        "fired": true,
+        "pid": 4927,
+        "detectedAfterMs": 837,
+        "membersBefore": [
+          {
+            "pid": 5000,
+            "command": "ffmpeg",
+            "state": "RUN"
+          },
+          {
+            "pid": 4926,
+            "command": "node",
+            "state": "RUN"
+          }
+        ],
+        "identity": {
+          "ok": true,
+          "command": "node",
+          "deltaMs": 1
+        },
+        "kill": {
+          "ok": true
+        },
+        "clearedAfterMs": 103,
+        "temp": {
+          "removed": true
+        }
+      },
+      "watchdogReport": null,
+      "recordAfterKill": {
+        "version": 1,
+        "runId": "B-supervisor-run",
+        "servicePid": 4925,
+        "serviceStartedAt": "2026-11-28T05:52:01.780Z",
+        "mode": "supervisor",
+        "startedAt": "2026-11-28T05:52:01.865Z",
+        "phase": "aborted",
+        "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/project.json",
+        "preset": "douyin-portrait",
+        "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/B-supervisor-run.mp4",
+        "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/B-supervisor-run.partial-4925.mp4",
+        "cliPid": 4926,
+        "pgid": 4926,
+        "supervisorPid": 4927,
+        "abortedAt": "2026-11-28T05:52:02.833Z",
+        "supervisor": {
+          "pid": 4927,
+          "detectedAfterMs": 837,
+          "membersBefore": [
+            {
+              "pid": 5000,
+              "command": "ffmpeg",
+              "state": "RUN"
+            },
+            {
+              "pid": 4926,
+              "command": "node",
+              "state": "RUN"
+            }
+          ],
+          "identity": {
+            "ok": true,
+            "command": "node",
+            "deltaMs": 1
+          },
+          "kill": {
+            "ok": true
+          },
+          "clearedAfterMs": 103,
+          "temp": {
+            "removed": true
+          }
+        }
+      },
+      "afterRestartReconcile": {
+        "report": {
+          "scanned": 1,
+          "reconciled": 0,
+          "cleanupFailed": 0,
+          "actions": [
+            {
+              "file": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/.render-state/runs/B-supervisor-run.json",
+              "skipped": true,
+              "reason": "已是终态 aborted"
+            }
+          ]
+        },
+        "record": {
+          "version": 1,
+          "runId": "B-supervisor-run",
+          "servicePid": 4925,
+          "serviceStartedAt": "2026-11-28T05:52:01.780Z",
+          "mode": "supervisor",
+          "startedAt": "2026-11-28T05:52:01.865Z",
+          "phase": "aborted",
+          "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/project.json",
+          "preset": "douyin-portrait",
+          "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/B-supervisor-run.mp4",
+          "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/B-supervisor/out/B-supervisor-run.partial-4925.mp4",
+          "cliPid": 4926,
+          "pgid": 4926,
+          "supervisorPid": 4927,
+          "abortedAt": "2026-11-28T05:52:02.833Z",
+          "supervisor": {
+            "pid": 4927,
+            "detectedAfterMs": 837,
+            "membersBefore": [
+              {
+                "pid": 5000,
+                "command": "ffmpeg",
+                "state": "RUN"
+              },
+              {
+                "pid": 4926,
+                "command": "node",
+                "state": "RUN"
+              }
+            ],
+            "identity": {
+              "ok": true,
+              "command": "node",
+              "deltaMs": 1
+            },
+            "kill": {
+              "ok": true
+            },
+            "clearedAfterMs": 103,
+            "temp": {
+              "removed": true
+            }
+          }
+        }
+      },
+      "final": {
+        "groupAlive": false,
+        "members": [],
+        "tempExists": false,
+        "targetExists": false
+      },
+      "durationMs": 9090
+    },
+    {
+      "key": "C-reconcile-only",
+      "label": "候选 C：仅重启对账（无进程内兜底）",
+      "mode": "reconcile-only",
+      "workDir": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only",
+      "servicePid": 5077,
+      "cliPid": 5078,
+      "pgid": 5078,
+      "recordPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/.render-state/runs/C-reconcile-only-run.json",
+      "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/C-reconcile-only-run.partial-5077.mp4",
+      "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/C-reconcile-only-run.mp4",
+      "recordAtStart": {
+        "version": 1,
+        "runId": "C-reconcile-only-run",
+        "servicePid": 5077,
+        "serviceStartedAt": "2026-11-28T05:52:10.871Z",
+        "mode": "reconcile-only",
+        "startedAt": "2026-11-28T05:52:10.958Z",
+        "phase": "running",
+        "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/project.json",
+        "preset": "douyin-portrait",
+        "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/C-reconcile-only-run.mp4",
+        "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/C-reconcile-only-run.partial-5077.mp4",
+        "cliPid": 5078,
+        "pgid": 5078,
+        "supervisorPid": null
+      },
+      "beforeKill": {
+        "at": "2026-11-28T05:52:11.807Z",
+        "members": [
+          {
+            "pid": 5138,
+            "ppid": 5078,
+            "pgid": 5078,
+            "command": "ffmpeg",
+            "state": "RUN"
+          },
+          {
+            "pid": 5078,
+            "ppid": 5077,
+            "pgid": 5078,
+            "command": "node",
+            "state": "RUN"
+          }
+        ],
+        "tempSize": 48,
+        "targetExists": false
+      },
+      "recordCheck": {
+        "pgidMatchesCliPid": true,
+        "cliPidInGroup": true,
+        "allMembersSamePgid": true,
+        "pgid": 5078,
+        "memberPids": [
+          5138,
+          5078
+        ]
+      },
+      "kill": {
+        "signal": "SIGKILL",
+        "target": "service",
+        "servicePid": 5077,
+        "at": "2026-11-28T05:52:11.813Z"
+      },
+      "observation": {
+        "observeWindowMs": 8000,
+        "samples": [
+          {
+            "tMs": 0,
+            "groupAlive": true
+          },
+          {
+            "tMs": 102,
+            "groupAlive": true
+          },
+          {
+            "tMs": 202,
+            "groupAlive": true
+          },
+          {
+            "tMs": 303,
+            "groupAlive": true
+          },
+          {
+            "tMs": 405,
+            "groupAlive": true
+          },
+          {
+            "tMs": 505,
+            "groupAlive": true
+          },
+          {
+            "tMs": 745,
+            "groupAlive": true
+          },
+          {
+            "tMs": 846,
+            "groupAlive": true
+          },
+          {
+            "tMs": 949,
+            "groupAlive": true
+          },
+          {
+            "tMs": 1050,
+            "groupAlive": true
+          },
+          {
+            "tMs": 1377,
+            "groupAlive": true
+          },
+          {
+            "tMs": 1478,
+            "groupAlive": true
+          },
+          {
+            "tMs": 1578,
+            "groupAlive": true
+          },
+          {
+            "tMs": 1680,
+            "groupAlive": true
+          },
+          {
+            "tMs": 1780,
+            "groupAlive": true
+          },
+          {
+            "tMs": 1881,
+            "groupAlive": true
+          },
+          {
+            "tMs": 1982,
+            "groupAlive": true
+          },
+          {
+            "tMs": 2084,
+            "groupAlive": true
+          },
+          {
+            "tMs": 2362,
+            "groupAlive": true
+          },
+          {
+            "tMs": 2462,
+            "groupAlive": true
+          },
+          {
+            "tMs": 2562,
+            "groupAlive": true
+          },
+          {
+            "tMs": 2664,
+            "groupAlive": true
+          },
+          {
+            "tMs": 2766,
+            "groupAlive": true
+          },
+          {
+            "tMs": 2866,
+            "groupAlive": true
+          },
+          {
+            "tMs": 2968,
+            "groupAlive": true
+          },
+          {
+            "tMs": 3068,
+            "groupAlive": true
+          },
+          {
+            "tMs": 3170,
+            "groupAlive": true
+          },
+          {
+            "tMs": 3272,
+            "groupAlive": true
+          },
+          {
+            "tMs": 3373,
+            "groupAlive": true
+          },
+          {
+            "tMs": 3474,
+            "groupAlive": true
+          },
+          {
+            "tMs": 3575,
+            "groupAlive": true
+          },
+          {
+            "tMs": 3675,
+            "groupAlive": true
+          },
+          {
+            "tMs": 3778,
+            "groupAlive": true
+          },
+          {
+            "tMs": 3878,
+            "groupAlive": true
+          },
+          {
+            "tMs": 3978,
+            "groupAlive": true
+          },
+          {
+            "tMs": 4081,
+            "groupAlive": true
+          },
+          {
+            "tMs": 4344,
+            "groupAlive": true
+          },
+          {
+            "tMs": 4447,
+            "groupAlive": true
+          },
+          {
+            "tMs": 4551,
+            "groupAlive": true
+          },
+          {
+            "tMs": 4651,
+            "groupAlive": true
+          },
+          {
+            "tMs": 4753,
+            "groupAlive": true
+          },
+          {
+            "tMs": 4853,
+            "groupAlive": true
+          },
+          {
+            "tMs": 4954,
+            "groupAlive": true
+          },
+          {
+            "tMs": 5054,
+            "groupAlive": true
+          },
+          {
+            "tMs": 5155,
+            "groupAlive": true
+          },
+          {
+            "tMs": 5257,
+            "groupAlive": true
+          },
+          {
+            "tMs": 5358,
+            "groupAlive": true
+          },
+          {
+            "tMs": 5460,
+            "groupAlive": true
+          },
+          {
+            "tMs": 5562,
+            "groupAlive": true
+          },
+          {
+            "tMs": 5664,
+            "groupAlive": true
+          },
+          {
+            "tMs": 5766,
+            "groupAlive": true
+          },
+          {
+            "tMs": 5867,
+            "groupAlive": true
+          },
+          {
+            "tMs": 5967,
+            "groupAlive": true
+          },
+          {
+            "tMs": 6067,
+            "groupAlive": true
+          },
+          {
+            "tMs": 6167,
+            "groupAlive": true
+          },
+          {
+            "tMs": 6268,
+            "groupAlive": true
+          },
+          {
+            "tMs": 6370,
+            "groupAlive": true
+          },
+          {
+            "tMs": 6471,
+            "groupAlive": true
+          },
+          {
+            "tMs": 6571,
+            "groupAlive": true
+          },
+          {
+            "tMs": 6673,
+            "groupAlive": true
+          },
+          {
+            "tMs": 6774,
+            "groupAlive": true
+          },
+          {
+            "tMs": 6874,
+            "groupAlive": true
+          },
+          {
+            "tMs": 6977,
+            "groupAlive": true
+          },
+          {
+            "tMs": 7079,
+            "groupAlive": true
+          },
+          {
+            "tMs": 7179,
+            "groupAlive": true
+          },
+          {
+            "tMs": 7280,
+            "groupAlive": true
+          },
+          {
+            "tMs": 7382,
+            "groupAlive": true
+          },
+          {
+            "tMs": 7484,
+            "groupAlive": true
+          },
+          {
+            "tMs": 7585,
+            "groupAlive": true
+          },
+          {
+            "tMs": 7686,
+            "groupAlive": true
+          },
+          {
+            "tMs": 7787,
+            "groupAlive": true
+          },
+          {
+            "tMs": 7888,
+            "groupAlive": true
+          },
+          {
+            "tMs": 7989,
+            "groupAlive": true
+          }
+        ],
+        "groupClearedAfterMs": null,
+        "groupAliveAtWindowEnd": true,
+        "checkpoints": [
+          {
+            "atMs": 500,
+            "snapshotMs": 505,
+            "pgid": 5078,
+            "count": 2,
+            "rows": [
+              {
+                "pid": 5138,
+                "ppid": 5078,
+                "pgid": 5078,
+                "status": 2,
+                "command": "ffmpeg",
+                "startedAt": "2026-11-28T05:52:11.513+00:00",
+                "state": "RUN"
+              },
+              {
+                "pid": 5078,
+                "ppid": 1,
+                "pgid": 5078,
+                "status": 2,
+                "command": "node",
+                "startedAt": "2026-11-28T05:52:10.957+00:00",
+                "state": "RUN"
+              }
+            ]
+          },
+          {
+            "atMs": 1000,
+            "snapshotMs": 1050,
+            "pgid": 5078,
+            "count": 2,
+            "rows": [
+              {
+                "pid": 5138,
+                "ppid": 5078,
+                "pgid": 5078,
+                "status": 2,
+                "command": "ffmpeg",
+                "startedAt": "2026-11-28T05:52:11.513+00:00",
+                "state": "RUN"
+              },
+              {
+                "pid": 5078,
+                "ppid": 1,
+                "pgid": 5078,
+                "status": 2,
+                "command": "node",
+                "startedAt": "2026-11-28T05:52:10.957+00:00",
+                "state": "RUN"
+              }
+            ]
+          },
+          {
+            "atMs": 2000,
+            "snapshotMs": 2084,
+            "pgid": 5078,
+            "count": 2,
+            "rows": [
+              {
+                "pid": 5138,
+                "ppid": 5078,
+                "pgid": 5078,
+                "status": 2,
+                "command": "ffmpeg",
+                "startedAt": "2026-11-28T05:52:11.513+00:00",
+                "state": "RUN"
+              },
+              {
+                "pid": 5078,
+                "ppid": 1,
+                "pgid": 5078,
+                "status": 2,
+                "command": "node",
+                "startedAt": "2026-11-28T05:52:10.957+00:00",
+                "state": "RUN"
+              }
+            ]
+          },
+          {
+            "atMs": 4000,
+            "snapshotMs": 4081,
+            "pgid": 5078,
+            "count": 2,
+            "rows": [
+              {
+                "pid": 5138,
+                "ppid": 5078,
+                "pgid": 5078,
+                "status": 2,
+                "command": "ffmpeg",
+                "startedAt": "2026-11-28T05:52:11.513+00:00",
+                "state": "RUN"
+              },
+              {
+                "pid": 5078,
+                "ppid": 1,
+                "pgid": 5078,
+                "status": 2,
+                "command": "node",
+                "startedAt": "2026-11-28T05:52:10.957+00:00",
+                "state": "RUN"
+              }
+            ]
+          }
+        ],
+        "tempSizeAtWindowEnd": 2359344,
+        "targetExistsAtWindowEnd": false
+      },
+      "serviceLogs": [
+        {
+          "at": "2026-11-28T05:52:10.952Z",
+          "servicePid": 5077,
+          "event": "reconciled-on-boot",
+          "scanned": 0,
+          "actions": 0
+        },
+        {
+          "at": "2026-11-28T05:52:11.016Z",
+          "servicePid": 5077,
+          "event": "cli-spawned",
+          "cliPid": 5078,
+          "pgid": 5078,
+          "recordPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/.render-state/runs/C-reconcile-only-run.json",
+          "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/C-reconcile-only-run.partial-5077.mp4"
+        }
+      ],
+      "serviceStderr": "",
+      "supervisorReport": null,
+      "watchdogReport": null,
+      "recordAfterKill": {
+        "version": 1,
+        "runId": "C-reconcile-only-run",
+        "servicePid": 5077,
+        "serviceStartedAt": "2026-11-28T05:52:10.871Z",
+        "mode": "reconcile-only",
+        "startedAt": "2026-11-28T05:52:10.958Z",
+        "phase": "running",
+        "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/project.json",
+        "preset": "douyin-portrait",
+        "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/C-reconcile-only-run.mp4",
+        "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/C-reconcile-only-run.partial-5077.mp4",
+        "cliPid": 5078,
+        "pgid": 5078,
+        "supervisorPid": null
+      },
+      "afterRestartReconcile": {
+        "report": {
+          "scanned": 1,
+          "reconciled": 1,
+          "cleanupFailed": 0,
+          "actions": [
+            {
+              "file": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/.render-state/runs/C-reconcile-only-run.json",
+              "runId": "C-reconcile-only-run",
+              "pgid": 5078,
+              "groupAliveBefore": true,
+              "membersBefore": [
+                {
+                  "pid": 5138,
+                  "command": "ffmpeg",
+                  "state": "RUN"
+                },
+                {
+                  "pid": 5078,
+                  "command": "node",
+                  "state": "RUN"
+                }
+              ],
+              "identity": {
+                "ok": true,
+                "command": "node",
+                "deltaMs": 1
+              },
+              "kill": {
+                "ok": true
+              },
+              "clearedAfterMs": 101,
+              "temp": {
+                "removed": true
+              }
+            }
+          ]
+        },
+        "record": {
+          "version": 1,
+          "runId": "C-reconcile-only-run",
+          "servicePid": 5077,
+          "serviceStartedAt": "2026-11-28T05:52:10.871Z",
+          "mode": "reconcile-only",
+          "startedAt": "2026-11-28T05:52:10.958Z",
+          "phase": "reconciled",
+          "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/project.json",
+          "preset": "douyin-portrait",
+          "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/C-reconcile-only-run.mp4",
+          "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/C-reconcile-only-run.partial-5077.mp4",
+          "cliPid": 5078,
+          "pgid": 5078,
+          "supervisorPid": null,
+          "reconciledAt": "2026-11-28T05:52:20.386Z",
+          "reconcile": {
+            "file": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/C-reconcile-only/out/.render-state/runs/C-reconcile-only-run.json",
+            "runId": "C-reconcile-only-run",
+            "pgid": 5078,
+            "groupAliveBefore": true,
+            "membersBefore": [
+              {
+                "pid": 5138,
+                "command": "ffmpeg",
+                "state": "RUN"
+              },
+              {
+                "pid": 5078,
+                "command": "node",
+                "state": "RUN"
+              }
+            ],
+            "identity": {
+              "ok": true,
+              "command": "node",
+              "deltaMs": 1
+            },
+            "kill": {
+              "ok": true
+            },
+            "clearedAfterMs": 101,
+            "temp": {
+              "removed": true
+            }
+          }
+        }
+      },
+      "final": {
+        "groupAlive": false,
+        "members": [],
+        "tempExists": false,
+        "targetExists": false
+      },
+      "durationMs": 9825
+    },
+    {
+      "key": "control-success",
+      "label": "对照：不杀服务，正常跑完",
+      "mode": "ppid-watch",
+      "workDir": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success",
+      "servicePid": 5245,
+      "cliPid": 5246,
+      "pgid": 5246,
+      "recordPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/out/.render-state/runs/control-success-run.json",
+      "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/out/control-success-run.partial-5245.mp4",
+      "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/out/control-success-run.mp4",
+      "recordAtStart": {
+        "version": 1,
+        "runId": "control-success-run",
+        "servicePid": 5245,
+        "serviceStartedAt": "2026-11-28T05:52:20.703Z",
+        "mode": "ppid-watch",
+        "startedAt": "2026-11-28T05:52:20.812Z",
+        "phase": "running",
+        "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/project.json",
+        "preset": "douyin-portrait",
+        "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/out/control-success-run.mp4",
+        "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/out/control-success-run.partial-5245.mp4",
+        "cliPid": 5246,
+        "pgid": 5246,
+        "supervisorPid": null
+      },
+      "beforeKill": {
+        "at": "2026-11-28T05:52:21.467Z",
+        "members": [
+          {
+            "pid": 5307,
+            "ppid": 5246,
+            "pgid": 5246,
+            "command": "ffmpeg",
+            "state": "RUN"
+          },
+          {
+            "pid": 5246,
+            "ppid": 5245,
+            "pgid": 5246,
+            "command": "node",
+            "state": "RUN"
+          }
+        ],
+        "tempSize": 0,
+        "targetExists": false
+      },
+      "recordCheck": {
+        "pgidMatchesCliPid": true,
+        "cliPidInGroup": true,
+        "allMembersSamePgid": true,
+        "pgid": 5246,
+        "memberPids": [
+          5307,
+          5246
+        ]
+      },
+      "normalCompletion": {
+        "finished": true,
+        "record": {
+          "version": 1,
+          "runId": "control-success-run",
+          "servicePid": 5245,
+          "serviceStartedAt": "2026-11-28T05:52:20.703Z",
+          "mode": "ppid-watch",
+          "startedAt": "2026-11-28T05:52:20.812Z",
+          "phase": "finished",
+          "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/project.json",
+          "preset": "douyin-portrait",
+          "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/out/control-success-run.mp4",
+          "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/out/control-success-run.partial-5245.mp4",
+          "cliPid": 5246,
+          "pgid": 5246,
+          "supervisorPid": null,
+          "exit": {
+            "code": 0,
+            "signal": null
+          },
+          "finishedAt": "2026-11-28T05:52:36.242Z"
+        },
+        "watchdogReport": {
+          "armed": true,
+          "fired": false,
+          "pgid": 5246,
+          "originalPpid": 5245,
+          "intervalMs": 200,
+          "armedAt": "2026-11-28T05:52:20.881Z"
+        },
+        "targetSize": 5302300,
+        "tempExists": false
+      },
+      "afterRestartReconcile": {
+        "report": {
+          "scanned": 1,
+          "reconciled": 0,
+          "cleanupFailed": 0,
+          "actions": [
+            {
+              "file": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/out/.render-state/runs/control-success-run.json",
+              "skipped": true,
+              "reason": "已是终态 finished"
+            }
+          ]
+        },
+        "record": {
+          "version": 1,
+          "runId": "control-success-run",
+          "servicePid": 5245,
+          "serviceStartedAt": "2026-11-28T05:52:20.703Z",
+          "mode": "ppid-watch",
+          "startedAt": "2026-11-28T05:52:20.812Z",
+          "phase": "finished",
+          "projectPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/project.json",
+          "preset": "douyin-portrait",
+          "targetPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/out/control-success-run.mp4",
+          "tempPath": "/tmp/service-exit-spike-2026-11-28T05-51-51-643Z/control-success/out/control-success-run.partial-5245.mp4",
+          "cliPid": 5246,
+          "pgid": 5246,
+          "supervisorPid": null,
+          "exit": {
+            "code": 0,
+            "signal": null
+          },
+          "finishedAt": "2026-11-28T05:52:36.242Z"
+        }
+      },
+      "final": {
+        "groupAlive": false,
+        "tempExists": false,
+        "targetExists": true
+      },
+      "durationMs": 16015
+    }
+  ]
+}
