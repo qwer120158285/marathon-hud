@@ -294,6 +294,17 @@ test(
         snapshot.statusLog.some((text) => /渲染中/.test(text)),
         `未观察到渲染中状态：${JSON.stringify(snapshot.statusLog)}`,
       );
+      // 准备阶段只显示阶段名与耗时，绝不出现伪造百分比。
+      const preparing = snapshot.statusLog.find((text) => /准备中/.test(text));
+      assert.ok(preparing, `未观察到准备阶段文案：${JSON.stringify(snapshot.statusLog)}`);
+      assert.doesNotMatch(preparing, /%/, `准备阶段不应出现百分比：${preparing}`);
+      // 渲染阶段显示服务端算出的真实百分比（整数 + %）。
+      assert.ok(
+        snapshot.statusLog.some((text) => /渲染中 \d+%/.test(text)),
+        `未观察到渲染阶段的百分比：${JSON.stringify(snapshot.statusLog)}`,
+      );
+      assert.match(snapshot.status, /成功 100%/);
+      assert.match(snapshot.status, /已用/);
       assert.match(snapshot.status, /退出码 0/);
       assert.match(snapshot.report, /成片/);
       assert.match(snapshot.report, /帧数/);
