@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
 import { probeVideoDetails } from '../cli/ffprobe.mjs';
+import { tempOutputPath } from '../cli/output-file.mjs';
 import { readTcx } from '../data/tcx.mjs';
 import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
@@ -37,6 +38,13 @@ import {
   resolveInRoots,
   uniqueRealRoots,
 } from './path-guard.mjs';
+import {
+  RUN_RECORD_VERSION,
+  newRunId,
+  runRecordPathOf,
+  updateRunRecord,
+  writeRunRecord,
+} from './render-runs.mjs';
 
 /** 仓库根目录（文档根）。 */
 export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -49,6 +57,9 @@ const INDEX_PATH = '/editor/index.html';
 
 /** 请求体上限：project.json 正常只有几 KB，给 4 MB 足够且能挡住误传的大文件。 */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+/** 任务快照里保留的 stderr 尾部长度：够看清「为什么停的」，又不会把整段日志塞进 HTTP 响应。 */
+const STDERR_TAIL_CHARS = 4000;
 
 /** 渲染 CLI 只有这一份实现；与注入的文档根无关，始终指向仓库里的 cli/render.mjs。 */
 const RENDER_CLI = path.join(REPO_ROOT, 'cli/render.mjs');
@@ -616,6 +627,12 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   /** 服务进程级单例渲染任务；进程重启即清空，结束后的报告保留到下一次启动。 */
   let renderTask = null;
 
+  /** 当前任务的进程组控制面（只有在跑的任务才有）；取消、收尾与记录落定都用它。 */
+  let renderRun = null;
+
+  /** 本服务实例的启动时刻：写进监管记录，用于识别「已死的上一代服务」留下的记录。 */
+  const serviceStartedAt = new Date().toISOString();
+
   /** GET /api/render：没有任务时明确返回 null；任务字段以服务端内存为唯一事实来源。 */
   function handleGetRender({ sendJson }) {
     sendJson(200, { ok: true, task: renderTask });
@@ -627,15 +644,80 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
    * `--progress` 让 CLI 在 stdout 上逐行发 NDJSON 事件：这里按行解析，只把 stage / progress /
    * report 三类事件应用到一个纯状态模块（editor/render-progress.mjs），非法、未知、重复、
    * 乱序的行一律由模块忽略。进程 close 后才把报告、退出码与终态写回任务；不复制任何渲染逻辑。
+   *
+   * 进程形态（ADR-0008）：`detached: true` 让 CLI 自建进程组（pid === pgid），FFmpeg 继承同组，
+   * 这样「按组终止」既不会连服务一起杀，也能收走 FFmpeg。`--supervised` 是两件事：
+   * 1) CLI 先等 stdin 的一行启动信号再渲染；本函数在**写完监管记录之后**才放行，
+   *    因此「记录先于第一帧」是硬保证（服务在放行前死掉，CLI 读到 EOF 就自行退出）；
+   * 2) CLI 内嵌父进程存活看门狗（服务被 SIGKILL 时整组自杀）。
    */
   function launchRender(task, absoluteProjectPath, absoluteOut) {
+    const runId = newRunId();
+    const recordFile = runRecordPathOf(absoluteRoot, runId);
     const child = spawn(process.execPath, [
       RENDER_CLI,
       '--progress',
+      '--supervised',
       '--project', absoluteProjectPath,
       '--preset', task.preset,
       '--out', absoluteOut,
-    ], { shell: false, cwd: REPO_ROOT });
+    ], {
+      shell: false, cwd: REPO_ROOT, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const pid = child.pid;
+    if (!Number.isInteger(pid) || pid <= 0) {
+      throw new Error('渲染 CLI 启动失败：没有拿到进程 pid');
+    }
+
+    // detached 下 CLI 自己就是组长，pid 即 pgid；临时成片名里的 pid 与它一致。
+    const pgid = pid;
+    const tempPath = tempOutputPath(absoluteOut, pgid);
+    const startedAt = new Date().toISOString();
+    const run = {
+      task,
+      child,
+      runId,
+      pgid,
+      tempPath,
+      recordFile,
+      settled: false,
+      closed: new Promise((resolve) => {
+        child.once('close', (code, signal) => resolve({ code, signal }));
+        child.once('error', () => resolve({ code: null, signal: null }));
+      }),
+    };
+    task.runId = runId;
+    task.pgid = pgid;
+
+    // 记录必须在这一刻同步落盘：202 与新任务的第一帧都排在它之后。
+    try {
+      writeRunRecord(recordFile, {
+        version: RUN_RECORD_VERSION,
+        runId,
+        phase: 'running',
+        servicePid: process.pid,
+        serviceStartedAt,
+        cliPid: pid,
+        pgid,
+        startedAt,
+        // 对账时的命令行标识：组长命令行必须包含它（这里是 CLI 的绝对路径）。
+        commandMatch: RENDER_CLI,
+        projectPath: absoluteProjectPath,
+        preset: task.preset,
+        targetPath: absoluteOut,
+        tempPath,
+      });
+    } catch (error) {
+      try { process.kill(-pgid, 'SIGKILL'); } catch { /* 组已经空了 */ }
+      throw new Error(`渲染监管记录写入失败：${error.message}（${recordFile}）`);
+    }
+
+    renderRun = run;
+
+    // 放行：CLI 收到这一行才开始校验与渲染；服务在放行前死掉时 stdin 直接 EOF，CLI 自行退出。
+    child.stdin.on('error', () => { /* CLI 退出后写管道失败属正常收尾 */ });
+    child.stdin.end('\n');
 
     let stdoutBuffer = '';
     let stderr = '';
@@ -659,7 +741,19 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
 
-    function settle(exitCode, fallbackError) {
+    /** stderr 尾部：终态要能诊断「为什么停的」，但不必把整段日志塞进任务快照。 */
+    const stderrTail = () => stderr.trim().slice(-STDERR_TAIL_CHARS);
+
+    /** 落定监管记录；失败只写日志，不影响任务状态（记录是诊断资产，不是正确性依赖）。 */
+    function writeRunPhase(phase, patch = {}) {
+      try {
+        updateRunRecord(recordFile, { phase, ...patch });
+      } catch (error) {
+        console.error(`渲染监管记录落定失败（${phase}）：${error.message}（${recordFile}）`);
+      }
+    }
+
+    function settle(exitCode, fallbackError, signal = null) {
       // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则模块会忽略。
       if (stdoutBuffer.trim() !== '') {
         applyLine(stdoutBuffer);
@@ -668,10 +762,22 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
       task.exitCode = exitCode;
       task.finishedAt = new Date().toISOString();
+      task.logs = stderrTail();
+      task.lastProgress = { ...task.progress };
+
+      // 取消进行中：终态只能由取消流程在「确认进程组退出 + 清理完成」后落定（ADR-0009 取消一节）。
+      // 这里保留退出码、日志与最后进度，但绝不改 status、也不落记录终态。
+      if (task.cancelRequestedAt !== undefined) {
+        task.progress = settleProgress(task, 'failure').progress;
+        task.report = [task.report, stderr.trim()].filter(Boolean).join('\n');
+        return;
+      }
+
       if (exitCode === 0) {
         // 成功：百分比 100 只在这里落定（CLI 已完成成片检查与报告），报告来自 report 事件。
         task.progress = settleProgress(task, 'success').progress;
         task.status = 'success';
+        writeRunPhase('finished', { exit: { code: 0, signal }, finishedAt: task.finishedAt });
         return;
       }
 
@@ -680,12 +786,23 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       task.report = [task.report, stderr.trim()].filter(Boolean).join('\n');
       task.status = 'failure';
       task.error = fallbackError || stderr.trim() || `渲染 CLI 以退出码 ${exitCode} 结束`;
+      writeRunPhase('failed', { exit: { code: exitCode, signal }, finishedAt: task.finishedAt });
     }
 
-    child.on('error', (error) => settle(null, `渲染 CLI 启动失败：${error.message}`));
-    child.on('close', (code) => {
+    run.settle = settle;
+    run.stderrTail = stderrTail;
+    run.writeRunPhase = writeRunPhase;
+
+    child.on('error', (error) => {
+      if (run.settled) return;
+      run.settled = true;
+      settle(null, `渲染 CLI 启动失败：${error.message}`);
+    });
+    child.on('close', (code, signal) => {
       // 启动失败时 error 会先落定一次，紧随其后的 close 不再覆盖结果。
-      if (task.status === 'running') settle(code, '');
+      if (run.settled) return;
+      run.settled = true;
+      settle(code, '', signal);
     });
   }
 
@@ -779,14 +896,14 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         progress: snapshot.progress,
         report: snapshot.report,
       });
-      const accepted = { ...task };
       try {
         launchRender(task, resolved.absolutePath, out.absolutePath);
       } catch (error) {
         renderTask = previousTask;
         throw error;
       }
-      sendJson(202, { ok: true, task: accepted });
+      // 快照在 launchRender 之后取：runId / pgid 必须出现在 202 响应里（取消与诊断都要用）。
+      sendJson(202, { ok: true, task: { ...task } });
     } catch (error) {
       renderTask = previousTask;
       throw error;
