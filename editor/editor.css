@@ -269,3 +269,29 @@ button.primary:hover { background: #2360a6; }
 
 .readout strong { color: var(--text); }
 .readout .overflow { color: #ff9b9b; }
+
+/* 建议偏移量面板（#41）：探测依据只读展示，微调与采用都需显式动作。 */
+.offset-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.offset-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
+.offset-panel .hint { margin: 0; }
+
+.offset-panel input[type="number"] {
+  width: 96px;
+  font: inherit;
+  color: var(--text);
+  background: #0b1119;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+#offset-suggestion { color: #ffd166; }
+#offset-reason { color: #ffc9c9; }
