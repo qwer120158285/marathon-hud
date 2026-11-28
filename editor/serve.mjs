@@ -45,6 +45,7 @@ import {
   updateRunRecord,
   writeRunRecord,
 } from './render-runs.mjs';
+import { reconcileRuns } from './render-reconcile.mjs';
 
 /** 仓库根目录（文档根）。 */
 export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -633,6 +634,28 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   /** 本服务实例的启动时刻：写进监管记录，用于识别「已死的上一代服务」留下的记录。 */
   const serviceStartedAt = new Date().toISOString();
 
+  /**
+   * 启动对账（ADR-0008）：只做一次，且**在第一个渲染请求被接受之前**必须完成。
+   *
+   * 放在第一次 POST 而不是 listen 之前，是为了不拖慢页面打开；对账本身幂等，
+   * 重复调用共用同一个 promise。
+   */
+  let reconcilePromise = null;
+  function ensureReconciled() {
+    if (reconcilePromise === null) {
+      reconcilePromise = reconcileRuns({
+        root: absoluteRoot,
+        currentServicePid: process.pid,
+        currentServiceStartedAt: serviceStartedAt,
+      }).catch((error) => {
+        // 对账失败不能把服务变成不可用：留下日志，仍允许新任务启动。
+        console.error(`启动对账失败：${error.message}`);
+        return null;
+      });
+    }
+    return reconcilePromise;
+  }
+
   /** GET /api/render：没有任务时明确返回 null；任务字段以服务端内存为唯一事实来源。 */
   function handleGetRender({ sendJson }) {
     sendJson(200, { ok: true, task: renderTask });
@@ -822,6 +845,10 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       sendErrors(422, undefined, ['请求体必须是 JSON 对象']);
       return;
     }
+
+    // 启动对账必须先于任何新任务被接受：上一代服务留下的进程组还在写同一个目录时，
+    // 开一个新渲染只会让两份临时文件互相踩（ADR-0008）。对账幂等，这里只会真正执行一次。
+    await ensureReconciled();
 
     // 已有 running 任务：直接 409 并带回当前任务；校验非法与否都不重要。
     if (renderTask !== null && renderTask.status === 'running') {
