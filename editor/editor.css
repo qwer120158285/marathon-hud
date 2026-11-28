@@ -271,6 +271,28 @@ button.primary:hover { background: #2360a6; }
 .readout .overflow { color: #ff9b9b; }
 
 /* 建议偏移量面板（#41）：探测依据只读展示，微调与采用都需显式动作。 */
+.fade-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fade-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
+.fade-panel .hint { margin: 0; }
+
+.fade-panel input[type="number"] {
+  width: 96px;
+  font: inherit;
+  color: var(--text);
+  background: #0b1119;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
 .offset-panel {
   margin-top: 10px;
   padding-top: 10px;
