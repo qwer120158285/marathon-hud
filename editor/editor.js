@@ -79,6 +79,16 @@ const ui = {
   assetSourceTcx: document.getElementById('asset-source-tcx'),
   assetProbeSpec: document.getElementById('asset-probe-spec'),
   assetProbeTcxSpec: document.getElementById('asset-probe-tcx-spec'),
+  offsetCreationTime: document.getElementById('offset-creation-time'),
+  offsetFirstSample: document.getElementById('offset-first-sample'),
+  offsetDelta: document.getElementById('offset-delta'),
+  offsetSource: document.getElementById('offset-source'),
+  offsetSuggestion: document.getElementById('offset-suggestion'),
+  offsetReason: document.getElementById('offset-reason'),
+  offsetCurrent: document.getElementById('offset-current'),
+  offsetInput: document.getElementById('offset-input'),
+  offsetApply: document.getElementById('offset-apply'),
+  offsetSave: document.getElementById('offset-save'),
 };
 
 const state = {
@@ -123,6 +133,10 @@ const state = {
   /** 最近一次探测到的规格（纯展示；是否被写回以 project.sourceVideo / project.tcx 为准）。 */
   assetProbeSpec: '',
   assetProbeTcxSpec: '',
+  /** 最近一次视频探测返回的建议偏移量依据（独立字段，不写进 project.json）。 */
+  offsetSuggestion: null,
+  /** 用户正在输入的对齐偏移草稿；null 表示跟随已保存的 alignmentOffsetMs。 */
+  offsetDraft: null,
 };
 
 const components = () => state.project?.layout?.components ?? [];
@@ -180,6 +194,8 @@ async function loadProject(projectPath) {
   state.assetErrors = [];
   state.assetProbeSpec = '';
   state.assetProbeTcxSpec = '';
+  state.offsetSuggestion = null;
+  state.offsetDraft = null;
   ui.projectPath.value = body.path;
 
   refresh();
@@ -814,6 +830,37 @@ async function startRender() {
 // 素材面板：只读浏览授权根目录（#15 / #16 的选择控件插入到本段之后）
 // ---------------------------------------------------------------------------
 
+/** 建议偏移量面板：只读展示探测依据；微调与采用都是显式动作，不自动写入。 */
+function renderOffsetSuggestion() {
+  const suggestion = state.offsetSuggestion;
+  const confirmed = state.project?.alignmentOffsetMs ?? 0;
+  const deltaMs = suggestion?.deltaMs ?? null;
+  const suggested = suggestion?.suggestedOffsetMs ?? null;
+
+  ui.offsetCreationTime.textContent = `容器创建时刻：${suggestion?.creationTime ?? '—'}`;
+  ui.offsetFirstSample.textContent = `运动记录首点时刻：${suggestion?.firstSampleTime ?? '—'}`;
+  ui.offsetDelta.textContent = deltaMs === null
+    ? '时间差：—'
+    : `时间差：${deltaMs > 0 ? '+' : ''}${deltaMs} ms（视频 0 秒对应的运动时刻）`;
+  ui.offsetSource.textContent = `数据来源：${suggestion?.source ?? '—'}`;
+
+  if (suggestion === null) {
+    ui.offsetSuggestion.textContent = '建议偏移量：—（探测视频后显示）';
+  } else if (suggested === null) {
+    ui.offsetSuggestion.textContent = '建议偏移量：无（不可信，见下方原因）';
+  } else {
+    ui.offsetSuggestion.textContent = `建议偏移量：${suggested} ms（未写入，需显式「采用建议值」）`;
+  }
+
+  const reason = suggestion?.reason ?? null;
+  ui.offsetReason.hidden = reason === null;
+  ui.offsetReason.textContent = reason ?? '';
+
+  ui.offsetCurrent.textContent = `当前已确认对齐偏移：${confirmed} ms`;
+  ui.offsetInput.value = state.offsetDraft ?? String(confirmed);
+  ui.offsetApply.disabled = suggested === null;
+}
+
 /** 素材面板的失败只在面板内展示：不弹 toast，也不冒泡成未捕获异常。 */
 function renderAssets() {
   ui.assetRoots.textContent = state.assetRoots.length > 0
@@ -824,6 +871,7 @@ function renderAssets() {
   ui.assetSourceTcx.textContent = `当前运动记录文件（TCX）：${state.project?.tcx?.path ?? '—'}`;
   ui.assetProbeSpec.textContent = state.assetProbeSpec;
   ui.assetProbeTcxSpec.textContent = state.assetProbeTcxSpec;
+  renderOffsetSuggestion();
 
   ui.assetEntries.replaceChildren(...state.assetEntries.map((entry) => {
     const item = document.createElement('li');
@@ -907,7 +955,7 @@ async function browseAsset(dir) {
  * 写回前的值并重绘，让面板与磁盘保持一致。端点只读，探测失败时磁盘天然不变。
  */
 async function probeAsset(entryPath, {
-  field, specKey, displaySpec, writeBack, savedLabel,
+  field, specKey, displaySpec, writeBack, savedLabel, onProbed,
 }) {
   if (state.project === null) return;
 
@@ -931,7 +979,8 @@ async function probeAsset(entryPath, {
     }
 
     const { probed } = body;
-    state[specKey] = displaySpec(probed);
+    state[specKey] = displaySpec(probed, body);
+    if (onProbed !== undefined) onProbed(body);
 
     const snapshot = state.project[field];
     state.project = {
@@ -969,17 +1018,20 @@ async function probeAssetVideo(entryPath) {
       path: relativePath,
       probed,
     }),
+    // 建议值只进面板状态，不写进 project.json；重新探测只替换建议，不动已确认的偏移。
+    onProbed: (body) => { state.offsetSuggestion = body.offsetSuggestion ?? null; },
   });
 }
 
-/** 选中运动记录文件（TCX）：探测统计 → 展示 → 写回三个统计值 → 落盘。 */
+/** 选中运动记录文件（TCX）：探测统计 → 展示（含首点时刻）→ 写回三个统计值 → 落盘。 */
 async function probeAssetTcx(entryPath) {
   await probeAsset(entryPath, {
     field: 'tcx',
     specKey: 'assetProbeTcxSpec',
     savedLabel: '运动记录文件（TCX）',
-    displaySpec: (probed) => `距离：${probed.distanceMeters} m`
-      + ` · 采样点：${probed.trackpoints} · Lap：${probed.laps}`,
+    displaySpec: (probed, body) => `距离：${probed.distanceMeters} m`
+      + ` · 采样点：${probed.trackpoints} · Lap：${probed.laps}`
+      + ` · 首点时刻：${body.firstSampleTime ?? '—'}`,
     writeBack: (probed, relativePath) => ({
       path: relativePath,
       distanceMeters: probed.distanceMeters,
@@ -987,6 +1039,34 @@ async function probeAssetTcx(entryPath) {
       laps: probed.laps,
     }),
   });
+}
+
+/**
+ * 写入对齐偏移：先改内存 → 复用 saveProject() → 被拒时回滚到写回前的值。
+ * 与素材写回同一套模式，面板与磁盘始终保持一致。
+ */
+async function commitAlignmentOffset(value, { label }) {
+  if (state.project === null) return;
+
+  if (!Number.isInteger(value)) {
+    state.assetErrors = ['对齐偏移必须是整数毫秒'];
+    state.assetStatus = '';
+    renderAssets();
+    return;
+  }
+
+  const snapshot = state.project.alignmentOffsetMs ?? 0;
+  state.assetErrors = [];
+  state.project = { ...state.project, alignmentOffsetMs: value };
+  const saved = await saveProject();
+  if (!saved) {
+    state.project = { ...state.project, alignmentOffsetMs: snapshot };
+    renderAssets();
+    return;
+  }
+  state.offsetDraft = null;
+  state.assetStatus = `已写入${label}：${value} ms`;
+  renderAssets();
 }
 
 // ---------------------------------------------------------------------------
@@ -1224,6 +1304,29 @@ ui.assetUp.addEventListener('click', () => {
   const { assetDir } = state;
   const parent = assetDir.includes('/') ? assetDir.slice(0, assetDir.lastIndexOf('/')) : '';
   browseAsset(parent);
+});
+
+// 建议偏移量：只有这两个显式动作会写入 alignmentOffsetMs。
+ui.offsetApply.addEventListener('click', () => {
+  const suggested = state.offsetSuggestion?.suggestedOffsetMs;
+  if (!Number.isInteger(suggested)) return;
+  commitAlignmentOffset(suggested, { label: '建议偏移量' });
+});
+
+ui.offsetSave.addEventListener('click', () => {
+  const raw = ui.offsetInput.value.trim();
+  const value = Number(raw);
+  if (raw === '' || !Number.isInteger(value)) {
+    state.assetErrors = ['对齐偏移必须是整数毫秒'];
+    state.assetStatus = '';
+    renderAssets();
+    return;
+  }
+  commitAlignmentOffset(value, { label: '对齐偏移' });
+});
+
+ui.offsetInput.addEventListener('input', () => {
+  state.offsetDraft = ui.offsetInput.value;
 });
 
 ui.assetEntries.addEventListener('click', (event) => {
