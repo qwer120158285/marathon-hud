@@ -91,6 +91,12 @@ const ui = {
   renderStatus: document.getElementById('render-status'),
   renderErrors: document.getElementById('render-errors'),
   renderReport: document.getElementById('render-report'),
+  previewFrames: document.getElementById('preview-frames'),
+  previewStart: document.getElementById('preview-start'),
+  previewHint: document.getElementById('preview-hint'),
+  previewStatus: document.getElementById('preview-status'),
+  previewErrors: document.getElementById('preview-errors'),
+  previewGrid: document.getElementById('preview-grid'),
   assetRoots: document.getElementById('asset-roots'),
   assetDirInput: document.getElementById('asset-dir-input'),
   assetGo: document.getElementById('asset-go'),
@@ -146,6 +152,11 @@ const state = {
   renderActionErrors: [],
   /** 输出框被用户改过后，不再用项目配置的默认值覆盖。 */
   renderOutTouched: false,
+  /** 抽帧预览任务（#42）：与正式渲染分开保存，预览失败不覆盖渲染报告。 */
+  previewTask: null,
+  previewPollingTimer: null,
+  previewPollingInFlight: false,
+  previewActionErrors: [],
   /** 淡入淡出输入被拒的原因（与 Schema 同口径的 UI 兜底）；保存成功后清空。 */
   fadeErrors: [],
   /** 素材面板：授权根（真实路径）、当前相对目录、表项与只读浏览的结果/错误。 */
@@ -191,9 +202,12 @@ async function loadSample() {
 
 async function loadProject(projectPath) {
   stopRenderPolling();
+  stopPreviewPolling();
   state.renderTask = null;
   state.renderActionErrors = [];
   state.renderOutTouched = false;
+  state.previewTask = null;
+  state.previewActionErrors = [];
 
   const response = await fetch(projectApiUrl(projectPath));
   const body = await response.json().catch(() => ({
@@ -225,6 +239,7 @@ async function loadProject(projectPath) {
   refresh();
   // 任务状态以服务端为准：刷新页面或重载项目后都要重新查一次，不能停在「尚未启动」。
   await syncRenderTaskFromServer();
+  await syncPreviewTaskFromServer();
 }
 
 /**
@@ -886,6 +901,7 @@ function renderRenderPanel() {
   ui.renderReport.hidden = report.length === 0;
 
   renderFadePanel();
+  renderPreviewPanel();
 }
 
 /**
@@ -962,7 +978,9 @@ async function startRender() {
       startRenderPolling();
       return;
     }
-    if (body.task) state.renderTask = body.task;
+    // 409 可能带回「正在跑的预览任务」：只有带 out 的才是正式渲染任务，
+    // 不能把预览快照写进渲染面板（两套报告严格隔离）。
+    if (body.task && body.task.out !== undefined) state.renderTask = body.task;
     state.renderActionErrors = body.errors ?? [`HTTP ${response.status}`];
     renderRenderPanel();
   } catch (error) {
@@ -1023,6 +1041,176 @@ async function toggleRenderPause() {
   } catch (error) {
     state.renderActionErrors = [`${action}请求失败：${error.message}`];
     renderRenderPanel();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 抽帧预览（#42）：轻量任务、无暂停、失败不碰正式渲染报告
+// ---------------------------------------------------------------------------
+
+function stopPreviewPolling() {
+  if (state.previewPollingTimer !== null) {
+    clearInterval(state.previewPollingTimer);
+    state.previewPollingTimer = null;
+  }
+  state.previewPollingInFlight = false;
+}
+
+/** 状态文案：阶段 / 结果都只认服务端任务快照，不在前端推算。 */
+function previewStatusText(task) {
+  if (state.dirty) return '请先保存工程再预览';
+  if (task === null) return '尚未预览';
+  if (task.status === 'running') {
+    const label = RENDER_STAGE_LABELS[task.stage] ?? '预览中';
+    return `${label}（共 ${task.frames ?? '?'} 张）`;
+  }
+  if (task.status === 'success') {
+    const count = Array.isArray(task.images) ? task.images.length : 0;
+    return `成功：${count} 张预览图，产物 ${task.dir ?? ''}`;
+  }
+  const reason = String(task.error ?? '').split('\n')[0];
+  return `失败：${reason}`;
+}
+
+/** 缩略图网格：每张都能在新标签打开原图。 */
+function renderPreviewGrid(task) {
+  const images = task?.status === 'success' && Array.isArray(task.images) ? task.images : [];
+  ui.previewGrid.replaceChildren(...images.map((image) => {
+    const link = document.createElement('a');
+    link.href = image.url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.dataset.frame = String(image.frameIndex);
+
+    const img = document.createElement('img');
+    img.src = image.url;
+    img.alt = `第 ${image.frameIndex} 帧预览`;
+    img.loading = 'lazy';
+
+    const label = document.createElement('span');
+    label.textContent = `帧 ${image.frameIndex} · ${Number(image.timeSec).toFixed(3)} s`;
+
+    link.append(img, label);
+    return link;
+  }));
+}
+
+function renderPreviewPanel() {
+  if (state.project === null) return;
+
+  const task = state.previewTask;
+  const renderRunning = state.renderTask?.status === 'running';
+  const previewRunning = task?.status === 'running';
+
+  // 未保存改动时预览读到的仍是磁盘上的旧工程：先禁用并明确提示，避免核对错版本。
+  ui.previewStart.disabled = state.dirty || renderRunning || previewRunning;
+  ui.previewFrames.disabled = previewRunning;
+  ui.previewHint.textContent = state.dirty
+    ? '请先保存工程再预览'
+    : (renderRunning ? '正式渲染运行中，预览暂不可用' : '');
+
+  ui.previewStatus.classList.remove('good', 'bad');
+  ui.previewStatus.textContent = previewStatusText(task);
+  if (task?.status === 'success') ui.previewStatus.classList.add('good');
+  else if (task?.status === 'failure') ui.previewStatus.classList.add('bad');
+
+  const taskError = task?.status === 'failure' && task.error
+    ? [messageItem('抽帧预览', task.error, true)]
+    : [];
+  ui.previewErrors.replaceChildren(
+    ...state.previewActionErrors.map((message) => messageItem('抽帧预览', message, true)),
+    ...taskError,
+  );
+
+  renderPreviewGrid(task);
+}
+
+/** 从服务端恢复预览任务：刷新页面或重载项目后仍能看到最近一次产物。 */
+async function syncPreviewTaskFromServer() {
+  try {
+    const response = await fetch('/api/preview');
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) return;
+    state.previewTask = body.task;
+    renderPreviewPanel();
+    if (body.task?.status === 'running') startPreviewPolling();
+  } catch (error) {
+    state.previewActionErrors = [`查询预览任务失败：${error.message}`];
+    renderPreviewPanel();
+  }
+}
+
+function startPreviewPolling() {
+  stopPreviewPolling();
+  state.previewPollingTimer = setInterval(async () => {
+    if (state.previewPollingInFlight) return;
+    state.previewPollingInFlight = true;
+    try {
+      const response = await fetch('/api/preview');
+      const body = await response.json().catch(() => null);
+      if (body?.ok === true && body.task !== null) {
+        state.previewTask = body.task;
+        renderPreviewPanel();
+        if (body.task.status !== 'running') stopPreviewPolling();
+      }
+    } catch (error) {
+      state.previewActionErrors = [`查询预览任务失败：${error.message}`];
+      renderPreviewPanel();
+    } finally {
+      state.previewPollingInFlight = false;
+    }
+  }, 1000);
+}
+
+/** 触发预览：数量只随本次请求发送，不写进 project.json。 */
+async function startPreview() {
+  if (state.project === null) return;
+  if (state.dirty) {
+    state.previewActionErrors = ['请先保存工程再预览'];
+    renderPreviewPanel();
+    return;
+  }
+
+  const preset = ui.renderPreset.value;
+  if (preset === '') {
+    state.previewActionErrors = ['请先选择目标预设'];
+    renderPreviewPanel();
+    return;
+  }
+  const frames = Number(ui.previewFrames.value);
+  if (!Number.isInteger(frames) || frames < 1) {
+    state.previewActionErrors = ['抽帧数量必须是正整数'];
+    renderPreviewPanel();
+    return;
+  }
+
+  state.previewActionErrors = [];
+  ui.previewStart.disabled = true;
+  try {
+    const response = await fetch('/api/preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ project: state.projectPath, preset, frames }),
+    });
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+
+    if (response.status === 202 && body.ok === true) {
+      state.previewTask = body.task;
+      renderPreviewPanel();
+      startPreviewPolling();
+      return;
+    }
+    // 409 等拒绝不再往正式渲染状态里写：两套任务快照严格分开。
+    state.previewActionErrors = body.errors ?? [`HTTP ${response.status}`];
+    renderPreviewPanel();
+  } catch (error) {
+    state.previewActionErrors = [`预览请求失败：${error.message}`];
+    renderPreviewPanel();
+  } finally {
+    renderPreviewPanel();
   }
 }
 
@@ -1492,6 +1680,10 @@ ui.renderCancel.addEventListener('click', () => {
 
 ui.renderPause.addEventListener('click', () => {
   toggleRenderPause();
+});
+
+ui.previewStart.addEventListener('click', () => {
+  startPreview();
 });
 
 // 淡入淡出：开关立即生效，毫秒在 change（失焦 / 回车）时写入，避免边打字边落盘。

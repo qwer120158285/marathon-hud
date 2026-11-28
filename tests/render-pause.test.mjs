@@ -14,6 +14,8 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { probeVideo } from '../cli/ffprobe.mjs';
+import { inspectGroupStates } from '../editor/proc-inspect.mjs';
+import { startEditorServer } from '../editor/serve.mjs';
 import { makeVideo } from './helpers/video.mjs';
 import {
   getRender, groupAlive, postCancel, postPause, postRender, postResume, renderRoot,
@@ -36,6 +38,26 @@ async function waitRendering(server, minFrame = 0) {
   }, { timeoutMs: 120000, intervalMs: 100 });
 }
 
+/**
+ * 起服务并在退出时兜底恢复暂停。
+ *
+ * 断言失败时若渲染组停在 `T` 状态，CLI 的 stdio 管道永远不关，测试进程的事件循环
+ * 也就永远不退出（node --test 会一直挂着）。这不是被测产品的行为，而是测试夹具的责任。
+ */
+async function withPausableServer(t, root, run) {
+  return withServer(t, { root }, async (server) => {
+    try {
+      return await run(server);
+    } finally {
+      try {
+        await fetch(`${server.url}/api/render/resume`, { method: 'POST' });
+      } catch {
+        // 服务已关闭时忽略：启动对账会在下次启动按记录收拾停止态的进程组。
+      }
+    }
+  });
+}
+
 const readRecord = (root, runId) => JSON.parse(readFileSync(
   path.join(root, 'out/.render-state/runs', `${runId}.json`), 'utf8',
 ));
@@ -47,7 +69,7 @@ test('暂停冻结渲染、恢复从原帧接续，暂停期间进度停滞不�
   });
   const root = renderRoot(t, { video });
 
-  await withServer(t, { root }, async (server) => {
+  await withPausableServer(t, root, async (server) => {
     const started = await postRender(server, {
       project: 'project.json', preset: 'douyin-portrait', out: './out/final.mp4',
     });
@@ -129,7 +151,7 @@ test('暂停恢复多次后的成片与不暂停对照一致（规格 + 整文�
   const controlPath = path.join(root, 'out', 'control.mp4');
   const pausedPath = path.join(root, 'out', 'paused.mp4');
 
-  await withServer(t, { root }, async (server) => {
+  await withPausableServer(t, root, async (server) => {
     const control = await postRender(server, {
       project: 'project.json', preset: 'douyin-portrait', out: './out/control.mp4',
     });
@@ -175,7 +197,7 @@ test('暂停中取消：先 SIGCONT 再 SIGTERM，取消仍能优雅收尾', { t
   const outPath = path.join(root, 'out', 'final.mp4');
   writeFileSync(outPath, SENTINEL);
 
-  await withServer(t, { root }, async (server) => {
+  await withPausableServer(t, root, async (server) => {
     const started = await postRender(server, {
       project: 'project.json', preset: 'douyin-portrait', out: './out/final.mp4',
     });
@@ -212,7 +234,7 @@ test('边界：无任务 / 已终态 / 未暂停时调恢复，都只回 200 + �
   });
   const root = renderRoot(t, { video });
 
-  await withServer(t, { root }, async (server) => {
+  await withPausableServer(t, root, async (server) => {
     // 从来没有任务：200 + task:null，不是 404，也不投递信号。
     const nonePause = await postPause(server);
     const noneResume = await postResume(server);
@@ -246,4 +268,48 @@ test('边界：无任务 / 已终态 / 未暂停时调恢复，都只回 200 + �
     const wrongMethod = await fetch(`${server.url}/api/render/pause`);
     assert.equal(wrongMethod.status, 405);
   });
+});
+
+test('服务优雅关闭时先释放暂停：渲染组不会被永久留在停止态', { timeout: 300000 }, async (t) => {
+  // 3 s 素材：关闭服务后只剩「渲染自然跑完」这一条收尾路径，组必须能自己消失。
+  const video = makeVideo({
+    key: 'render-pause-close', width: 1080, height: 1920, seconds: 3, color: '0x8A2BE2',
+  });
+  const root = renderRoot(t, { video });
+  const handle = await startEditorServer({ root });
+  let closed = false;
+  t.after(async () => {
+    if (!closed) await handle.close();
+  });
+
+  try {
+    const started = await postRender(handle, {
+      project: 'project.json', preset: 'douyin-portrait', out: './out/final.mp4',
+    });
+    assert.equal(started.status, 202);
+    const { pgid } = started.body.task;
+    assert.ok(await waitRendering(handle, 5));
+
+    const paused = await postPause(handle);
+    assert.equal(paused.body.task.paused, true);
+    const stopped = inspectGroupStates(pgid);
+    assert.ok(stopped.members.some((item) => item.state === 'stop'), '暂停后组内应有停止态成员');
+
+    await handle.close();
+    closed = true;
+
+    // 关闭时先 SIGCONT：不再有停止态成员，渲染照常跑完、进程组自己消失。
+    const resumed = await waitFor(
+      () => !inspectGroupStates(pgid).members.some((item) => item.state === 'stop'),
+      { timeoutMs: 5000, intervalMs: 50 },
+    );
+    assert.ok(resumed, `关闭服务后不得留下停止态进程：${JSON.stringify(inspectGroupStates(pgid))}`);
+
+    const gone = await waitFor(() => !groupAlive(pgid), { timeoutMs: 120000, intervalMs: 100 });
+    assert.ok(gone, '释放暂停后渲染组应按既有路径收尾');
+    assert.ok(existsSync(path.join(root, 'out', 'final.mp4')), '释放后渲染应正常完成并落成片');
+    assert.deepEqual(partialFiles(path.join(root, 'out')), [], '不得残留临时成片');
+  } finally {
+    if (!closed) await handle.close();
+  }
 });
