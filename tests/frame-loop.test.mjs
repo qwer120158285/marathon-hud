@@ -75,6 +75,17 @@ test('帧循环交出直通 RGBA：半透明白的 R/G/B 保持 255，alpha 才�
   assert.ok(Math.abs(a - 107) <= 1, `alpha ${a} 应为 0.42 × 255 ≈ 107`);
 });
 
+// 区间外帧（全透明）经过反预乘必须保持全 0：0 不能当除数，也不能被「修正」成别的值。
+// 否则区间外的 HUD 帧会带上颜色，盖住源视频画面（#39）。
+test('全透明帧经过反预乘仍逐字节为 0', () => {
+  const { canvas, ctx } = createCanvas({ width: 4, height: 4 });
+  ctx.clearRect(0, 0, 4, 4);
+  assert.ok([...canvas.data()].every((byte) => byte === 0), '清屏后画布应当全 0');
+
+  const buffer = readFrameRgba(canvas);
+  assert.ok([...buffer].every((byte) => byte === 0), '全透明帧反预乘后必须仍为全 0');
+});
+
 test('写入字节数 = W × H × 4 × 帧数，且每次 write 恰好一帧', async () => {
   const lengths = [];
   const sink = {
