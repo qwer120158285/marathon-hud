@@ -70,6 +70,10 @@ running --(用户取消)--> running（已记 cancelRequestedAt，仍在跑）
 
 落盘记录与任务状态的对应关系：`canceled → aborted`、清理失败 → `cleanup-failed`、正常完成 → `finished`、其他失败 → `failed`。记录文件保留在 `out/.render-state/runs/`，供事后核对进程组与临时文件名。
 
+## 暂停（尚未实现）
+
+暂停接口与 `paused` 状态都还没实现，留给后续票。产品形态下的可行性已在 `docs/pause-validation-product.md` 实测：服务端记录的 PGID 与 CLI 一致、整组 STOP/RUN、10 s 无进度不被判失败、恢复后成片与对照逐字节相同；实现时必须「确认组内全员 STOP / RUN 后才改状态」，暂停中取消先 `SIGCONT` 再 `SIGTERM`（要求见该报告第 8 节）。
+
 ## 受管启动（进程组前提）
 
 服务以 `spawn(process.execPath, [cli/render.mjs, '--progress', '--supervised', …], { detached: true, shell: false })` 启动 CLI：CLI 自建进程组（`pid === pgid`），FFmpeg 继承同组。`--supervised` 做两件事：先等 stdin 的一行启动信号（服务写完监管记录才放行，因此「记录先于第一帧」是硬保证；服务在放行前死掉时 stdin EOF，CLI 什么都不做就退出），随后每 200 ms 检查父进程存活，父进程消失即 `SIGKILL` 整组。不传 `--supervised` 时 CLI 行为与以前完全一致。
