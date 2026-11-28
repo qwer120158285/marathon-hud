@@ -237,6 +237,15 @@ test('metrics 模式没有 HUD 有效区间：interval 为 null 且合成帧 alp
   assert.equal(renderer.renderMetrics(SAMPLE.samples[0].metrics).alpha, 1);
 });
 
+// 浏览器编辑预览没有播放时间轴：区间与淡入淡出属于时间驱动路径，文档必须写清这条分工，
+// 否则下一张票容易在编辑器里再实现一遍区间规则（ADR-0007：规则只有一处定义）。
+test('适配器契约写明区间 / 淡入淡出只属于时间驱动路径', () => {
+  const doc = readFileSync(path.join(REPO_ROOT, 'shared/adapter-contract.md'), 'utf8');
+  assert.match(doc, /时间驱动路径/);
+  assert.match(doc, /不判断 HUD 有效区间/);
+  assert.match(doc, /当前示意指标/);
+});
+
 // 恒等路径：没有区间就没有淡入淡出，alpha 恒 1；区间外 alpha 为 0。
 test('fadeAlphaAt：未启用淡入淡出时恒为 1，区间外为 0', () => {
   const resolvedFade = resolveFade({ fade: null, interval: null });
