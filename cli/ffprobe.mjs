@@ -80,11 +80,16 @@ export function parseProbeJson(json) {
 }
 
 /**
- * 用 ffprobe 读取源视频规格。
+ * 用 ffprobe 读取视频规格。
+ *
+ * `countFrames` 打开 `-count_frames`（逐帧解码，慢但精确），额外返回 `frames`。
+ * 成片落定前要核对帧数，而容器元数据里的 `nb_frames` 由编码器决定、并不可靠，
+ * 所以这里数实际帧；不打开时 `frames` 为 `null`，`--show_streams` 的其它成本不变。
+ *
  * @param {string} filePath
- * @param {{ ffprobePath?: string }} [options]
+ * @param {{ ffprobePath?: string, countFrames?: boolean }} [options]
  */
-export function probeVideo(filePath, { ffprobePath = 'ffprobe' } = {}) {
+export function probeVideo(filePath, { ffprobePath = 'ffprobe', countFrames = false } = {}) {
   if (!existsSync(filePath)) {
     throw new ProbeError(`无法读取源视频：${filePath}（文件不存在）`);
   }
@@ -92,6 +97,7 @@ export function probeVideo(filePath, { ffprobePath = 'ffprobe' } = {}) {
   const result = spawnSync(ffprobePath, [
     '-v', 'error',
     '-print_format', 'json',
+    ...(countFrames ? ['-count_frames'] : []),
     '-show_streams',
     '-show_format',
     filePath,
@@ -112,7 +118,13 @@ export function probeVideo(filePath, { ffprobePath = 'ffprobe' } = {}) {
     throw new ProbeError(`ffprobe 输出不是合法 JSON：${filePath}（${error.message}）`);
   }
 
-  return parseProbeJson(json);
+  const probe = parseProbeJson(json);
+  if (!countFrames) return probe;
+
+  const stream = (json.streams ?? []).find((entry) => entry.codec_type === 'video');
+  const frames = Number(stream?.nb_read_frames);
+  // 数不出来就明确给 null：调用方据此报「帧数无法核对」，而不是拿 0 当真值。
+  return { ...probe, frames: Number.isInteger(frames) ? frames : null };
 }
 
 /**
