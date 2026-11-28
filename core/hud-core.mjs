@@ -117,6 +117,7 @@ export function fadeAlphaAt({ timeMs, interval, resolvedFade }) {
  *   fps?: number,
  *   alignmentOffsetMs?: number,
  *   fade?: object | null,
+ *   staticLayer?: object | null,    // 已由调用方预绘好的静态层（帧循环兼容旧入参）
  *   createCanvas: (size: { width: number, height: number }) => { canvas: object, ctx: object },
  * }} options
  * @returns {{
@@ -136,6 +137,7 @@ export function createHudRenderer({
   fps,
   alignmentOffsetMs = 0,
   fade = null,
+  staticLayer: prebuiltStatic = null,
   createCanvas,
 }) {
   if (typeof createCanvas !== 'function') {
@@ -147,21 +149,25 @@ export function createHudRenderer({
 
   // 静态层参考帧：正式渲染取第 0 帧，浏览器预览直接用当前示意指标。
   // availability 属于整场运动数据，始终从 motion 取，保证「配置开启 × 数据可用」判断一致。
-  const referenceMetrics = motion === null
-    ? metrics
-    : { ...motionAt(motion, frameTimeMs(0, { fps, alignmentOffsetMs })), availability: motion.availability };
+  // 调用方已经预绘好静态层时（帧循环的旧入参）直接复用，不再重复建画布。
+  let preparedStatic = prebuiltStatic;
+  if (preparedStatic === null) {
+    const referenceMetrics = motion === null
+      ? metrics
+      : { ...motionAt(motion, frameTimeMs(0, { fps, alignmentOffsetMs })), availability: motion.availability };
 
-  const staticCanvas = createCanvas({ width: preset.width, height: preset.height });
-  const staticLayer = prepareStatic(staticCanvas.ctx, {
-    preset,
-    components,
-    metrics: referenceMetrics,
-    // 整场活动：路线轨迹、总距离与真实 Lap 刻度都从这里取。
-    activity,
-    // 静态覆盖：天气只读配置里的快照，渲染期不联网、不读时钟。
-    weatherSnapshot,
-    timezone,
-  });
+    const staticCanvas = createCanvas({ width: preset.width, height: preset.height });
+    preparedStatic = prepareStatic(staticCanvas.ctx, {
+      preset,
+      components,
+      metrics: referenceMetrics,
+      // 整场活动：路线轨迹、总距离与真实 Lap 刻度都从这里取。
+      activity,
+      // 静态覆盖：天气只读配置里的快照，渲染期不联网、不读时钟。
+      weatherSnapshot,
+      timezone,
+    });
+  }
 
   // 本票恒等：区间不裁剪、淡入淡出不启用（#39 / #40 在此接入解析函数）。
   const interval = null;
@@ -182,14 +188,14 @@ export function createHudRenderer({
     }
 
     if (alpha >= 1) {
-      drawFrame(ctx, { preset, metrics: frameMetrics, static: staticLayer });
+      drawFrame(ctx, { preset, metrics: frameMetrics, static: preparedStatic });
       return { metrics: frameMetrics, alpha: 1, canvas };
     }
 
     if (work === null) {
       work = createCanvas({ width: preset.width, height: preset.height });
     }
-    drawFrame(work.ctx, { preset, metrics: frameMetrics, static: staticLayer });
+    drawFrame(work.ctx, { preset, metrics: frameMetrics, static: preparedStatic });
     ctx.clearRect(0, 0, preset.width, preset.height);
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -213,7 +219,7 @@ export function createHudRenderer({
 
   return {
     canvas,
-    staticLayer,
+    staticLayer: preparedStatic,
     interval,
     resolvedFade,
     warnings: resolvedFade.warnings,
