@@ -1,13 +1,15 @@
 /**
  * 进程组探测与身份核对（#36 / ADR-0008、docs/service-supervision.md §2、§5）。
  *
- * 只做四件事：组还在不在、按组投递信号、等组消失、取组长身份（启动时刻 + 命令行）。
+ * 只做五件事：组还在不在、按组投递信号、等组消失、取组长身份（启动时刻 + 命令行）、
+ * 取组内成员与运行状态（暂停 / 恢复的确认依据）。
  * 身份核对是对账与取消共用的**同一条**判据：pgid 会被复用，光看「pid 活着」会误杀无关进程。
  *
- * 取身份有两条路：
+ * 取身份与取状态各有两条路：
  * 1. `ps`（正常用户会话，权威且完整）；
  * 2. 受限环境（沙箱禁用 setuid 的 `ps`）退回 `python3` + macOS libproc / sysctl，
- *    取 pid / pgid / 启动时刻 / 完整 argv。两条都拿不到就**不杀**，由调用方写 `cleanup-failed`。
+ *    取 pid / pgid / 启动时刻 / 完整 argv / 内核状态。两条都拿不到就**不杀、不谎报暂停**，
+ *    由调用方写 `cleanup-failed` 或返回可诊断错误。
  */
 import { execFileSync } from 'node:child_process';
 
@@ -247,6 +249,137 @@ export function inspectLeader(pgid) {
   }
 
   return { ok: false, reason: reasons.join('；') || '没有可用的进程探测手段' };
+}
+
+/**
+ * 解析 `ps -A -o pid=,pgid=,stat=` 的输出，只留目标进程组的成员。
+ *
+ * 单独拆出来是因为沙箱里 `ps` 不可用，但这段解析必须被测到：
+ * `stat` 的首字母是内核状态（`R` 运行、`S`/`D`/`U`/`I` 睡眠、`T` 停止、`Z` 僵尸），
+ * 后面可能还有 `+`、`s`、`N` 等修饰，暂停判定只看首字母。
+ *
+ * @param {string} text
+ * @param {number} pgid 只保留这个进程组的成员
+ * @returns {{ ok: true, members: { pid: number, state: string }[] }}
+ */
+export function parsePsGroupStates(text, pgid) {
+  const members = [];
+  for (const line of String(text ?? '').split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed === '') continue;
+    const match = /^(\d+)\s+(\d+)\s+(\S+)$/.exec(trimmed);
+    if (match === null) continue;
+    if (Number(match[2]) !== pgid) continue;
+    members.push({ pid: Number(match[1]), state: normalizeProcessState(match[3]) });
+  }
+  return { ok: true, members };
+}
+
+/** 内核状态首字母 → 本项目统一的四类（其余归 unknown，判定按「未达成」处理）。 */
+function normalizeProcessState(raw) {
+  switch (String(raw ?? '').slice(0, 1).toUpperCase()) {
+    case 'R': return 'run';
+    case 'D':
+    case 'U':
+    case 'S':
+    case 'I': return 'sleep';
+    case 'T': return 'stop';
+    case 'Z': return 'zombie';
+    default: return 'unknown';
+  }
+}
+
+/**
+ * 受限环境的退路：遍历 libproc 的 pid 表，取每个进程的 pgid 与状态。
+ *
+ * 与 `tests/spikes/pause/procstate.py` 同一套取数方式（沙箱里 `ps` 是 setuid 程序、
+ * 被策略拒绝）；`pbi_status` 就是 `ps` 的 `stat` 首字母对应的内核状态。
+ */
+const PY_GROUP_STATES = String.raw`
+import ctypes, ctypes.util, json, sys
+
+pgid = int(sys.argv[1])
+lib = ctypes.CDLL(ctypes.util.find_library('proc'))
+lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+lib.proc_listallpids.restype = ctypes.c_int
+lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+lib.proc_pidinfo.restype = ctypes.c_int
+
+PROC_PIDTBSDINFO = 3
+capacity = 4096
+pids = (ctypes.c_int * capacity)()
+count = lib.proc_listallpids(pids, capacity * ctypes.sizeof(ctypes.c_int))
+buf = ctypes.create_string_buffer(136)
+states = {1: 'idle', 2: 'run', 3: 'sleep', 4: 'stop', 5: 'zombie'}
+members = []
+for index in range(count):
+    pid = pids[index]
+    if pid <= 0:
+        continue
+    if lib.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, buf, len(buf)) <= 0:
+        continue
+    raw = buf.raw
+    if int.from_bytes(raw[100:104], 'little') != pgid:
+        continue
+    members.append({'pid': pid, 'state': states.get(int.from_bytes(raw[4:8], 'little'), 'unknown')})
+print(json.dumps({'ok': True, 'members': members}, ensure_ascii=False))
+`;
+
+function groupStatesByPs(pgid) {
+  const text = execFileSync('ps', ['-A', '-o', 'pid=,pgid=,stat='], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 4 * 1024 * 1024,
+  });
+  return parsePsGroupStates(text, pgid);
+}
+
+function groupStatesByLibproc(pgid) {
+  const text = execFileSync('python3', ['-c', PY_GROUP_STATES, String(pgid)], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024,
+  });
+  const parsed = JSON.parse(text);
+  if (parsed?.ok !== true || !Array.isArray(parsed.members)) {
+    return { ok: false, reason: 'libproc 没有返回进程组状态' };
+  }
+  return {
+    ok: true,
+    members: parsed.members.map((item) => ({ pid: Number(item.pid), state: String(item.state) })),
+  };
+}
+
+/**
+ * 取进程组当前成员及状态（暂停 / 恢复的确认依据）。
+ *
+ * 不用 `kill(-pgid, 0)`：被 `SIGSTOP` 的进程同样「存活」，只看存活无法区分
+ * 运行与停止。组不存在时返回空 `members`（不是失败）——调用方据此区分
+ * 「组已经结束」与「探测手段不可用」。
+ *
+ * @param {number} pgid
+ * @returns {{ ok: true, members: { pid: number, state: string }[], source: string }
+ *          | { ok: false, reason: string }}
+ */
+export function inspectGroupStates(pgid) {
+  if (!Number.isInteger(pgid) || pgid <= 0) return { ok: false, reason: `pgid 非法：${pgid}` };
+
+  const reasons = [];
+  if (canUsePs()) {
+    try {
+      return { ...groupStatesByPs(pgid), source: 'ps' };
+    } catch (error) {
+      reasons.push(`ps：${error.message.split('\n')[0]}`);
+    }
+  } else {
+    reasons.push('ps 不可用（受限环境）');
+  }
+
+  if (process.platform === 'darwin') {
+    try {
+      return { ...groupStatesByLibproc(pgid), source: 'libproc' };
+    } catch (error) {
+      reasons.push(`libproc：${error.message.split('\n')[0]}`);
+    }
+  }
+
+  return { ok: false, reason: reasons.join('；') || '没有可用的进程状态探测手段' };
 }
 
 /**
