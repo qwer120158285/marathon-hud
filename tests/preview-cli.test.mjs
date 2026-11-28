@@ -105,6 +105,41 @@ test('短素材抽 7 帧：产物数量、命名、尺寸与 manifest 时间点�
   assert.ok(diffRatio(preview30, source30) > 0.001, '预览第 30 帧与源帧完全相同，HUD 没有画上去');
 });
 
+test('预览不写正式成片、不产生临时成片、不改 project.json', { timeout: 180000 }, async () => {
+  const video = makeVideo({
+    key: 'preview-cli-no-side-effect', width: 1080, height: 1920, seconds: 1, fps: 30, color: '0x00CED1',
+  });
+  const projectPath = projectWithVideo(video, (project) => {
+    project.targetPresets = ['douyin-portrait'];
+  });
+  const projectDir = path.dirname(projectPath);
+  const projectBefore = readFileSync(projectPath);
+
+  const result = await runCliAsync([
+    '--project', projectPath,
+    '--preset', 'douyin-portrait',
+    '--preview',
+    '--preview-frames', '2',
+    '--preview-dir', './out/preview',
+  ]);
+  assert.equal(result.code, 0, result.stderr);
+
+  // 预览只是请求参数：工程文件逐字节不变。
+  assert.deepEqual(readFileSync(projectPath), projectBefore);
+
+  // 产物目录之外不留任何东西：没有正式成片、没有临时成片。
+  const outDir = path.join(projectDir, 'out');
+  const names = readdirSync(outDir, { recursive: true }).map(String);
+  assert.deepEqual(names.filter((name) => name.includes('.partial-')), []);
+  assert.equal(existsSync(path.join(outDir, 'final.mp4')), false);
+  assert.deepEqual(names.sort(), [
+    'preview',
+    'preview/manifest.json',
+    'preview/frame-000000.png',
+    'preview/frame-000029.png',
+  ].sort());
+});
+
 test('不指定 --preview-dir 时落在 out/preview/<UTC 时间戳>/', { timeout: 180000 }, async () => {
   const video = makeVideo({
     key: 'preview-cli-default-dir', width: 1080, height: 1920, seconds: 1, fps: 30, color: '0x654321',

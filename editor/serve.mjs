@@ -694,7 +694,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     sendJson(200, { ok: true, task: previewTask });
   }
 
-  /** 预览图的可读 URL：仍走路径守卫，只允许读取仓库根内的 PNG。 */
+  /** 预览图的可读 URL：写入时按仓库根算相对路径，读取时只认 `out/preview/` 之下。 */
   function previewImageUrl(absolutePngPath) {
     const relative = path.relative(absoluteRoot, absolutePngPath).split(path.sep).join('/');
     return `/api/preview/image?path=${encodeURIComponent(relative)}`;
@@ -929,12 +929,45 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     }
   }
 
-  /** GET /api/preview/image?path=<相对仓库根>：受路径守卫的 PNG 读取端点。 */
+  /**
+   * 预览图只允许来自 `…/out/preview/` 之下。
+   *
+   * 只靠「仓库根内」不够：那会把 project.json、基准图、使用者任意 PNG 都变成可读资源。
+   * 预览产物目录是唯一合法的图源，所以按路径段判定（`..` 已经在解析时归一化掉），
+   * 且要求 `preview` 之后还有至少一段（目录本身不可读）。
+   */
+  function isInsidePreviewDir(relativePath) {
+    const segments = relativePath.split(path.sep);
+    for (let index = 0; index + 2 < segments.length; index += 1) {
+      if (segments[index] === 'out' && segments[index + 1] === 'preview') return true;
+    }
+    return false;
+  }
+
+  /** GET /api/preview/image?path=<相对仓库根>：只读预览产物 PNG 的端点。 */
   function handlePreviewImage(requestedPath, response, sendErrors) {
+    const requested = requestedPath === null || requestedPath === undefined
+      ? ''
+      : String(requestedPath).trim();
+    const outside = () => sendErrors(403, requested || undefined, [
+      '预览图越界：只允许读取 out/preview/ 下的预览图',
+    ]);
+
+    if (requested === '') {
+      outside();
+      return;
+    }
+
+    // 通用守卫仍先跑一遍：绝对路径、空字符、符号链接逃逸都由同一套规则挡下；
+    // 但本端点的答复统一成 403，不靠状态码差异透露仓库里有什么。
     const guard = createPathGuard([absoluteRoot]);
-    const resolved = guard.resolve(requestedPath);
+    const resolved = guard.resolve(requested);
     if (!resolved.ok) {
-      sendErrors(resolved.status, requestedPath ?? undefined, [resolved.message]);
+      outside();
+      return;
+    }
+    if (!isInsidePreviewDir(resolved.relativePath)) {
+      outside();
       return;
     }
     if (path.extname(resolved.absolutePath).toLowerCase() !== '.png') {

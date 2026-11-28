@@ -6,13 +6,19 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import {
   getRender, postJson, postRender, renderRoot, waitFor, withServer,
 } from './helpers/render-task.mjs';
 import { makeVideo } from './helpers/video.mjs';
+
+/** 1×1 透明 PNG：只用于证明端点按字节原样返回，不引入编码器依赖。 */
+const PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
 
 const getPreview = async (server) => {
   const response = await fetch(`${server.url}/api/preview`);
@@ -39,6 +45,43 @@ test('GET /api/preview 在无任务时返回 task:null', async (t) => {
     const { status, body } = await getPreview(server);
     assert.equal(status, 200);
     assert.deepEqual(body, { ok: true, task: null });
+  });
+});
+
+test('GET /api/preview/image 只认 out/preview/ 下的 PNG，越界一律 403', async (t) => {
+  const root = renderRoot(t);
+  // 仓库根内的合法 PNG（但不是预览产物）与工程配置，都不该被这个端点读到。
+  writeFileSync(path.join(root, 'stray.png'), PNG_BYTES);
+  const previewDir = path.join(root, 'out/preview/2026-01-01T00-00-00-000Z');
+  mkdirSync(previewDir, { recursive: true });
+  const framePath = path.join(previewDir, 'frame-000000.png');
+  writeFileSync(framePath, PNG_BYTES);
+
+  // 端点只接受相对服务根（本用例就是临时工程根）的路径。
+  const rootRelative = (absolute) => path.relative(root, absolute).split(path.sep).join('/');
+  const imageUrl = (requested) => `/api/preview/image?path=${encodeURIComponent(requested)}`;
+
+  await withServer(t, { root }, async (server) => {
+    const ok = await fetch(`${server.url}${imageUrl(rootRelative(framePath))}`);
+    assert.equal(ok.status, 200, imageUrl(rootRelative(framePath)));
+    assert.match(ok.headers.get('content-type') ?? '', /image\/png/);
+    assert.deepEqual(Buffer.from(await ok.arrayBuffer()), PNG_BYTES);
+
+    const rejected = [
+      rootRelative(path.join(root, 'stray.png')), // 仓库根内的 PNG，但在 out/preview 之外
+      rootRelative(path.join(root, 'project.json')), // 工程配置
+      '../project.json', // 词法越界
+      '/etc/passwd', // 绝对路径
+      'tests/golden/frame.png', // 基准图目录
+      '', // 缺参数不能退化成默认 project.json
+    ];
+    for (const requested of rejected) {
+      const response = await fetch(`${server.url}${imageUrl(requested)}`);
+      assert.equal(response.status, 403, `越界请求应 403：${JSON.stringify(requested)}`);
+      const body = await response.json();
+      assert.equal(body.ok, false);
+      assert.match(body.errors.join(' '), /out\/preview/);
+    }
   });
 });
 
