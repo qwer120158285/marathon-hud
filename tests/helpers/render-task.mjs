@@ -54,6 +54,8 @@ export async function postJson(server, pathname, body) {
 
 export const postRender = (server, body) => postJson(server, '/api/render', body);
 export const postCancel = (server) => postJson(server, '/api/render/cancel');
+export const postPause = (server) => postJson(server, '/api/render/pause');
+export const postResume = (server) => postJson(server, '/api/render/resume');
 
 export async function getRender(server) {
   const response = await fetch(`${server.url}/api/render`);

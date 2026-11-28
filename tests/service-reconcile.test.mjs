@@ -180,7 +180,9 @@ test('ps 输出解析：lstart 五段之后整行都是命令行（含空格与�
   assert.equal(parsePsLeaderOutput('garbage line').ok, false);
 });
 
-test('记录保留：已完成的记录只保留最近 50 条，cleanup-failed 与坏记录一律保留', { timeout: 60000 }, async (t) => {
+// 预算 120 s：这条用例起真实服务、写 60+ 条记录并等一次对账；全量套件并行跑多个
+// Chrome + ffmpeg 时，60 s 会因子进程排队被顶穿（单跑约 10 s）。只放宽等待预算，不放宽断言。
+test('记录保留：已完成的记录只保留最近 50 条，cleanup-failed 与坏记录一律保留', { timeout: 120000 }, async (t) => {
   const root = renderRoot(t);
   const runsDir = path.join(root, 'out', '.render-state', 'runs');
 

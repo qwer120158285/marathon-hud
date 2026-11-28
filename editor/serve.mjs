@@ -50,6 +50,7 @@ import {
   writeRunRecord,
 } from './render-runs.mjs';
 import { reconcileRuns } from './render-reconcile.mjs';
+import { createRenderPause } from './render-pause.mjs';
 import { signalGroup, sleep, waitGroupGone } from './proc-inspect.mjs';
 
 /** 仓库根目录（文档根）。 */
@@ -647,6 +648,12 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   let renderRun = null;
 
   /**
+   * 暂停 / 恢复控制面（#38）：对 `renderRun.pgid` 整组投递信号，确认生效后才改任务状态。
+   * 无内部状态（串行队列挂在 `renderRun` 上），一个服务实例一份即可。
+   */
+  const renderPause = createRenderPause();
+
+  /**
    * 抽帧预览任务（#42）：轻量、无暂停、不落监管记录。
    * 与正式渲染共用同一个「同时只跑一个」的槽位；预览失败不碰 renderTask。
    */
@@ -1111,6 +1118,8 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       task.finishedAt = new Date().toISOString();
       task.logs = stderrTail();
       task.lastProgress = { ...task.progress };
+      // 进程已经结束：没有什么还在暂停态；pausedAt / resumedAt 作为历史保留。
+      task.paused = false;
 
       // 取消进行中：终态只能由取消流程在「确认进程组退出 + 清理完成」后落定（ADR-0009 取消一节）。
       // 这里保留退出码、日志与最后进度，但绝不改 status、也不落记录终态。
@@ -1164,6 +1173,10 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   async function finishCancel(run) {
     const { task, pgid } = run;
 
+    // 暂停中取消必须先唤醒：停在 T 状态的进程只会把 SIGTERM 挂着，直到恢复才处理
+    // （不先 SIGCONT 的话，下面必然白等 3 s 再 SIGKILL，丢掉 CLI 优雅清理的机会）。
+    const release = await renderPause.releaseForCancel(run);
+
     const term = signalGroup(pgid, 'SIGTERM');
     let clearedMs = term.alreadyGone === true ? 0 : await waitGroupGone(pgid, CANCEL_TERM_WAIT_MS);
     let forcedKill = false;
@@ -1198,6 +1211,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         requestedAt: task.cancelRequestedAt,
         termSent: term.ok,
         alreadyGone: term.alreadyGone === true,
+        resumedFromPause: release.resumed === true,
         forcedKill,
         forcedKillWaitMs: CANCEL_KILL_WAIT_MS,
         clearedAfterMs: clearedMs,
@@ -1275,6 +1289,25 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   }
 
   /**
+   * POST /api/render/pause 与 POST /api/render/resume：无请求体。
+   *
+   * 幂等与「确认后才改状态」都由 `editor/render-pause.mjs` 负责：
+   * 没任务 / 已终态 / 取消中 / 已是目标状态 → 200 + 当前快照，不投递任何信号；
+   * 信号确认失败 → 500 + 可诊断原因，任务状态保持原样（绝不谎报已暂停 / 已恢复）。
+   */
+  async function handlePostRenderPause(paused, { sendJson }) {
+    const task = renderTask;
+    const result = paused
+      ? await renderPause.pause(task, renderRun)
+      : await renderPause.resume(task, renderRun);
+    if (result.ok !== true) {
+      sendJson(result.status, { ok: false, errors: result.errors, task });
+      return;
+    }
+    sendJson(200, { ok: true, task });
+  }
+
+  /**
    * POST /api/render：忙检查与原子占用必须 FIRST——在 JSON 解析后、任何校验之前。
    * 校验拒绝时归还占用并恢复原有任务（上一次的报告不能被清掉）。
    */
@@ -1308,7 +1341,8 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
     // 检查与占用之间没有 await：singleton 原子占用，后到请求立刻看到 running。
     const previousTask = renderTask;
-    const task = { status: 'running' };
+    // `paused` 从第一份快照就存在（缺省 false）：GET / 202 / 409 的形状一致，前端无需猜字段。
+    const task = { status: 'running', paused: false };
     renderTask = task;
     const reject = (status, requestedPath, errors) => {
       renderTask = previousTask;
@@ -1383,7 +1417,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     }
   }
 
-  return createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     const responder = createResponder(response);
     const { sendErrors } = responder;
     try {
@@ -1462,6 +1496,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         return;
       }
 
+      if (url.pathname === '/api/render/pause' || url.pathname === '/api/render/resume') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        await handlePostRenderPause(url.pathname === '/api/render/pause', responder);
+        return;
+      }
+
       if (url.pathname === '/api/render') {
         if (request.method === 'GET') {
           handleGetRender(responder);
@@ -1498,6 +1541,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       sendErrors(500, undefined, [`服务内部错误：${error.message}`]);
     }
   });
+
+  /**
+   * 优雅关闭前释放暂停：暂停中的 CLI 停在 `T` 状态，它的父进程看门狗也在同组被停，
+   * 服务关掉之后既不会自尽也不会继续跑，只能等下次启动对账。这里先 `SIGCONT`
+   * 把组放回运行态，让它按既有路径（看门狗发现父进程消失 / 渲染自然完成）收尾。
+   */
+  server.releasePausedRender = () => renderPause.releaseForCancel(renderRun);
+
+  return server;
 }
 
 /**
@@ -1522,7 +1574,13 @@ export async function startEditorServer({
     port: actualPort,
     host,
     url: `http://${host}:${actualPort}`,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => new Promise((resolve) => {
+      // 先释放暂停（幂等，未暂停时是空操作），再关监听；两层都不会因对账/信号失败阻断关闭。
+      Promise.resolve()
+        .then(() => server.releasePausedRender?.())
+        .catch(() => {})
+        .then(() => server.close(resolve));
+    }),
   };
 }
 

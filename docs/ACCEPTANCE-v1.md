@@ -302,6 +302,15 @@ npm test              # 全量回归（本票不改测试，基线 314 通过）
   确认整组消失 → 删本次临时成片 → 才把任务置 `canceled`，并保留 `canceledAt`、最后进度与 stderr 尾部；
   重复取消只返回当前快照，状态不倒退。清理失败或进程杀不掉进 `failure` 并写明原因与路径，不谎报取消完成；
   已有成片在取消前后逐字节不变。覆盖：`tests/render-cancel.test.mjs`。
+- [x] **暂停与恢复渲染（幂等，确认后才改状态）**：渲染面板运行中出现「暂停渲染 / 恢复渲染」按钮
+  （`POST /api/render/pause`、`/resume`，无请求体）。暂停对渲染进程组整组 `SIGSTOP`，
+  **确认组内全部存活成员进入停止态**后才置 `paused = true` 并记 `pausedAt`；恢复发 `SIGCONT`、
+  确认回到运行态后才清 `paused`、记 `resumedAt`，从原帧继续、不重做已完成工作。暂停期间帧号零前进、
+  `status` 仍 `running`、`stage` 仍 `rendering`，不会被判失败；重复点击幂等（不重复发信号、
+  `pausedAt` / `resumedAt` 不变），确认失败返回 500 且不改状态，绝不谎报。暂停状态只在服务端内存，
+  重启即清空；暂停中取消先 `SIGCONT` 再 `SIGTERM`，取消仍能优雅清理临时产物。三次暂停恢复后的成片
+  与不暂停对照规格一致、整文件同 SHA-256。覆盖：`tests/render-pause-control.test.mjs`、
+  `tests/render-pause.test.mjs`、`tests/editor-pause-browser.test.mjs`。
 - [x] **渲染进程组与启动对账**：CLI 以 `detached: true` 自建进程组（`pid === pgid`），
   服务在接受新任务前把 `runId / pgid / 启动时刻 / 命令行标识 / 目标与临时文件` 写进
   `out/.render-state/runs/<runId>.json`（202 之前已落盘）；服务被强杀后 CLI 看门狗整组自杀，
