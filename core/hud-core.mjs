@@ -54,7 +54,9 @@ export function hudIntervalOf(motion) {
  *   fps?: number,
  *   alignmentOffsetMs?: number,
  *   fade?: object | null,
- *   staticLayer?: object | null,    // 已由调用方预绘好的静态层（帧循环兼容旧入参）
+ *   // 已由调用方预绘好的静态层：只有「不传 renderer 的 runFrameLoop」走这条路径（兼容接缝，
+ *   // 由 tests/frame-loop.test.mjs 守着）；正式渲染与预览都传 renderer，静态层在核心内部预绘一次。
+ *   staticLayer?: object | null,
  *   createCanvas: (size: { width: number, height: number }) => { canvas: object, ctx: object },
  * }} options
  * @returns {{

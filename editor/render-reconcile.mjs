@@ -13,6 +13,7 @@ import {
   groupAlive, inspectLeader, processAlive, signalGroup, verifyLeaderIdentity, waitGroupGone,
 } from './proc-inspect.mjs';
 import {
+  PRUNABLE_PHASES,
   RUN_RECORD_VERSION,
   SETTLED_PHASES,
   isTempOfTarget,
@@ -121,14 +122,16 @@ async function reconcileRecord({ file, record, currentServicePid, log }) {
 
 /**
  * 回收过期的已收尾记录：`runId` 以时间开头，文件名排序即时间序，删最旧的到只剩 `keep` 条。
- * 解析不了 / 非 `finished`·`reconciled` 的记录不碰——它们是诊断资产。
+ *
+ * 只回收 `PRUNABLE_PHASES`（`finished` / `reconciled`）；解析不了、`failed` / `aborted` /
+ * `cleanup-failed` 一律不碰——它们都可能是诊断资产。
  */
 function pruneSettledRecords(runsDir, keep) {
   const prunable = [];
   for (const file of listRunRecordFiles(runsDir)) {
     try {
       const { phase } = readRunRecord(file);
-      if (phase === 'finished' || phase === 'reconciled') prunable.push(file);
+      if (PRUNABLE_PHASES.has(phase)) prunable.push(file);
     } catch {
       // 坏记录：保留待人工判断。
     }

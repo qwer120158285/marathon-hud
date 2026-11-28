@@ -224,11 +224,30 @@ function inspectByLibproc(pid) {
  */
 export function inspectLeader(pgid) {
   if (!Number.isInteger(pgid) || pgid <= 0) return { ok: false, reason: `pgid 非法：${pgid}` };
+  return probeWithFallbacks({
+    ps: () => inspectByPs(pgid),
+    libproc: () => inspectByLibproc(pgid),
+    label: '进程',
+  });
+}
 
+/**
+ * 「先 ps、不行再 macOS libproc」的唯一后备阶梯。
+ *
+ * 组长身份（`inspectLeader`）与进程组状态（`inspectGroupStates`）的探测内容不同，但顺序、
+ * 错误收集与「两边都失败才报不可用」的口径必须一致——之前两处各写一遍，其中一处漏掉了
+ * 「`ok:false` 也要继续往下一步走」的分支。这里统一：任一步 `ok:false` 记录下来继续下一步，
+ * 全失败时把所有原因拼成一条可诊断的文案。
+ *
+ * @param {{ ps: () => { ok: boolean, reason?: string }, libproc: () => { ok: boolean, reason?: string },
+ *           label: string }} probes
+ */
+function probeWithFallbacks({ ps, libproc, label }) {
   const reasons = [];
+
   if (canUsePs()) {
     try {
-      const result = inspectByPs(pgid);
+      const result = ps();
       if (result.ok) return result;
       reasons.push(`ps：${result.reason}`);
     } catch (error) {
@@ -240,7 +259,7 @@ export function inspectLeader(pgid) {
 
   if (process.platform === 'darwin') {
     try {
-      const result = inspectByLibproc(pgid);
+      const result = libproc();
       if (result.ok) return result;
       reasons.push(`libproc：${result.reason}`);
     } catch (error) {
@@ -248,7 +267,7 @@ export function inspectLeader(pgid) {
     }
   }
 
-  return { ok: false, reason: reasons.join('；') || '没有可用的进程探测手段' };
+  return { ok: false, reason: reasons.join('；') || `没有可用的${label}探测手段` };
 }
 
 /**
@@ -359,27 +378,12 @@ function groupStatesByLibproc(pgid) {
  */
 export function inspectGroupStates(pgid) {
   if (!Number.isInteger(pgid) || pgid <= 0) return { ok: false, reason: `pgid 非法：${pgid}` };
-
-  const reasons = [];
-  if (canUsePs()) {
-    try {
-      return { ...groupStatesByPs(pgid), source: 'ps' };
-    } catch (error) {
-      reasons.push(`ps：${error.message.split('\n')[0]}`);
-    }
-  } else {
-    reasons.push('ps 不可用（受限环境）');
-  }
-
-  if (process.platform === 'darwin') {
-    try {
-      return { ...groupStatesByLibproc(pgid), source: 'libproc' };
-    } catch (error) {
-      reasons.push(`libproc：${error.message.split('\n')[0]}`);
-    }
-  }
-
-  return { ok: false, reason: reasons.join('；') || '没有可用的进程状态探测手段' };
+  // 两种来源都标注 source，供调用方在诊断里区分「ps 读到」还是「libproc 读到」。
+  return probeWithFallbacks({
+    ps: () => ({ ...groupStatesByPs(pgid), source: 'ps' }),
+    libproc: () => ({ ...groupStatesByLibproc(pgid), source: 'libproc' }),
+    label: '进程状态',
+  });
 }
 
 /**

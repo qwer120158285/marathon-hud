@@ -29,6 +29,14 @@ export const SETTLED_PHASES = Object.freeze(new Set([
   'finished', 'failed', 'aborted', 'reconciled', 'cleanup-failed',
 ]));
 
+/**
+ * 可以按保留条数回收的终态：只有「正常完成」与「对账收尾」两种。
+ *
+ * 与 `SETTLED_PHASES` 同名容易混：后者是「不再有进程在跑」的全集（含 `cleanup-failed` 等
+ * 诊断资产），本集合是其中**可以删**的子集——`cleanup-failed` 必须留到人工确认。
+ */
+export const PRUNABLE_PHASES = Object.freeze(new Set(['finished', 'reconciled']));
+
 /** `<文档根>/out/.render-state/runs`。 */
 export function runsDirOf(root) {
   return path.join(root, ...RUNS_DIR_SEGMENTS);
