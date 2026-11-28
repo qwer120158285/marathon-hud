@@ -79,6 +79,7 @@ const ui = {
   renderPreset: document.getElementById('render-preset'),
   renderOut: document.getElementById('render-out'),
   renderStart: document.getElementById('render-start'),
+  renderPause: document.getElementById('render-pause'),
   renderCancel: document.getElementById('render-cancel'),
   fadeInEnabled: document.getElementById('fade-in-enabled'),
   fadeInMs: document.getElementById('fade-in-ms'),
@@ -788,10 +789,20 @@ function formatElapsed(startedAt, finishedAt) {
 }
 
 /**
+ * 时刻只显示到秒（同一时区）；不可解析时返回空串——宁可不显示，也不编造暂停时刻。
+ */
+function formatClock(iso) {
+  const ms = Date.parse(typeof iso === 'string' ? iso : '');
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+/**
  * 状态区文案：阶段 +（仅渲染阶段）服务端算出的真实百分比 + 已用时间。
  *
  * 准备 / 收尾即便带着最后已知 progress，也不显示百分比——阶段本身没有真实帧进度，
  * 前端不得凭阶段编造；成功终态的 100% 由服务端在成片检查与落定后才置位。
+ * 暂停态同样只认服务端的 `paused`：显示暂停时刻与「可恢复」，不自行推断。
  */
 function renderTaskStatusText(task) {
   if (task === null) return '尚未启动';
@@ -799,9 +810,13 @@ function renderTaskStatusText(task) {
   if (task.status === 'running') {
     const label = RENDER_STAGE_LABELS[task.stage] ?? '渲染中';
     const percent = task.progress?.percent;
-    const head = task.stage === 'rendering' && Number.isInteger(percent)
+    const stage = task.stage === 'rendering' && Number.isInteger(percent)
       ? `${label} ${percent}%`
       : label;
+    const clock = task.paused === true ? formatClock(task.pausedAt) : '';
+    const pausedHead = `已暂停（可恢复）${clock === '' ? '' : `，暂停于 ${clock}`}`
+      + `${task.stage === 'rendering' && Number.isInteger(percent) ? `，停在 ${percent}%` : ''}`;
+    const head = task.paused === true ? pausedHead : stage;
     // 已发出取消请求但还没确认退出时，状态仍是 running：如实显示「取消中」，不提前说已取消。
     const prefix = task.cancelRequestedAt === undefined ? head : `取消中（${head}）`;
     const elapsed = formatElapsed(task.startedAt, null);
@@ -852,11 +867,17 @@ function renderRenderPanel() {
   ui.renderCancel.hidden = !running;
   ui.renderCancel.disabled = !running || task?.cancelRequestedAt !== undefined;
 
+  // 暂停 / 恢复共用一个按钮：文案由服务端 `paused` 决定（不乐观更新），取消中禁用。
+  ui.renderPause.hidden = !running;
+  ui.renderPause.disabled = !running || task?.cancelRequestedAt !== undefined;
+  ui.renderPause.textContent = task?.paused === true ? '恢复渲染' : '暂停渲染';
+  ui.renderPause.dataset.paused = task?.paused === true ? 'true' : 'false';
+
   const cliError = task?.status === 'failure' && task.error
     ? [messageItem('渲染 CLI', task.error, true)]
     : [];
   ui.renderErrors.replaceChildren(
-    ...state.renderActionErrors.map((message) => messageItem('启动被拒绝', message, true)),
+    ...state.renderActionErrors.map((message) => messageItem('渲染请求', message, true)),
     ...cliError,
   );
 
@@ -974,6 +995,33 @@ async function cancelRender() {
     renderRenderPanel();
   } catch (error) {
     state.renderActionErrors = [`取消请求失败：${error.message}`];
+    renderRenderPanel();
+  }
+}
+
+/**
+ * 暂停 / 恢复：只发请求，不发信号、不猜状态。
+ *
+ * 服务端确认整组进程真的停下 / 真的回到运行态之后才改任务状态；这里拿到的是那份快照，
+ * 按钮文案与状态区全部由它决定（Q30 / Q38：界面不自行推断暂停成功）。
+ */
+async function toggleRenderPause() {
+  if (state.project === null) return;
+  const paused = state.renderTask?.paused === true;
+  const action = paused ? '恢复' : '暂停';
+  ui.renderPause.disabled = true;
+  state.renderActionErrors = [];
+  try {
+    const response = await fetch(paused ? '/api/render/resume' : '/api/render/pause', { method: 'POST' });
+    const body = await response.json().catch(() => null);
+    if (body?.task !== undefined) state.renderTask = body.task;
+    if (!response.ok || body?.ok !== true) {
+      state.renderActionErrors = body?.errors ?? [`${action}请求失败（HTTP ${response.status}）`];
+    }
+    renderRenderPanel();
+    if (body?.task?.status === 'running') startRenderPolling();
+  } catch (error) {
+    state.renderActionErrors = [`${action}请求失败：${error.message}`];
     renderRenderPanel();
   }
 }
@@ -1440,6 +1488,10 @@ ui.renderStart.addEventListener('click', () => {
 
 ui.renderCancel.addEventListener('click', () => {
   cancelRender();
+});
+
+ui.renderPause.addEventListener('click', () => {
+  toggleRenderPause();
 });
 
 // 淡入淡出：开关立即生效，毫秒在 change（失焦 / 回车）时写入，避免边打字边落盘。
