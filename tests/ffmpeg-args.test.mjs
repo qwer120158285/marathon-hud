@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildFfmpegArgs } from '../cli/ffmpeg.mjs';
+import { buildFfmpegArgs, outputFormatOf } from '../cli/ffmpeg.mjs';
 
 const INPUT = '/tmp/src.mp4';
 const OUTPUT = '/tmp/final.mp4';
@@ -110,4 +110,26 @@ test('帧率与编码参数可被工程配置覆盖', () => {
 test('总帧数非法时拒绝拼装参数', () => {
   assert.throws(() => buildArgs({ totalFrames: 0 }), /总帧数/);
   assert.throws(() => buildArgs({ fps: 0 }), /帧率/);
+});
+
+// 正式渲染写的是临时成片名字（`.<basename>.partial-<pid>`），FFmpeg 无法从这种名字
+// 推断容器，必须显式给 `-f`；容器按目标成片的扩展名决定（ADR-0006 修订 2）。
+test('临时成片名无法推断容器时显式给出 -f，容器取自目标成片扩展名', () => {
+  assert.equal(outputFormatOf('/tmp/out/final.mp4'), 'mp4');
+  assert.equal(outputFormatOf('/tmp/out/final.MOV'), 'mov');
+
+  const args = buildArgs({ outputPath: '/tmp/out/.final.mp4.partial-123', outputFormat: 'mp4' });
+  const index = args.lastIndexOf('-f');
+  assert.ok(index > 0, '参数里缺少 -f');
+  assert.equal(args[index + 1], 'mp4');
+  assert.equal(args.at(-1), '/tmp/out/.final.mp4.partial-123');
+
+  // 不传时不加输出侧的 -f：不走进临时成片路径的调用方保持原来的「按扩展名推断」。
+  const without = buildArgs();
+  assert.equal(without.some((value, i) => value === '-f' && without[i + 1] === 'mp4'), false);
+});
+
+test('扩展名不是已知容器格式时拒绝拼装', () => {
+  assert.throws(() => outputFormatOf('/tmp/out/final.xyz'), /容器格式/);
+  assert.throws(() => outputFormatOf('/tmp/out/final'), /容器格式/);
 });
