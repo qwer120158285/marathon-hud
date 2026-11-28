@@ -41,6 +41,13 @@ const COMPONENT_LABELS = {
   weather: '天气',
 };
 
+/** 渲染三阶段的中文名：与 CLI 进度协议（cli/progress.mjs）一一对应。 */
+const RENDER_STAGE_LABELS = {
+  preparing: '准备中',
+  rendering: '渲染中',
+  finalizing: '收尾中',
+};
+
 /** 编辑辅助线颜色（不进入预览像素）。 */
 const GRID_COLOR = 'rgba(255, 255, 255, 0.11)';
 const PLACEABLE_COLOR = 'rgba(110, 200, 255, 0.42)';
@@ -765,7 +772,51 @@ async function commitFadeSide(side, patch) {
   renderFadePanel();
 }
 
-/** 三态展示只认服务端的 task.status，不自己推算百分比或阶段。 */
+/**
+ * 已用时长（秒级）。开始时刻不可解析时返回 null，宁可不显示也不编造。
+ * 终态用 finishedAt 定长；运行中用当前时刻，随轮询自然增长。
+ */
+function formatElapsed(startedAt, finishedAt) {
+  const start = Date.parse(typeof startedAt === 'string' ? startedAt : '');
+  if (!Number.isFinite(start)) return null;
+  const end = typeof finishedAt === 'string' ? Date.parse(finishedAt) : NaN;
+  const elapsedMs = Math.max(0, (Number.isFinite(end) ? end : Date.now()) - start);
+  const seconds = Math.floor(elapsedMs / 1000);
+  if (seconds < 60) return `${seconds} s`;
+  return `${Math.floor(seconds / 60)} 分 ${seconds % 60} s`;
+}
+
+/**
+ * 状态区文案：阶段 +（仅渲染阶段）服务端算出的真实百分比 + 已用时间。
+ *
+ * 准备 / 收尾即便带着最后已知 progress，也不显示百分比——阶段本身没有真实帧进度，
+ * 前端不得凭阶段编造；成功终态的 100% 由服务端在成片检查与落定后才置位。
+ */
+function renderTaskStatusText(task) {
+  if (task === null) return '尚未启动';
+
+  if (task.status === 'running') {
+    const label = RENDER_STAGE_LABELS[task.stage] ?? '渲染中';
+    const percent = task.progress?.percent;
+    const head = task.stage === 'rendering' && Number.isInteger(percent)
+      ? `${label} ${percent}%`
+      : label;
+    const elapsed = formatElapsed(task.startedAt, null);
+    const detail = `${task.preset ?? ''} → ${task.out ?? ''}`;
+    return `${elapsed === null ? head : `${head}，已用 ${elapsed}`}：${detail}`;
+  }
+
+  const elapsed = formatElapsed(task.startedAt, task.finishedAt);
+  const meta = [`退出码 ${task.exitCode}`];
+  if (elapsed !== null) meta.push(`已用 ${elapsed}`);
+  if (task.status === 'success') {
+    return `成功 100%（${meta.join('，')}）：${task.out ?? ''}`;
+  }
+  const reason = String(task.error ?? '').split('\n')[0];
+  return `失败（${meta.join('，')}）：${reason}`;
+}
+
+/** 三态展示只认服务端的 task.status / stage / progress，不自己推算百分比或阶段。 */
 function renderRenderPanel() {
   if (state.project === null) return;
 
@@ -786,17 +837,9 @@ function renderRenderPanel() {
 
   const task = state.renderTask;
   ui.renderStatus.classList.remove('good', 'bad');
-  if (task === null) {
-    ui.renderStatus.textContent = '尚未启动';
-  } else if (task.status === 'running') {
-    ui.renderStatus.textContent = `渲染中：${task.preset} → ${task.out}`;
-  } else if (task.status === 'success') {
-    ui.renderStatus.classList.add('good');
-    ui.renderStatus.textContent = `成功（退出码 ${task.exitCode}）：${task.out}`;
-  } else {
-    ui.renderStatus.classList.add('bad');
-    ui.renderStatus.textContent = `失败（退出码 ${task.exitCode}）：${String(task.error ?? '').split('\n')[0]}`;
-  }
+  ui.renderStatus.textContent = renderTaskStatusText(task);
+  if (task?.status === 'success') ui.renderStatus.classList.add('good');
+  else if (task?.status === 'failure') ui.renderStatus.classList.add('bad');
 
   const cliError = task?.status === 'failure' && task.error
     ? [messageItem('渲染 CLI', task.error, true)]
