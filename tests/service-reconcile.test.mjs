@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import {
-  existsSync, readFileSync, statSync, writeFileSync,
+  existsSync, readFileSync, readdirSync, statSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 
@@ -178,4 +178,54 @@ test('ps 输出解析：lstart 五段之后整行都是命令行（含空格与�
   assert.match(parsed.commandLine, /cli\/render\.mjs --progress/);
   assert.equal(parsePsLeaderOutput('').ok, false);
   assert.equal(parsePsLeaderOutput('garbage line').ok, false);
+});
+
+test('记录保留：已完成的记录只保留最近 50 条，cleanup-failed 与坏记录一律保留', { timeout: 60000 }, async (t) => {
+  const root = renderRoot(t);
+  const runsDir = path.join(root, 'out', '.render-state', 'runs');
+
+  // 60 条历史记录：文件名按时间前缀排序，最旧的 10 条应被回收。
+  for (let index = 0; index < 60; index += 1) {
+    const stamp = String(index).padStart(2, '0');
+    const runId = `run-2026-01-01T00-00-${stamp}-000Z-retain`;
+    writeRunRecord(runRecordPathOf(root, runId), {
+      version: RUN_RECORD_VERSION,
+      runId,
+      phase: 'finished',
+      servicePid: 2147483647,
+      cliPid: 40000 + index,
+      pgid: 40000 + index,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      commandMatch: 'cli/render.mjs',
+      targetPath: path.join(root, 'out', 'final.mp4'),
+      tempPath: path.join(root, 'out', `.final.mp4.partial-${40000 + index}`),
+      finishedAt: '2026-01-01T00:01:00.000Z',
+    });
+  }
+  // 一条需要人工处理、一条坏掉的记录：都不在回收范围。
+  writeRunRecord(runRecordPathOf(root, 'run-2026-01-01T00-00-99-000Z-fail'), {
+    version: RUN_RECORD_VERSION,
+    runId: 'run-2026-01-01T00-00-99-000Z-fail',
+    phase: 'cleanup-failed',
+    servicePid: 2147483647,
+    cliPid: 50000,
+    pgid: 50000,
+    startedAt: '2026-01-01T00:00:00.000Z',
+    commandMatch: 'cli/render.mjs',
+    targetPath: path.join(root, 'out', 'final.mp4'),
+    tempPath: path.join(root, 'out', '.final.mp4.partial-50000'),
+  });
+  writeFileSync(path.join(runsDir, 'run-broken.json'), '{ 坏记录');
+
+  await withServer(t, { root }, async (server) => {
+    await triggerReconcile(server);
+  });
+
+  const remaining = readdirSync(runsDir).sort();
+  const finished = remaining.filter((name) => name.includes('-retain.json'));
+  assert.equal(finished.length, 50, `已完成的记录应保留 50 条，实际 ${finished.length}`);
+  assert.equal(remaining.includes('run-2026-01-01T00-00-59-000Z-retain.json'), true, '最新一条应保留');
+  assert.equal(remaining.includes('run-2026-01-01T00-00-00-000Z-retain.json'), false, '最旧一条应被回收');
+  assert.equal(remaining.includes('run-2026-01-01T00-00-99-000Z-fail.json'), true, 'cleanup-failed 必须保留');
+  assert.equal(remaining.includes('run-broken.json'), true, '坏记录保留待人工判断');
 });

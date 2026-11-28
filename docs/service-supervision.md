@@ -122,7 +122,8 @@ CLI 结束、成片校验与 `rename` 完成后改成 `finished` 或 `failed`。
    （它可能还在被写）。
 
 记录保留：`reconciled` / `finished` 的记录可以按时间保留最近 N 条（建议 50）后清理；
-`cleanup-failed` 一律保留，直到人工确认。
+`cleanup-failed` 一律保留，直到人工确认。实现（票 06）：每次对账结束时回收最旧的已收尾记录、
+只保留最近 50 条；`cleanup-failed`、`running`、解析不了的记录都不在回收范围。
 
 ### 5.1 什么算成功
 

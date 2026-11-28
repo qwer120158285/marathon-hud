@@ -9,7 +9,6 @@
  * 组长命令行包含记录里的 `commandMatch`。任一项不通过 → 不动这组进程，记录写 `cleanup-failed`。
  */
 import { existsSync, unlinkSync } from 'node:fs';
-
 import {
   groupAlive, inspectLeader, processAlive, signalGroup, verifyLeaderIdentity, waitGroupGone,
 } from './proc-inspect.mjs';
@@ -25,6 +24,12 @@ import {
 
 /** 杀组后等待整组消失的上限：与 §5 第 5 步的 5 s 预算一致。 */
 export const RECONCILE_KILL_WAIT_MS = 5000;
+
+/**
+ * 已收尾记录保留条数（§5「记录保留」）：只回收 `finished` / `reconciled`，
+ * `cleanup-failed` 与解析不了的记录一律保留到人工确认。
+ */
+export const RUN_RECORD_RETENTION = 50;
 
 /**
  * 删本次临时成片。只认「同目录 + 同目标名 + .partial-<pid>」这一种形态；
@@ -115,12 +120,40 @@ async function reconcileRecord({ file, record, currentServicePid, log }) {
 }
 
 /**
+ * 回收过期的已收尾记录：`runId` 以时间开头，文件名排序即时间序，删最旧的到只剩 `keep` 条。
+ * 解析不了 / 非 `finished`·`reconciled` 的记录不碰——它们是诊断资产。
+ */
+function pruneSettledRecords(runsDir, keep) {
+  const prunable = [];
+  for (const file of listRunRecordFiles(runsDir)) {
+    try {
+      const { phase } = readRunRecord(file);
+      if (phase === 'finished' || phase === 'reconciled') prunable.push(file);
+    } catch {
+      // 坏记录：保留待人工判断。
+    }
+  }
+
+  let pruned = 0;
+  for (const file of prunable.slice(0, Math.max(0, prunable.length - keep))) {
+    try {
+      unlinkSync(file);
+      pruned += 1;
+    } catch {
+      // 删不掉就留着，不影响对账结论。
+    }
+  }
+  return pruned;
+}
+
+/**
  * 扫描并处理一个文档根下的全部监管记录。逐条独立处理：一条失败不影响其余。
  *
  * @param {{ root: string, currentServicePid?: number, currentServiceStartedAt?: string,
  *           log?: (message: string) => void }} options
  * @returns {Promise<{ runsDir: string, scanned: number, reconciled: number,
- *                     cleanupFailed: number, skipped: number, actions: object[] }>}
+ *                     cleanupFailed: number, skipped: number, pruned: number,
+ *                     actions: object[] }>}
  */
 export async function reconcileRuns({
   root,
@@ -168,6 +201,7 @@ export async function reconcileRuns({
     reconciled,
     cleanupFailed,
     skipped,
+    pruned: pruneSettledRecords(runsDir, RUN_RECORD_RETENTION),
     actions,
   };
 }
