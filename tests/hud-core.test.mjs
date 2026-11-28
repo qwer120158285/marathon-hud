@@ -1,0 +1,174 @@
+/**
+ * 共享 HUD 核心的边界契约（ADR-0007）。
+ *
+ * 期望值来源：
+ * - 依赖方向来自 ADR-0007「共享核心不得依赖 FFmpeg、HTTP 或文件 IO」；
+ * - 同一帧号在两条独立渲染路径上必须得到同一张 HUD 帧（ADR-0001 / ADR-0007）；
+ * - 本票区间与淡入淡出按恒等处理（hudInterval=null、fade=null），行为与今天一致。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { createCanvas, registerFonts } from '../cli/adapter.mjs';
+import { buildMotion } from '../data/interpolate.mjs';
+import { resolvePreset } from '../shared/presets.js';
+import {
+  createHudRenderer,
+  fadeAlphaAt,
+  hudIntervalOf,
+  resolveFade,
+} from '../core/hud-core.mjs';
+
+const CORE_DIR = fileURLToPath(new URL('../core', import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const SAMPLE = JSON.parse(readFileSync(path.join(REPO_ROOT, 'tests/fixtures/sample.json'), 'utf8'));
+
+await registerFonts();
+
+/** 收集 core/ 下的源码文件（`.md` 文档不扫描）。 */
+function collectSourceFiles(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) return collectSourceFiles(fullPath);
+    return /\.(js|mjs)$/.test(entry.name) ? [fullPath] : [];
+  });
+}
+
+// 验收项：共享核心不依赖 FFmpeg、HTTP 或文件 IO，也不读浏览器或 Node 专有全局。
+const FORBIDDEN = [
+  { label: 'window', pattern: /\bwindow\b/ },
+  { label: 'document', pattern: /\bdocument\b/ },
+  { label: 'process', pattern: /\bprocess\b/ },
+  { label: 'require()', pattern: /\brequire\s*\(/ },
+  { label: 'node: 专有模块', pattern: /['"]node:/ },
+  { label: 'child_process', pattern: /child_process/ },
+  { label: '直接依赖 @napi-rs/canvas', pattern: /@napi-rs\/canvas/ },
+];
+
+test('core/ 源码不引用浏览器 / Node 专有全局，也不依赖画布实现包', () => {
+  const files = collectSourceFiles(CORE_DIR);
+  assert.ok(files.length > 0, 'core/ 下应当存在可扫描的源码文件');
+
+  const violations = [];
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    for (const { label, pattern } of FORBIDDEN) {
+      if (pattern.test(source)) violations.push(`${path.relative(CORE_DIR, file)} 出现 ${label}`);
+    }
+  }
+
+  assert.deepEqual(violations, []);
+});
+
+// 核心只允许 import shared/* 与 data/* 的纯模块：绘制规则不反向依赖适配器。
+test('core/ 只 import ../shared/ 与 ../data/，不 import cli/、editor/ 或外部包', () => {
+  const files = collectSourceFiles(CORE_DIR);
+  const violations = [];
+
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    const specifiers = [
+      ...source.matchAll(/from\s+['"]([^'"]+)['"]/g),
+      ...source.matchAll(/import\s*\(\s*['"]([^'"]+)['"]\s*\)/g),
+    ].map((match) => match[1]);
+
+    for (const specifier of specifiers) {
+      const allowed = specifier.startsWith('../shared/') || specifier.startsWith('../data/');
+      if (!allowed) violations.push(`${path.relative(CORE_DIR, file)} import ${specifier}`);
+    }
+  }
+
+  assert.deepEqual(violations, []);
+});
+
+/** 指标随时间变化的运动数据：第 0/1/2 s 的心率分别是 140/150/160。 */
+const CHANGING_MOTION = buildMotion([
+  { tMs: 0, speedMps: 4, heartRateBpm: 140, cadenceSpm: 180, altitudeM: 20, powerWatts: null, lat: null, lon: null, distanceM: 0 },
+  { tMs: 1000, speedMps: 4, heartRateBpm: 150, cadenceSpm: 170, altitudeM: 20, powerWatts: null, lat: null, lon: null, distanceM: 4 },
+  { tMs: 2000, speedMps: 4, heartRateBpm: 160, cadenceSpm: 160, altitudeM: 20, powerWatts: null, lat: null, lon: null, distanceM: 8 },
+], { kmMarkers: [] });
+
+function metricsComponent() {
+  return SAMPLE.layout.components.find((component) => component.id === 'metrics');
+}
+
+/**
+ * 同一帧号在两个独立 renderer 实例（各自独立画布）上逐字节比对。
+ *
+ * 不比较内部字段：只通过返回的 canvas 像素断言「绘制结果相同」，
+ * 这样核心内部可以重构而契约不变（ADR-0007 接缝三）。
+ */
+test('同一帧号在两个独立 renderer 上产出逐字节相同的 RGBA', () => {
+  const preset = resolvePreset('douyin-portrait');
+  const makeRenderer = () => createHudRenderer({
+    preset,
+    components: [metricsComponent()],
+    motion: CHANGING_MOTION,
+    fps: 1,
+    createCanvas,
+  });
+
+  const first = makeRenderer().renderFrame(1);
+  const second = makeRenderer().renderFrame(1);
+
+  const a = Buffer.from(first.canvas.data());
+  const b = Buffer.from(second.canvas.data());
+  assert.equal(Buffer.compare(a, b), 0, '同一帧号的两条渲染路径应逐字节一致');
+  // 像素不是全透明：否则上面的相等只是「都没画」。
+  assert.ok(a.some((byte) => byte !== 0), '该帧应当画出内容');
+  assert.equal(first.frame, 1);
+  assert.equal(first.timeMs, 1000);
+});
+
+// 本票恒等配置：hudInterval=null → 永远 active；fade=null → alpha 恒 1。
+test('恒等配置下每帧 active===true、alpha===1', () => {
+  const preset = resolvePreset('douyin-portrait');
+  const renderer = createHudRenderer({
+    preset,
+    components: [metricsComponent()],
+    motion: CHANGING_MOTION,
+    fps: 1,
+    createCanvas,
+  });
+
+  for (const frame of [0, 1, 2]) {
+    const result = renderer.renderFrame(frame);
+    assert.equal(result.active, true, `第 ${frame} 帧应在有效区间内`);
+    assert.equal(result.alpha, 1, `第 ${frame} 帧在恒等淡入淡出下 alpha 为 1`);
+  }
+});
+
+// 浏览器编辑器没有播放时间轴：用示意 metrics 直接合成一帧，不经过帧号映射。
+test('renderMetrics 不需要运动时间轴：用给定 metrics 直接合成 HUD', () => {
+  const preset = resolvePreset('douyin-portrait');
+  const renderer = createHudRenderer({
+    preset,
+    components: [metricsComponent()],
+    metrics: SAMPLE.samples[0].metrics,
+    createCanvas,
+  });
+
+  const result = renderer.renderMetrics(SAMPLE.samples[0].metrics);
+  assert.equal(result.alpha, 1);
+  const data = Buffer.from(result.canvas.data());
+  assert.ok(data.some((byte) => byte !== 0), '应当画出指标卡内容');
+});
+
+// 纯函数：区间由运动序列首末采样点界定；没有采样点时没有区间。
+test('hudIntervalOf 取运动序列首末采样点，空序列返回 null', () => {
+  assert.deepEqual(hudIntervalOf(CHANGING_MOTION), { startMs: 0, endMs: 2000 });
+  assert.equal(hudIntervalOf({ samples: [] }), null);
+});
+
+// 恒等路径：没有区间就没有淡入淡出，alpha 恒 1；区间外 alpha 为 0。
+test('fadeAlphaAt：未启用淡入淡出时恒为 1，区间外为 0', () => {
+  const resolvedFade = resolveFade({ fade: null, interval: null });
+  assert.equal(fadeAlphaAt({ timeMs: 0, interval: null, resolvedFade }), 1);
+  assert.equal(
+    fadeAlphaAt({ timeMs: 5000, interval: { startMs: 1000, endMs: 2000 }, resolvedFade }),
+    0,
+  );
+});
