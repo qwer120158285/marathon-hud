@@ -1,274 +1,279 @@
 /**
- * 编辑器 UI 冒烟测试：Chrome headless 真实加载页面，检查
- * 「无 console 报错 + 预览画出像素 + 预设展示 + 预设切换 + 保存拒绝」。
+ * 编辑器渲染面板冒烟测试：Chrome headless 真实加载页面，启动真实渲染任务，
+ * 检查状态区文案（阶段 + 渲染阶段百分比 + 已用时间）、CLI 报告保留与刷新恢复。
  *
- * 不模拟鼠标手势（ticket 明确不测），几何正确性由 editor-layout.test.mjs 覆盖；
- * 这里验证的是事件绑定、DOM 渲染与接口联动真的能跑起来。
+ * 几何正确性由 editor-layout.test.mjs 覆盖；其余编辑器 UI 冒烟在
+ * editor-ui-basics.test.mjs。拆文件是为了把单文件真实 Chrome 时长留在
+ * `--test-timeout` 之内。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { loadSchema, validateProject } from '../cli/project.mjs';
-import { findChrome, launchChrome } from './golden-browser.mjs';
-import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
-
-const chrome = findChrome();
-const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-
-/** 在页面里执行表达式并取回可序列化结果。 */
-async function evaluate(cdp, sessionId, expression) {
-  const { result } = await cdp.send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
-  return result?.value;
-}
-
-/** 轮询页面状态，直到条件满足或超时。 */
-async function waitFor(cdp, sessionId, expression, predicate, label) {
-  const deadline = Date.now() + 15000;
-  let value;
-  while (Date.now() < deadline) {
-    value = await evaluate(cdp, sessionId, expression);
-    if (predicate(value)) return value;
-    await delay(100);
-  }
-  throw new Error(`${label} 等待超时，最后取值：${JSON.stringify(value)}`);
-}
-
-/** 关闭 Chrome，并等进程真正退出后再删临时 profile，避免与 Chrome 的写入抢文件。 */
-async function stopChrome({ child, cdp, socket }) {
-  try {
-    await cdp.send('Browser.close');
-  } catch {
-    // 浏览器已退出时忽略。
-  }
-  socket.close();
-
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  await new Promise((resolve) => {
-    const timer = setTimeout(resolve, 2000);
-    child.once('close', () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    child.kill('SIGKILL');
-  });
-}
-
-/** 打开页面、等就绪信号，然后把页面交给回调。 */
-async function withEditorPage(t, run) {
-  const handle = await startEditorServer({ root: REPO_ROOT });
-  t.after(() => handle.close());
-
-  const profileDir = mkdtempSync(path.join(tmpdir(), 'hud-editor-chrome-'));
-  const { child, cdp, socket } = await launchChrome({ chrome, profileDir });
-  try {
-    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-    await cdp.send('Page.enable', {}, sessionId);
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1000,
-      deviceScaleFactor: 1,
-      mobile: false,
-    }, sessionId);
-    await cdp.send('Page.navigate', { url: `${handle.url}/` }, sessionId);
-
-    await waitFor(
-      cdp,
-      sessionId,
-      'document.body.dataset.editorReady',
-      (value) => value === 'true',
-      '编辑器就绪信号',
-    );
-
-    return await run({ cdp, sessionId, url: handle.url });
-  } finally {
-    await stopChrome({ child, cdp, socket });
-    rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
-}
+import { REPO_ROOT } from '../editor/serve.mjs';
+import { readValidProject } from './helpers/cli.mjs';
+import { chrome, evaluate, waitFor, withEditorPage } from './helpers/editor-page.mjs';
+import { makeVideo } from './helpers/video.mjs';
 
 test(
-  '编辑器页面载入示例配置：无 console 报错、预览有像素、预设与组件正确渲染',
-  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false },
+  '渲染面板：目标预设来自项目，启动后先显示渲染中再显示成功、退出码与 CLI 报告',
+  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false, timeout: 120000 },
   async (t) => {
-    await withEditorPage(t, async ({ cdp, sessionId }) => {
-      const snapshot = await evaluate(cdp, sessionId, `(() => ({
-        consoleErrors: document.body.dataset.consoleErrors,
-        renderedPixels: Number(document.body.dataset.renderedPixels ?? '0'),
-        projectMeta: document.getElementById('project-meta').textContent,
-        summary: document.getElementById('validation-summary').textContent,
-        components: [...document.querySelectorAll('#component-list li')].map((li) => li.textContent),
-        targets: [...document.querySelectorAll('#target-presets li')].map((li) => li.textContent),
-        sourcePreset: document.getElementById('source-preset').value,
-        canvasWidth: document.getElementById('preview').width,
-        canvasCssWidth: getComputedStyle(document.getElementById('preview')).width,
-      }))()`);
-
-      assert.equal(snapshot.consoleErrors, '0');
-      assert.ok(snapshot.renderedPixels > 10000, `预览非透明像素过少：${snapshot.renderedPixels}`);
-      assert.match(snapshot.projectMeta, /已载入 project\.json：4 个组件/);
-      assert.match(snapshot.summary, /全部目标预设通过联合校验/);
-      assert.equal(snapshot.components.length, 4);
-      assert.equal(snapshot.targets.length, 2);
-      assert.match(snapshot.targets.join(' '), /抖音竖屏/);
-      assert.match(snapshot.targets.join(' '), /B 站横屏/);
-      assert.equal(snapshot.sourcePreset, 'douyin-portrait');
-      // 画布内部坐标是预设像素；CSS 尺寸只是等比缩放后的显示尺寸。
-      assert.equal(snapshot.canvasWidth, 1080);
-      assert.notEqual(snapshot.canvasCssWidth, '1080px');
-
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);
-      const shotPath = path.join(tmpdir(), 'hud-editor-initial.png');
-      writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
-      t.diagnostic(`初始截图：${shotPath}`);
+    // 1 s 竖屏视频 + 同时含横屏目标预设：真实出片留出观察运行中三态与进度的窗口。
+    const video = makeVideo({
+      key: 'editor-render-panel-success', width: 1080, height: 1920, seconds: 1, color: '0x2E8B57',
     });
-  },
-);
-
-test(
-  '切换编辑预设：画布变为横屏，组件跨格数保持不变',
-  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false },
-  async (t) => {
-    await withEditorPage(t, async ({ cdp, sessionId }) => {
-      await evaluate(cdp, sessionId, `(() => {
-        const select = document.getElementById('source-preset');
-        select.value = 'bilibili-landscape';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      })()`);
-
-      const snapshot = await waitFor(
-        cdp,
-        sessionId,
-        `(() => ({
-          canvasWidth: document.getElementById('preview').width,
-          canvasHeight: document.getElementById('preview').height,
-          readout: document.getElementById('readout').textContent,
-          metrics: [...document.querySelectorAll('#component-list li')]
-            .find((li) => li.textContent.includes('指标卡'))?.textContent ?? '',
-          consoleErrors: document.body.dataset.consoleErrors,
-        }))()`,
-        (value) => value?.canvasWidth === 1920,
-        '切换到横屏画布',
-      );
-
-      assert.equal(snapshot.canvasHeight, 1080);
-      assert.match(snapshot.readout, /B 站横屏 1920 × 1080/);
-      assert.match(snapshot.metrics, /bottom-left/);
-      assert.match(snapshot.metrics, /col 2 \/ row 6/);
-      assert.match(snapshot.metrics, /6 × 8 格/);
-      assert.equal(snapshot.consoleErrors, '0');
-    });
-  },
-);
-
-test(
-  '横屏越界的候选布局保存被拒绝，列出预设、组件与越界量',
-  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false },
-  async (t) => {
-    await withEditorPage(t, async ({ cdp, sessionId }) => {
-      await evaluate(cdp, sessionId, `(() => {
-        const input = document.getElementById('project-path');
-        input.value = 'tests/fixtures/project.landscape-overflow.json';
-        document.getElementById('load').click();
-        return true;
-      })()`);
-
-      await waitFor(
-        cdp,
-        sessionId,
-        'document.getElementById("project-meta").textContent',
-        (value) => /landscape-overflow/.test(value),
-        '载入横屏越界样例',
-      );
-
-      await evaluate(cdp, sessionId, 'document.getElementById("save").click()');
-
-      const snapshot = await waitFor(
-        cdp,
-        sessionId,
-        `(() => ({
-          summary: document.getElementById('validation-summary').textContent,
-          errors: [...document.querySelectorAll('#errors li')].map((li) => li.textContent),
-          consoleErrors: document.body.dataset.consoleErrors,
-        }))()`,
-        (value) => /保存已拒绝/.test(value?.summary ?? ''),
-        '保存被拒绝',
-      );
-
-      assert.match(snapshot.summary, /保存已拒绝：1 处越界/);
-      assert.match(snapshot.errors.join('\n'), /预设 bilibili-landscape · 组件 metrics/);
-      assert.match(snapshot.errors.join('\n'), /上边越界 520 px（13 格）/);
-      assert.equal(snapshot.consoleErrors, '0');
-
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);
-      const shotPath = path.join(tmpdir(), 'hud-editor-save-rejected.png');
-      writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
-      t.diagnostic(`保存拒绝截图：${shotPath}`);
-    });
-  },
-);
-
-test(
-  '载入示例配置、切换组件显隐后保存，落盘 JSON 通过 Schema 校验',
-  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false },
-  async (t) => {
-    // 写进 gitignored 的 out/，避免动到仓库里的示例配置。
     const outDir = path.join(REPO_ROOT, 'out');
     mkdirSync(outDir, { recursive: true });
-    const target = path.join(outDir, `editor-e2e-${process.pid}.json`);
-    writeFileSync(target, readFileSync(path.join(REPO_ROOT, 'tests/fixtures/project.valid.json'), 'utf8'));
-    t.after(() => rmSync(target, { force: true }));
+    const renderOutDir = path.join(outDir, 'editor-render-out');
+    mkdirSync(renderOutDir, { recursive: true });
+    const finalVideo = path.join(renderOutDir, 'final.mp4');
+    const target = path.join(outDir, `editor-render-${process.pid}.json`);
+    const project = readValidProject();
+    project.targetPresets = ['douyin-portrait', 'bilibili-landscape'];
+    project.sourceVideo = { path: path.relative(outDir, video) };
+    project.tcx = { path: path.relative(outDir, path.join(REPO_ROOT, 'activity_662602587.tcx')) };
+    project.output = { ...project.output, path: './editor-render-out/final.mp4' };
+    writeFileSync(target, JSON.stringify(project, null, 2));
+    t.after(() => {
+      rmSync(target, { force: true });
+      rmSync(finalVideo, { force: true });
+    });
     const relative = path.relative(REPO_ROOT, target);
 
     await withEditorPage(t, async ({ cdp, sessionId }) => {
+      const panel = await evaluate(cdp, sessionId, `(() => ({
+        exists: !!document.getElementById('render-panel'),
+        hasPreset: !!document.getElementById('render-preset'),
+        hasOut: !!document.getElementById('render-out'),
+        hasStart: !!document.getElementById('render-start'),
+        hasStatus: !!document.getElementById('render-status'),
+        hasReport: !!document.getElementById('render-report'),
+        // 合并后状态区只有一个 #render-status（阶段 + 渲染阶段百分比 + 已用时间），
+        // 另有暂停 / 取消两个动作入口；不再有独立的进度区。
+        hasPause: !!document.getElementById('render-pause'),
+        hasCancel: !!document.getElementById('render-cancel'),
+      }))()`);
+      assert.deepEqual(panel, {
+        exists: true,
+        hasPreset: true,
+        hasOut: true,
+        hasStart: true,
+        hasStatus: true,
+        hasReport: true,
+        hasPause: true,
+        hasCancel: true,
+      });
+
       await evaluate(cdp, sessionId, `(() => {
         const input = document.getElementById('project-path');
         input.value = ${JSON.stringify(relative)};
         document.getElementById('load').click();
         return true;
       })()`);
-
       await waitFor(
         cdp,
         sessionId,
         'document.getElementById("project-meta").textContent',
         (value) => typeof value === 'string' && value.includes(relative),
-        '载入临时示例配置',
+        '渲染面板载入临时项目',
       );
 
-      // 用侧栏的显隐开关制造一次真实修改（不模拟鼠标手势）。
+      const presets = await evaluate(cdp, sessionId,
+        `[...document.getElementById('render-preset').options].map((option) => option.value)`);
+      assert.deepEqual(presets, ['douyin-portrait', 'bilibili-landscape']);
+      const outDefault = await evaluate(cdp, sessionId,
+        `document.getElementById('render-out').value`);
+      assert.match(outDefault, /final\.mp4$/);
+
+      // 在页面内高频采样状态与进度文本：渲染中只持续几秒，CDP 轮询可能刚好错过。
       await evaluate(cdp, sessionId, `(() => {
-        const item = [...document.querySelectorAll('#component-list li')]
-          .find((li) => li.textContent.includes('天气'));
-        const checkbox = item.querySelector('input[data-action="visible"]');
-        checkbox.checked = false;
-        checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+        window.__renderStatusLog = [];
+        window.__renderStatusTimer = setInterval(() => {
+          const text = document.getElementById('render-status').textContent;
+          if (window.__renderStatusLog.at(-1) !== text) window.__renderStatusLog.push(text);
+        }, 30);
         return true;
       })()`);
 
-      await evaluate(cdp, sessionId, 'document.getElementById("save").click()');
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('render-preset').value = 'douyin-portrait';
+        document.getElementById('render-out').value = './editor-render-out/final.mp4';
+        document.getElementById('render-start').click();
+        return true;
+      })()`);
 
       const snapshot = await waitFor(
         cdp,
         sessionId,
         `(() => ({
-          summary: document.getElementById('validation-summary').textContent,
+          status: document.getElementById('render-status').textContent,
+          errors: document.getElementById('render-errors').textContent,
+          report: document.getElementById('render-report').textContent,
+          statusLog: window.__renderStatusLog,
+          panelText: document.getElementById('render-panel').textContent,
           consoleErrors: document.body.dataset.consoleErrors,
         }))()`,
-        (value) => /已保存/.test(value?.summary ?? ''),
-        '保存成功',
+        (value) => /成功/.test(value?.status ?? ''),
+        '任务走到成功态',
+      );
+      assert.ok(
+        snapshot.statusLog.some((text) => /渲染中/.test(text)),
+        `未观察到渲染中状态：${JSON.stringify(snapshot.statusLog)}`,
+      );
+      // 准备阶段只显示阶段名与耗时，绝不出现伪造百分比。
+      const preparing = snapshot.statusLog.find((text) => /准备中/.test(text));
+      assert.ok(preparing, `未观察到准备阶段文案：${JSON.stringify(snapshot.statusLog)}`);
+      assert.doesNotMatch(preparing, /%/, `准备阶段不应出现百分比：${preparing}`);
+      // 渲染阶段显示服务端算出的真实百分比（整数 + %）。
+      assert.ok(
+        snapshot.statusLog.some((text) => /渲染中 \d+%/.test(text)),
+        `未观察到渲染阶段的百分比：${JSON.stringify(snapshot.statusLog)}`,
+      );
+      assert.match(snapshot.status, /成功 100%/);
+      assert.match(snapshot.status, /已用/);
+      assert.match(snapshot.status, /退出码 0/);
+      assert.match(snapshot.report, /成片/);
+      assert.match(snapshot.report, /帧数/);
+      assert.equal(snapshot.consoleErrors, '0');
+
+      // 状态区只有一行文本：阶段（准备 / 渲染 / 收尾）+ 渲染阶段百分比 + 已用时间，
+      // 采样序列里的百分比必须单调不减，且 100% 只在成功终态出现。
+      const percentOf = (text) => {
+        const matched = text.match(/(\d+)%/);
+        return matched === null ? null : Number(matched[1]);
+      };
+      let previousPct = -1;
+      for (const text of snapshot.statusLog) {
+        const pct = percentOf(text);
+        if (pct === null) continue;
+        assert.ok(pct >= previousPct, `已显示进度不得倒退：${previousPct} → ${pct}（${text}）`);
+        assert.ok(pct < 100 || /成功/.test(text), `未成功前不得显示 100%：${text}`);
+        previousPct = pct;
+      }
+      // 只显示总体百分比：HUD / FFmpeg 分项百分比不得出现在面板里。
+      assert.doesNotMatch(
+        snapshot.panelText,
+        /(HUD\s*帧生成|FFmpeg\s*编码)[^\n]{0,8}\d+\s*%/,
+        `面板不得展示分项百分比：${snapshot.panelText}`,
       );
 
-      assert.match(snapshot.summary, /全部目标预设联合校验通过/);
-      assert.equal(snapshot.consoleErrors, '0');
+      // 越界输出：没有新任务启动，界面显示明确原因，上一次报告仍保留。
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('render-out').value = '../../../../../../../../tmp/escape.mp4';
+        document.getElementById('render-start').click();
+        return true;
+      })()`);
+      await waitFor(
+        cdp,
+        sessionId,
+        `document.getElementById('render-errors').textContent`,
+        (value) => /越界/.test(value ?? ''),
+        '越界原因可见',
+      );
+      const afterReject = await evaluate(cdp, sessionId, `(() => ({
+        status: document.getElementById('render-status').textContent,
+        report: document.getElementById('render-report').textContent,
+        consoleErrors: document.body.dataset.consoleErrors,
+      }))()`);
+      assert.match(afterReject.status, /成功/);
+      assert.match(afterReject.report, /成片/);
+      assert.equal(afterReject.consoleErrors, '0');
     });
-
-    const saved = JSON.parse(readFileSync(target, 'utf8'));
-    assert.equal(saved.layout.components.find((item) => item.id === 'weather').visible, false);
-    assert.deepEqual(validateProject(saved, loadSchema()), []);
   },
 );
+
+test(
+  '页面刷新后仍从服务端恢复渲染任务：三态与 CLI 报告不会丢失',
+  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false, timeout: 120000 },
+  async (t) => {
+    const video = makeVideo({
+      key: 'editor-render-reload', width: 1080, height: 1920, seconds: 1, color: '0x2E8B57',
+    });
+    const outDir = path.join(REPO_ROOT, 'out');
+    mkdirSync(outDir, { recursive: true });
+    const renderOutDir = path.join(outDir, 'editor-reload-out');
+    mkdirSync(renderOutDir, { recursive: true });
+    const finalVideo = path.join(renderOutDir, 'final.mp4');
+    const target = path.join(outDir, `editor-reload-${process.pid}.json`);
+    const project = readValidProject();
+    project.targetPresets = ['douyin-portrait'];
+    project.sourceVideo = { path: path.relative(outDir, video) };
+    project.tcx = { path: path.relative(outDir, path.join(REPO_ROOT, 'activity_662602587.tcx')) };
+    project.output = { ...project.output, path: './editor-reload-out/final.mp4' };
+    writeFileSync(target, JSON.stringify(project, null, 2));
+    t.after(() => {
+      rmSync(target, { force: true });
+      rmSync(finalVideo, { force: true });
+    });
+    const relative = path.relative(REPO_ROOT, target);
+
+    await withEditorPage(t, async ({ cdp, sessionId, url }) => {
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('project-path').value = ${JSON.stringify(relative)};
+        document.getElementById('load').click();
+        return true;
+      })()`);
+      await waitFor(
+        cdp,
+        sessionId,
+        'document.getElementById("project-meta").textContent',
+        (value) => typeof value === 'string' && value.includes(relative),
+        '刷新用例载入项目',
+      );
+
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('render-preset').value = 'douyin-portrait';
+        document.getElementById('render-out').value = './editor-reload-out/final.mp4';
+        document.getElementById('render-start').click();
+        return true;
+      })()`);
+      await waitFor(
+        cdp,
+        sessionId,
+        'document.getElementById("render-status").textContent',
+        (value) => /渲染中/.test(value ?? ''),
+        '渲染任务已启动',
+      );
+
+      // 刷新会重建整个页面状态；只有服务端内存里还留着任务。
+      await cdp.send('Page.navigate', { url: `${url}/` }, sessionId);
+      await waitFor(
+        cdp,
+        sessionId,
+        'document.body.dataset.editorReady',
+        (value) => value === 'true',
+        '刷新后编辑器就绪',
+      );
+
+      const restored = await waitFor(
+        cdp,
+        sessionId,
+        `(() => ({
+          status: document.getElementById('render-status').textContent,
+          consoleErrors: document.body.dataset.consoleErrors,
+        }))()`,
+        (value) => /渲染中|成功|失败/.test(value?.status ?? ''),
+        '刷新后任务状态可见',
+      );
+      assert.doesNotMatch(restored.status, /尚未启动/);
+      assert.equal(restored.consoleErrors, '0');
+
+      // 刷新时无论任务仍在运行还是已结束，都应推进到终态并带回 CLI 报告。
+      const finished = await waitFor(
+        cdp,
+        sessionId,
+        `(() => ({
+          status: document.getElementById('render-status').textContent,
+          report: document.getElementById('render-report').textContent,
+        }))()`,
+        (value) => /成功|失败/.test(value?.status ?? ''),
+        '刷新后任务推进到终态',
+      );
+      assert.match(finished.status, /成功/);
+      assert.match(finished.report, /成片/);
+    });
+  },
+);
+

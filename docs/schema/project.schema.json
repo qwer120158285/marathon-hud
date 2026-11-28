@@ -37,6 +37,7 @@
       "description": "视频 0 秒对应的运动时刻偏移，与时区是两个概念"
     },
     "weatherSnapshot": { "$ref": "#/$defs/weatherSnapshot" },
+    "fade": { "$ref": "#/$defs/fade" },
     "fonts": {
       "type": "array",
       "items": { "$ref": "#/$defs/font" }
@@ -52,8 +53,8 @@
     },
     "componentId": {
       "type": "string",
-      "enum": ["route", "progress", "metrics", "weather"],
-      "description": "四类产品分类；可选子组件不在此枚举中"
+      "enum": ["route", "progress", "metrics", "weather", "time"],
+      "description": "五类产品分类；可选子组件不在此枚举中"
     },
     "anchor": {
       "type": "string",
@@ -94,11 +95,12 @@
         "subcomponents": {
           "type": "object",
           "additionalProperties": false,
-          "description": "可选子组件；power/elevation 属 metrics，lapMarkers 属 progress",
+          "description": "可选子组件；power/elevation 属 metrics，lapMarkers/elevationProfile 属 progress",
           "properties": {
             "power": { "type": "boolean", "default": false },
             "elevation": { "type": "boolean", "default": false },
-            "lapMarkers": { "type": "boolean", "default": false }
+            "lapMarkers": { "type": "boolean", "default": false },
+            "elevationProfile": { "type": "boolean", "default": false }
           }
         }
       }
@@ -193,6 +195,30 @@
         }
       }
     },
+    "fade": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "淡入淡出：只作用于 HUD alpha，不改变源视频画面；缺省整个字段视为两端关闭，老工程行为不变。区间外透明始终优先于淡入淡出",
+      "properties": {
+        "in": { "$ref": "#/$defs/fadeSide", "description": "淡入：锚定 HUD 有效区间起点" },
+        "out": { "$ref": "#/$defs/fadeSide", "description": "淡出：锚定 HUD 有效区间终点" }
+      }
+    },
+    "fadeSide": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "description": "淡入淡出一端：线性 alpha；时长超过 HUD 有效区间一半时截断为该端半区间并提示",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false, "description": "默认关闭" },
+        "ms": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2000,
+          "description": "渐变时长（毫秒），默认 2000；超过 HUD 有效区间一半时截断并提示，不设单端绝对上限"
+        }
+      }
+    },
     "font": {
       "type": "object",
       "additionalProperties": false,
@@ -212,7 +238,23 @@
         "path": { "type": "string" },
         "fps": { "type": "number", "exclusiveMinimum": 0 },
         "codec": { "type": "string" },
-        "pixFmt": { "type": "string" }
+        "pixFmt": { "type": "string" },
+        "crf": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 51,
+          "default": 19,
+          "description": "恒定质量因子；H.264 / H.265 合法范围均为 0–51，默认 19（当前生产配置）"
+        },
+        "preset": {
+          "type": "string",
+          "enum": [
+            "ultrafast", "superfast", "veryfast", "faster", "fast",
+            "medium", "slow", "slower", "veryslow", "placebo"
+          ],
+          "default": "medium",
+          "description": "编码器速度档，x264 / x265 共用的 FFmpeg 预设词表；默认 medium"
+        }
       }
     }
   }

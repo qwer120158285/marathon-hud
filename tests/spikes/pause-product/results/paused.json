@@ -1,0 +1,1281 @@
+{
+  "mode": "paused",
+  "startedAt": "2026-11-28T07:08:48.597Z",
+  "env": {
+    "platform": "darwin",
+    "node": "v22.23.4",
+    "ffmpeg": "ffmpeg version 4.4.1-tessus  https://evermeet.cx/ffmpeg/  Copyright (c) 2000-2021 the FFmpeg developers",
+    "python": "Python 3.13.12"
+  },
+  "workspace": "/tmp/mh-pause-product-final-paused",
+  "media": {
+    "video": "/tmp/mh-pause-product-final-paused/source.mp4",
+    "videoSha256": "f7d5d4dafabccf4fd9726a0f68e285cdd15827fc5f5fe44b6065d2a8bcc18140",
+    "tcx": "/tmp/mh-pause-product-final-paused/activity.tcx",
+    "tcxSha256": "71fc53bec9095249b5117d63d46916003290e950cd0469402400b9c00b76618e",
+    "fps": 30,
+    "seconds": 10,
+    "expectedTotalFrames": 300
+  },
+  "pauses": [
+    {
+      "at": 0.3333333333333333,
+      "ms": 5000
+    },
+    {
+      "at": 0.5,
+      "ms": 500
+    },
+    {
+      "at": 0.8333333333333334,
+      "ms": 10000
+    }
+  ],
+  "samples": [],
+  "pauseRecords": [
+    {
+      "index": 0,
+      "targetFrame": 100,
+      "durationMs": 5000,
+      "recordFile": "/tmp/mh-pause-product-final-paused/out/.render-state/runs/run-2026-11-28T07-08-48-776Z-hyniv7.json",
+      "record": {
+        "version": 1,
+        "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+        "phase": "running",
+        "servicePid": 91828,
+        "serviceStartedAt": "2026-11-28T07:08:48.589Z",
+        "cliPid": 91898,
+        "pgid": 91898,
+        "startedAt": "2026-11-28T07:08:48.779Z",
+        "commandMatch": "/private/tmp/mh-spec30/wt/t37/cli/render.mjs",
+        "projectPath": "/tmp/mh-pause-product-final-paused/project.json",
+        "preset": "douyin-portrait",
+        "targetPath": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+        "tempPath": "/tmp/mh-pause-product-final-paused/out/.paused.mp4.partial-91898"
+      },
+      "tempPath": "/tmp/mh-pause-product-final-paused/out/.paused.mp4.partial-91898",
+      "before": {
+        "at": "2026-11-28T07:08:51.862Z",
+        "status": "running",
+        "stage": "rendering",
+        "frame": 102,
+        "percent": 34,
+        "tempSize": 1310768
+      },
+      "stopSignals": [
+        {
+          "ok": true
+        },
+        {
+          "ok": true
+        }
+      ],
+      "stopped": {
+        "at": "2026-11-28T07:08:52.324Z",
+        "task": {
+          "status": "running",
+          "project": "project.json",
+          "preset": "douyin-portrait",
+          "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+          "startedAt": "2026-11-28T07:08:48.776Z",
+          "stage": "rendering",
+          "progress": {
+            "frame": 102,
+            "totalFrames": 300,
+            "percent": 34
+          },
+          "report": "",
+          "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+          "pgid": 91898
+        },
+        "group": {
+          "pgid": 91898,
+          "count": 2,
+          "rows": [
+            {
+              "pid": 91948,
+              "ppid": 91898,
+              "pgid": 91898,
+              "status": 4,
+              "command": "ffmpeg",
+              "state": "STOP"
+            },
+            {
+              "pid": 91898,
+              "ppid": 91828,
+              "pgid": 91898,
+              "status": 4,
+              "command": "node",
+              "state": "STOP"
+            }
+          ]
+        },
+        "tempSize": 1310768
+      },
+      "during": [
+        {
+          "at": "2026-11-28T07:08:52.920Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 102,
+          "percent": 34,
+          "tempSize": 1310768
+        },
+        {
+          "at": "2026-11-28T07:08:53.422Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 102,
+          "percent": 34,
+          "tempSize": 1310768
+        },
+        {
+          "at": "2026-11-28T07:08:53.924Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 102,
+          "percent": 34,
+          "tempSize": 1310768
+        },
+        {
+          "at": "2026-11-28T07:08:54.426Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 102,
+          "percent": 34,
+          "tempSize": 1310768
+        },
+        {
+          "at": "2026-11-28T07:08:54.927Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 102,
+          "percent": 34,
+          "tempSize": 1310768
+        },
+        {
+          "at": "2026-11-28T07:08:55.429Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 102,
+          "percent": 34,
+          "tempSize": 1310768
+        },
+        {
+          "at": "2026-11-28T07:08:55.933Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 102,
+          "percent": 34,
+          "tempSize": 1310768
+        },
+        {
+          "at": "2026-11-28T07:08:56.434Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 102,
+          "percent": 34,
+          "tempSize": 1310768
+        },
+        {
+          "at": "2026-11-28T07:08:56.937Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 102,
+          "percent": 34,
+          "tempSize": 1310768
+        },
+        {
+          "at": "2026-11-28T07:08:57.420Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 102,
+          "percent": 34,
+          "tempSize": 1310768
+        }
+      ],
+      "still": {
+        "at": "2026-11-28T07:08:57.420Z",
+        "task": {
+          "status": "running",
+          "project": "project.json",
+          "preset": "douyin-portrait",
+          "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+          "startedAt": "2026-11-28T07:08:48.776Z",
+          "stage": "rendering",
+          "progress": {
+            "frame": 102,
+            "totalFrames": 300,
+            "percent": 34
+          },
+          "report": "",
+          "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+          "pgid": 91898
+        },
+        "group": {
+          "pgid": 91898,
+          "count": 2,
+          "rows": [
+            {
+              "pid": 91948,
+              "ppid": 91898,
+              "pgid": 91898,
+              "status": 4,
+              "command": "ffmpeg",
+              "state": "STOP"
+            },
+            {
+              "pid": 91898,
+              "ppid": 91828,
+              "pgid": 91898,
+              "status": 4,
+              "command": "node",
+              "state": "STOP"
+            }
+          ]
+        },
+        "tempSize": 1310768
+      },
+      "resumeSignals": [
+        {
+          "ok": true
+        },
+        {
+          "ok": true
+        }
+      ],
+      "resumed": {
+        "at": "2026-11-28T07:08:57.978Z",
+        "task": {
+          "status": "running",
+          "project": "project.json",
+          "preset": "douyin-portrait",
+          "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+          "startedAt": "2026-11-28T07:08:48.776Z",
+          "stage": "rendering",
+          "progress": {
+            "frame": 120,
+            "totalFrames": 300,
+            "percent": 40
+          },
+          "report": "",
+          "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+          "pgid": 91898
+        },
+        "group": {
+          "pgid": 91898,
+          "count": 2,
+          "rows": [
+            {
+              "pid": 91948,
+              "ppid": 91898,
+              "pgid": 91898,
+              "status": 2,
+              "command": "ffmpeg",
+              "state": "RUN"
+            },
+            {
+              "pid": 91898,
+              "ppid": 91828,
+              "pgid": 91898,
+              "status": 2,
+              "command": "node",
+              "state": "RUN"
+            }
+          ]
+        },
+        "tempSize": 2097200
+      },
+      "stoppedFrame": 102,
+      "signalLatencyFrames": 0,
+      "frameFrozenDuringPause": true,
+      "afterResume": {
+        "hit": true,
+        "frame": 126,
+        "waitedFrom": 102
+      },
+      "serverStateChanges": [
+        "running/rendering/102",
+        "running/rendering/102",
+        "running/rendering/102",
+        "running/rendering/102",
+        "running/rendering/102",
+        "running/rendering/102",
+        "running/rendering/102",
+        "running/rendering/102",
+        "running/rendering/102",
+        "running/rendering/102"
+      ],
+      "monotonic": true
+    },
+    {
+      "index": 1,
+      "targetFrame": 150,
+      "durationMs": 500,
+      "recordFile": "/tmp/mh-pause-product-final-paused/out/.render-state/runs/run-2026-11-28T07-08-48-776Z-hyniv7.json",
+      "record": {
+        "version": 1,
+        "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+        "phase": "running",
+        "servicePid": 91828,
+        "serviceStartedAt": "2026-11-28T07:08:48.589Z",
+        "cliPid": 91898,
+        "pgid": 91898,
+        "startedAt": "2026-11-28T07:08:48.779Z",
+        "commandMatch": "/private/tmp/mh-spec30/wt/t37/cli/render.mjs",
+        "projectPath": "/tmp/mh-pause-product-final-paused/project.json",
+        "preset": "douyin-portrait",
+        "targetPath": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+        "tempPath": "/tmp/mh-pause-product-final-paused/out/.paused.mp4.partial-91898"
+      },
+      "tempPath": "/tmp/mh-pause-product-final-paused/out/.paused.mp4.partial-91898",
+      "before": {
+        "at": "2026-11-28T07:08:58.769Z",
+        "status": "running",
+        "stage": "rendering",
+        "frame": 153,
+        "percent": 51,
+        "tempSize": 2621488
+      },
+      "stopSignals": [
+        {
+          "ok": true
+        },
+        {
+          "ok": true
+        }
+      ],
+      "stopped": {
+        "at": "2026-11-28T07:08:59.232Z",
+        "task": {
+          "status": "running",
+          "project": "project.json",
+          "preset": "douyin-portrait",
+          "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+          "startedAt": "2026-11-28T07:08:48.776Z",
+          "stage": "rendering",
+          "progress": {
+            "frame": 153,
+            "totalFrames": 300,
+            "percent": 51
+          },
+          "report": "",
+          "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+          "pgid": 91898
+        },
+        "group": {
+          "pgid": 91898,
+          "count": 2,
+          "rows": [
+            {
+              "pid": 91948,
+              "ppid": 91898,
+              "pgid": 91898,
+              "status": 4,
+              "command": "ffmpeg",
+              "state": "STOP"
+            },
+            {
+              "pid": 91898,
+              "ppid": 91828,
+              "pgid": 91898,
+              "status": 4,
+              "command": "node",
+              "state": "STOP"
+            }
+          ]
+        },
+        "tempSize": 2621488
+      },
+      "during": [
+        {
+          "at": "2026-11-28T07:08:59.833Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 153,
+          "percent": 51,
+          "tempSize": 2621488
+        }
+      ],
+      "still": {
+        "at": "2026-11-28T07:08:59.833Z",
+        "task": {
+          "status": "running",
+          "project": "project.json",
+          "preset": "douyin-portrait",
+          "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+          "startedAt": "2026-11-28T07:08:48.776Z",
+          "stage": "rendering",
+          "progress": {
+            "frame": 153,
+            "totalFrames": 300,
+            "percent": 51
+          },
+          "report": "",
+          "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+          "pgid": 91898
+        },
+        "group": {
+          "pgid": 91898,
+          "count": 2,
+          "rows": [
+            {
+              "pid": 91948,
+              "ppid": 91898,
+              "pgid": 91898,
+              "status": 4,
+              "command": "ffmpeg",
+              "state": "STOP"
+            },
+            {
+              "pid": 91898,
+              "ppid": 91828,
+              "pgid": 91898,
+              "status": 4,
+              "command": "node",
+              "state": "STOP"
+            }
+          ]
+        },
+        "tempSize": 2621488
+      },
+      "resumeSignals": [
+        {
+          "ok": true
+        },
+        {
+          "ok": true
+        }
+      ],
+      "resumed": {
+        "at": "2026-11-28T07:09:00.395Z",
+        "task": {
+          "status": "running",
+          "project": "project.json",
+          "preset": "douyin-portrait",
+          "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+          "startedAt": "2026-11-28T07:08:48.776Z",
+          "stage": "rendering",
+          "progress": {
+            "frame": 175,
+            "totalFrames": 300,
+            "percent": 58
+          },
+          "report": "",
+          "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+          "pgid": 91898
+        },
+        "group": {
+          "pgid": 91898,
+          "count": 2,
+          "rows": [
+            {
+              "pid": 91948,
+              "ppid": 91898,
+              "pgid": 91898,
+              "status": 2,
+              "command": "ffmpeg",
+              "state": "RUN"
+            },
+            {
+              "pid": 91898,
+              "ppid": 91828,
+              "pgid": 91898,
+              "status": 2,
+              "command": "node",
+              "state": "RUN"
+            }
+          ]
+        },
+        "tempSize": 3670064
+      },
+      "stoppedFrame": 153,
+      "signalLatencyFrames": 0,
+      "frameFrozenDuringPause": true,
+      "afterResume": {
+        "hit": true,
+        "frame": 182,
+        "waitedFrom": 153
+      },
+      "serverStateChanges": [
+        "running/rendering/153"
+      ],
+      "monotonic": true
+    },
+    {
+      "index": 2,
+      "targetFrame": 250,
+      "durationMs": 10000,
+      "recordFile": "/tmp/mh-pause-product-final-paused/out/.render-state/runs/run-2026-11-28T07-08-48-776Z-hyniv7.json",
+      "record": {
+        "version": 1,
+        "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+        "phase": "running",
+        "servicePid": 91828,
+        "serviceStartedAt": "2026-11-28T07:08:48.589Z",
+        "cliPid": 91898,
+        "pgid": 91898,
+        "startedAt": "2026-11-28T07:08:48.779Z",
+        "commandMatch": "/private/tmp/mh-spec30/wt/t37/cli/render.mjs",
+        "projectPath": "/tmp/mh-pause-product-final-paused/project.json",
+        "preset": "douyin-portrait",
+        "targetPath": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+        "tempPath": "/tmp/mh-pause-product-final-paused/out/.paused.mp4.partial-91898"
+      },
+      "tempPath": "/tmp/mh-pause-product-final-paused/out/.paused.mp4.partial-91898",
+      "before": {
+        "at": "2026-11-28T07:09:02.466Z",
+        "status": "running",
+        "stage": "rendering",
+        "frame": 252,
+        "percent": 84,
+        "tempSize": 5767216
+      },
+      "stopSignals": [
+        {
+          "ok": true
+        },
+        {
+          "ok": true
+        }
+      ],
+      "stopped": {
+        "at": "2026-11-28T07:09:02.929Z",
+        "task": {
+          "status": "running",
+          "project": "project.json",
+          "preset": "douyin-portrait",
+          "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+          "startedAt": "2026-11-28T07:08:48.776Z",
+          "stage": "rendering",
+          "progress": {
+            "frame": 252,
+            "totalFrames": 300,
+            "percent": 84
+          },
+          "report": "",
+          "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+          "pgid": 91898
+        },
+        "group": {
+          "pgid": 91898,
+          "count": 2,
+          "rows": [
+            {
+              "pid": 91948,
+              "ppid": 91898,
+              "pgid": 91898,
+              "status": 4,
+              "command": "ffmpeg",
+              "state": "STOP"
+            },
+            {
+              "pid": 91898,
+              "ppid": 91828,
+              "pgid": 91898,
+              "status": 4,
+              "command": "node",
+              "state": "STOP"
+            }
+          ]
+        },
+        "tempSize": 5767216
+      },
+      "during": [
+        {
+          "at": "2026-11-28T07:09:03.527Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:04.029Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:04.531Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:05.032Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:05.536Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:06.038Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:06.539Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:07.040Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:07.541Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:08.051Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:08.553Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:09.057Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:09.559Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:10.062Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:10.565Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:11.067Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:11.569Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:12.070Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:12.571Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        },
+        {
+          "at": "2026-11-28T07:09:13.024Z",
+          "status": "running",
+          "stage": "rendering",
+          "frame": 252,
+          "percent": 84,
+          "tempSize": 5767216
+        }
+      ],
+      "still": {
+        "at": "2026-11-28T07:09:13.024Z",
+        "task": {
+          "status": "running",
+          "project": "project.json",
+          "preset": "douyin-portrait",
+          "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+          "startedAt": "2026-11-28T07:08:48.776Z",
+          "stage": "rendering",
+          "progress": {
+            "frame": 252,
+            "totalFrames": 300,
+            "percent": 84
+          },
+          "report": "",
+          "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+          "pgid": 91898
+        },
+        "group": {
+          "pgid": 91898,
+          "count": 2,
+          "rows": [
+            {
+              "pid": 91948,
+              "ppid": 91898,
+              "pgid": 91898,
+              "status": 4,
+              "command": "ffmpeg",
+              "state": "STOP"
+            },
+            {
+              "pid": 91898,
+              "ppid": 91828,
+              "pgid": 91898,
+              "status": 4,
+              "command": "node",
+              "state": "STOP"
+            }
+          ]
+        },
+        "tempSize": 5767216
+      },
+      "resumeSignals": [
+        {
+          "ok": true
+        },
+        {
+          "ok": true
+        }
+      ],
+      "resumed": {
+        "at": "2026-11-28T07:09:13.582Z",
+        "task": {
+          "status": "running",
+          "project": "project.json",
+          "preset": "douyin-portrait",
+          "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+          "startedAt": "2026-11-28T07:08:48.776Z",
+          "stage": "rendering",
+          "progress": {
+            "frame": 272,
+            "totalFrames": 300,
+            "percent": 90
+          },
+          "report": "",
+          "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+          "pgid": 91898
+        },
+        "group": {
+          "pgid": 91898,
+          "count": 2,
+          "rows": [
+            {
+              "pid": 91948,
+              "ppid": 91898,
+              "pgid": 91898,
+              "status": 2,
+              "command": "ffmpeg",
+              "state": "RUN"
+            },
+            {
+              "pid": 91898,
+              "ppid": 91828,
+              "pgid": 91898,
+              "status": 2,
+              "command": "node",
+              "state": "RUN"
+            }
+          ]
+        },
+        "tempSize": 6553648
+      },
+      "stoppedFrame": 252,
+      "signalLatencyFrames": 0,
+      "frameFrozenDuringPause": true,
+      "afterResume": {
+        "hit": true,
+        "frame": 278,
+        "waitedFrom": 252
+      },
+      "serverStateChanges": [
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252",
+        "running/rendering/252"
+      ],
+      "monotonic": true
+    }
+  ],
+  "post": {
+    "status": 202,
+    "task": {
+      "status": "running",
+      "project": "project.json",
+      "preset": "douyin-portrait",
+      "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+      "startedAt": "2026-11-28T07:08:48.776Z",
+      "stage": "preparing",
+      "progress": {
+        "frame": null,
+        "totalFrames": null,
+        "percent": null
+      },
+      "report": "",
+      "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+      "pgid": 91898
+    },
+    "errors": null
+  },
+  "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+  "pgidFrom202": 91898,
+  "recordAtStart": {
+    "version": 1,
+    "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+    "phase": "running",
+    "servicePid": 91828,
+    "serviceStartedAt": "2026-11-28T07:08:48.589Z",
+    "cliPid": 91898,
+    "pgid": 91898,
+    "startedAt": "2026-11-28T07:08:48.779Z",
+    "commandMatch": "/private/tmp/mh-spec30/wt/t37/cli/render.mjs",
+    "projectPath": "/tmp/mh-pause-product-final-paused/project.json",
+    "preset": "douyin-portrait",
+    "targetPath": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+    "tempPath": "/tmp/mh-pause-product-final-paused/out/.paused.mp4.partial-91898"
+  },
+  "identifierChecks": {
+    "taskPgidEquals202": true,
+    "recordCliPidEqualsPgid": true,
+    "recordPgidEqualsPgid": true,
+    "serviceNotInGroup": true
+  },
+  "totalFramesFromServer": 300,
+  "groupDuringRendering": {
+    "pgid": 91898,
+    "count": 2,
+    "rows": [
+      {
+        "pid": 91948,
+        "ppid": 91898,
+        "pgid": 91898,
+        "status": 2,
+        "command": "ffmpeg",
+        "state": "RUN"
+      },
+      {
+        "pid": 91898,
+        "ppid": 91828,
+        "pgid": 91898,
+        "status": 2,
+        "command": "node",
+        "state": "RUN"
+      }
+    ]
+  },
+  "groupCheck": {
+    "leaderIsCli": true,
+    "ffmpegInSameGroup": true
+  },
+  "terminal": {
+    "status": "success",
+    "project": "project.json",
+    "preset": "douyin-portrait",
+    "out": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+    "startedAt": "2026-11-28T07:08:48.776Z",
+    "finishedAt": "2026-11-28T07:09:16.449Z",
+    "exitCode": 0,
+    "stage": "finalizing",
+    "progress": {
+      "frame": 299,
+      "totalFrames": 300,
+      "percent": 100
+    },
+    "report": "校验通过：/tmp/mh-pause-product-final-paused/project.json\n\n画布预设  douyin-portrait（抖音竖屏）\n  画布尺寸      1080 × 1920\n  源视频        /tmp/mh-pause-product-final-paused/source.mp4\n  视频规格      1080×1920，SAR 1:1，DAR 9:16，旋转 0°，时长 10.000 s\n  帧率          30 fps（固定），对齐偏移 0 ms\n  淡入淡出      淡入 未启用，淡出 未启用（区间内 alpha 恒 1）\n\n成片  /tmp/mh-pause-product-final-paused/out/paused.mp4\n  宽高          1080 × 1920\n  帧率          30 fps\n  帧数          300（= round(10 × 30)）\n  合成          overlay 0:0，源视频构图未被 scale / crop / pad 改动\n  RGBA 管道     300 帧，2488320000 字节（= 8294400 × 300）",
+    "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+    "pgid": 91898,
+    "logs": "",
+    "lastProgress": {
+      "frame": 299,
+      "totalFrames": 300,
+      "percent": 99
+    }
+  },
+  "terminalReached": true,
+  "timeline": [
+    {
+      "pause": 0,
+      "at": "2026-11-28T07:08:52.920Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 102,
+      "percent": 34,
+      "tempSize": 1310768
+    },
+    {
+      "pause": 0,
+      "at": "2026-11-28T07:08:53.422Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 102,
+      "percent": 34,
+      "tempSize": 1310768
+    },
+    {
+      "pause": 0,
+      "at": "2026-11-28T07:08:53.924Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 102,
+      "percent": 34,
+      "tempSize": 1310768
+    },
+    {
+      "pause": 0,
+      "at": "2026-11-28T07:08:54.426Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 102,
+      "percent": 34,
+      "tempSize": 1310768
+    },
+    {
+      "pause": 0,
+      "at": "2026-11-28T07:08:54.927Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 102,
+      "percent": 34,
+      "tempSize": 1310768
+    },
+    {
+      "pause": 0,
+      "at": "2026-11-28T07:08:55.429Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 102,
+      "percent": 34,
+      "tempSize": 1310768
+    },
+    {
+      "pause": 0,
+      "at": "2026-11-28T07:08:55.933Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 102,
+      "percent": 34,
+      "tempSize": 1310768
+    },
+    {
+      "pause": 0,
+      "at": "2026-11-28T07:08:56.434Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 102,
+      "percent": 34,
+      "tempSize": 1310768
+    },
+    {
+      "pause": 0,
+      "at": "2026-11-28T07:08:56.937Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 102,
+      "percent": 34,
+      "tempSize": 1310768
+    },
+    {
+      "pause": 0,
+      "at": "2026-11-28T07:08:57.420Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 102,
+      "percent": 34,
+      "tempSize": 1310768
+    },
+    {
+      "pause": 1,
+      "at": "2026-11-28T07:08:59.833Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 153,
+      "percent": 51,
+      "tempSize": 2621488
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:03.527Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:04.029Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:04.531Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:05.032Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:05.536Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:06.038Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:06.539Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:07.040Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:07.541Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:08.051Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:08.553Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:09.057Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:09.559Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:10.062Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:10.565Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:11.067Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:11.569Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:12.070Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:12.571Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    },
+    {
+      "pause": 2,
+      "at": "2026-11-28T07:09:13.024Z",
+      "status": "running",
+      "stage": "rendering",
+      "frame": 252,
+      "percent": 84,
+      "tempSize": 5767216
+    }
+  ],
+  "statusMismatch": null,
+  "recordAtEnd": {
+    "version": 1,
+    "runId": "run-2026-11-28T07-08-48-776Z-hyniv7",
+    "phase": "finished",
+    "servicePid": 91828,
+    "serviceStartedAt": "2026-11-28T07:08:48.589Z",
+    "cliPid": 91898,
+    "pgid": 91898,
+    "startedAt": "2026-11-28T07:08:48.779Z",
+    "commandMatch": "/private/tmp/mh-spec30/wt/t37/cli/render.mjs",
+    "projectPath": "/tmp/mh-pause-product-final-paused/project.json",
+    "preset": "douyin-portrait",
+    "targetPath": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+    "tempPath": "/tmp/mh-pause-product-final-paused/out/.paused.mp4.partial-91898",
+    "exit": {
+      "code": 0,
+      "signal": null
+    },
+    "finishedAt": "2026-11-28T07:09:16.449Z"
+  },
+  "recordFile": "/tmp/mh-pause-product-final-paused/out/.render-state/runs/run-2026-11-28T07-08-48-776Z-hyniv7.json",
+  "runsDirListing": [
+    "run-2026-11-28T07-08-48-776Z-hyniv7.json"
+  ],
+  "output": {
+    "path": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+    "size": 8980189
+  },
+  "serverHeartbeatAfterTerminal": {
+    "ok": true,
+    "taskStatus": "success"
+  },
+  "finishedAt": "2026-11-28T07:09:16.628Z"
+}

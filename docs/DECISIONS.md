@@ -1,10 +1,10 @@
 # 架构决策记录
 
-本文件是 Q1–Q19 设计拷问的共识落点，也是本项目 ADR 的索引。决策细节以各 ADR 为准，本表只作总览与追溯。
+本文件是 Q1–Q39 设计拷问的共识落点，也是本项目 ADR 的索引。决策细节以各 ADR 为准，本表只作总览与追溯。
 
-- **状态：共识达成，首版范围冻结**
-- 日期：2026-11-16
-- 结论：设计树前沿为空，Q1–Q19 全部有明确结论，可以开始实现。
+- **状态：Q1–Q39 全部收敛；首版范围经 ADR-0006 修订 2 解禁第二批能力**
+- 日期：2026-11-16（首轮）；2026-11-28（Q20–Q39）
+- 结论：设计树无未决决策。底层暂停技术验证与产品形态验证均已通过，暂停 / 恢复已按 ADR-0009 交付；服务异常退出兜底见 ADR-0008（进程组监管 + 落盘记录 + 启动对账）并已落地。
 
 ## ADR 索引
 
@@ -15,7 +15,13 @@
 | 0003 | 导出前校验与工具边界 | Accepted | Q9、Q12 |
 | 0004 | HUD 组件清单基线 | Accepted | Q6（部分）、Q14 |
 | 0005 | 单一项目配置 project.json | Accepted | Q17 |
-| 0006 | 首版范围冻结 | Accepted | Q19 |
+| 0006 | 首版范围冻结 | Accepted（2026-11-18 修订 1：编辑器轻量工作流；2026-11-28 修订 2：解禁任务控制、真实进度、时间轴边界与抽帧预览） | Q19、Q28 |
+| 0007 | 共享 HUD 核心 + 正式 / 预览双适配器 | Accepted | Q34、Q39、架构约束 |
+| 0008 | 服务异常退出的进程组监管与启动对账 | Accepted | Q32（兜底）、Q30 |
+| 0009 | 渲染任务控制与真实进度：NDJSON 协议 + 服务端唯一事实来源 | Accepted | Q23、Q24、Q25、Q26、Q27、Q30、Q31、Q32、Q33、Q35、Q36、Q38 |
+| 0010 | 编码基线与实验方法 | Accepted | spec #19 C1（编码实验与默认值审查） |
+| 0011 | 统一运动快照与唯一播放位置 | Accepted | spec #19 A2–A3（同步契约、时间组件与海拔剖面） |
+| 0012 | 进度快照通道（`--progress-file`） | Accepted | spec #19 #24（合并时归档为独立 ADR） |
 
 术语定义见仓库根 `GLOSSARY.md`；首版冻结规格见 `docs/SPEC-v1.md`；配置 Schema 见 `docs/schema/project.schema.json`。
 
@@ -36,7 +42,7 @@
 | Q11 | 网格与布局存储 | 40 px @ 短边 1080、按短边缩放、全画布 27×48 / 48×27、原点左上、安全边距独立；存锚点 + 整数格位 + `zIndex`/`visible` + `gridVersion` + 预设标识；跨格允许、整数格 Resize、无像素微调、重叠允许但区分视觉重叠与允许的层叠、网格线默认显示可关、不自动避让 | ADR 0002 |
 | Q12 | 导出校验与工具边界 | 安全边距 64/160/240（抖音）、64/80/120（B 站），按短边缩放；硬约束在布局引擎层且校验完整矩形；分别比较 width/height/SAR/DAR 与旋转元数据；不匹配拒绝导出；工具不做 scale / crop / pad | ADR 0003 |
 | Q13 | 历史天气 API | Open-Meteo Historical Archive（免 key、CORS `*`、CC BY 4.0）；接受 ERA5 0.25° 网格再分析值；来源 URL 与网格坐标写入快照 | ADR 0005 / SPEC-v1 |
-| Q14 | 组件清单基线 | 四类组件；PACE / HR / CAD 默认开、GCT 不画不留空；功率 / 海拔 / Lap 刻度为可选子组件、默认关；`shouldRender = configEnabled && dataAvailable` | ADR 0004 |
+| Q14 | 组件清单基线 | 四类组件；PACE / HR / CAD 默认开、GCT 不画不留空；功率 / 海拔 / Lap 刻度为可选子组件、默认关；`shouldRender = configEnabled && dataAvailable`。spec #19 扩展：新增默认关闭的 `time` 组件与 `progress.subcomponents.elevationProfile`，四类产品分类不变 | ADR 0004；扩展见 ADR 0011 |
 | Q15 | 跨预设策略与联合校验 | 定案 **A**：`colSpan`/`rowSpan` 不变、格边长按短边缩放、位置按 `anchor + col + row` 映射、不因方向变化改尺寸；B 仅原型对照。任何布局变更须对全部目标预设联合校验通过才可保存，且基于同一候选布局与同一版本预设配置 | ADR 0002（Accepted，删除待确认） |
 | Q16 | 网格语义 | 网格线铺满整张画布、仅作视觉辅助；可放置格位仅完整落在安全区内的整格（抖音从 `col 2` 起）；边界判断用完整矩形。「网格铺满画布，可放置区域受安全区硬约束」 | ADR 0002（并澄清 ADR 0003 措辞） |
 | Q17 | project.json | 单文件配置入口；`sourcePresetId` 编辑上下文 vs `targetPresets[]` 适用预设；相对路径、探测值与使用者配置分开、`version` 与 `gridVersion` 独立 | ADR 0005 |
@@ -55,7 +61,7 @@
 
 ## 已冻结与拟定
 
-- **已冻结**：Q1–Q19 全部决策、ADR 0001–0006 的内容、`GLOSSARY.md` 的领域语言。
+- **已冻结**：Q1–Q19 全部决策、ADR 0001–0012 的内容（含 ADR 0006 修订 2 的范围解禁；进度协议见 ADR-0009 / ADR-0012）、`GLOSSARY.md` 的领域语言。
 - **拟定（依已确认决策推导，不推翻任何原则）**：`SPEC-v1.md` 中的目录命名、CLI 参数与退出码、JSON Schema 的具体字段细节、Golden Image 基准图生成脚本，以及把 Q14 的布尔开关合并进 `layout.components[].visible` 的实现口径。这些属于实现参数，调整时不得与 ADR 冲突。
 
 ## 实现参数补充（2026-11-17 首版收口）
@@ -78,3 +84,108 @@
   `docs/ACCEPTANCE-v1.md`。
 - **既有 demo**：`marathon-hud-demo/` 已 `git mv` 到 `archive/marathon-hud-demo/`，只作历史参考，
   不参与构建与测试（原因见 `archive/README.md`）。
+
+## 实现参数补充（spec #19，2026-11-19）
+
+只记录「依已冻结决策推导出来的实现细节」，不改任何 ADR 原则：
+
+- **进度协议**：CLI 新增可选 `--progress-file <path>`，写 NDJSON 进度事件（三百分比完整快照）；
+  不传参数时 stdout / stderr / 退出码逐字节不变。`GET /api/render` 运行中可带可选 `progress` 快照，
+  `running` / `success` / `failure` 三态与 `409` 语义不变。编辑器只显示「总体进度 + 当前阶段」。
+- **进度文件所有权**：显式 CLI 路径截断写入并在渲染后保留；服务临时文件按任务清理。
+- **组件扩展**：新增 `time` 组件与 `progress.subcomponents.elevationProfile`，均默认关闭；
+  路线完成段 `#2ECC71`、未完成段 `rgba(255,255,255,0.28)`、方向箭头 `#FF4D4F`。
+- **编码配置**：`output.crf`（0–51，默认 19）与 `output.preset`（FFmpeg 词表，默认 `medium`）
+  可由配置读取；默认仍为 H.264 / CRF 19 / medium / yuv420p，未开放码率、未引入 `quality` 字段。
+  实验数据与结论见 `docs/encoding-baseline-report.md` 与 ADR 0010，**不构成默认配置变更**。
+- **文档落点**：术语见 `GLOSSARY.md`；进度协议见 ADR-0009 与 ADR-0012；编码方法与阈值见 ADR 0010；
+  统一快照、时间组件与海拔剖面见 ADR 0011。
+
+## 第二轮（2026-11-28）：任务控制、真实进度、时间轴边界、抽帧预览
+
+- **状态**：Q20–Q28 共识达成；暂停机制的独立技术验证已通过（见 `docs/pause-validation-report.md`），具体实现仍待用户审阅后决定是否进入产品实现。
+- 术语更新见 `GLOSSARY.md`；范围解禁见 `ADR-0006` 修订 2；架构分层落点见 `ADR-0007`；任务控制与进度协议见 `ADR-0009`（已创建）。
+
+| Q | 主题 | 结论 | 落点 |
+| --- | --- | --- | --- |
+| Q20 | 输入术语 | 沿用 TCX 与 `GLOSSARY.md`，不新增 FIT / GPX 解析 | GLOSSARY |
+| Q21 | 时间轴边界 | 新增「HUD 有效区间」；区间外输出全透明 HUD 帧，首/末采样点不再向外延伸；视频本身不受影响 | GLOSSARY / ADR-0006 修订 2 |
+| Q22 | 建议偏移量 | 探测仅提供建议，展示 creation_time、TCX 首点、时间差与数据来源；需可信度判断，人工确认后写入 `alignmentOffsetMs`，支持毫秒级微调，禁止静默覆盖 | GLOSSARY / `editor/serve.mjs`（`GET /api/asset/probe`）|
+| Q23 | 真实进度 | CLI 输出结构化逐帧进度（阶段、当前帧、总帧数），服务端计算真实进度；UI 只展示总体进度与阶段；准备 / 渲染 / 收尾三阶段明确区分，不伪造进度 | ADR-0009 |
+| Q24 | 暂停 | 真暂停、恢复后从原位置继续，不做退出后续跑；进程挂起机制必须先经 FFmpeg / 管道 / 子进程行为验证，禁止未经验证的伪暂停 | GLOSSARY / ADR-0009（已验证并交付，见 `docs/pause-validation-product.md`） |
+| Q25 | 取消 | 终止整个进程树，确认进程退出且临时文件清理完毕才标记 Canceled；绝不删除已有成片；仍单例、不排队、后到 409 | GLOSSARY / ADR-0009 |
+| Q26 | 淡入淡出 | 仅作用于 HUD alpha，起止独立开关与配置，默认关；顺序固定为时间轴映射 → 有效区间判断 → 淡入淡出 alpha → HUD 合成，区间外恒透明 | GLOSSARY / ADR-0009 / `shared/fade.js` |
+| Q27 | 抽帧预览 | 手动触发、默认 7 张（首 / 尾 + 中间 5 张，数量可调），输出合成后 PNG 展示在渲染面板；复用正式渲染核心逻辑但只处理指定帧、不编码；配置变更不自动重抽；区间外帧显示无 HUD 视频画面属预期 | GLOSSARY / ADR-0007 / ADR-0009 |
+| Q28 | ADR 处理 | 正式修订 ADR-0006 并保留历史修订；新增 ADR 记录任务控制、真实进度、暂停取消与抽帧预览取舍；其余冻结条款继续有效 | ADR-0006 修订 2 |
+
+### 第二轮未决分支的收敛
+
+上述未决分支已由 Q29–Q38 全部收敛。**暂停机制的技术验证已通过**（`docs/pause-validation-report.md`：进程组全员 STOP/RUN、3 次暂停恢复、901 帧无跳号重复、13 帧零差异），产品形态验证随后通过（`docs/pause-validation-product.md`），暂停已按 Q24 / Q30 实现（ADR-0009）。验证方案见 `docs/pause-validation.md`。
+
+## 第三轮（2026-11-28）：验证门槛、协议细节、架构分层
+
+- **状态**：Q29–Q38 共识达成；暂停技术验证与产品形态验证均已通过，暂停已按 ADR-0009 交付。
+- 架构落点：`docs/adr/0007-shared-renderer-adapters.md`；暂停验证方案：`docs/pause-validation.md`；验证结果与数据：`docs/pause-validation-report.md`、`docs/pause-validation-product.md`。
+
+| Q | 主题 | 结论 | 落点 |
+| --- | --- | --- | --- |
+| Q29 | 暂停验证 | 独立验证、不改产品代码；覆盖管道缓冲/背压、暂停期间输出停止、恢复后帧连续、视频时长、HUD 时间轴一致性、多次暂停恢复；与不暂停对照渲染比较，形成可复现报告；通过后才能进入产品实现 | docs/pause-validation.md |
+| Q30 | 挂起范围 | 整体挂起进程组（Node + FFmpeg），暂停状态仅在服务端内存；服务重启清空，界面不自行推断暂停成功 | ADR-0009（已实现） |
+| Q31 | 回退路径 | 协作式暂停必须独立证明「确认后不推进帧、不写成片、恢复后帧序列与成片和对照一致」；否则本轮不提供暂停按钮 | ADR-0009（进程组方案达标，未触发回退） |
+| Q32 | 取消与输出保护 | 同文件系统临时文件 + 全部校验通过后原子重命名；SIGTERM → 等待 → 超时 SIGKILL → 确认子进程退出 → 清理本次临时文件 → Canceled；清理失败则保留可诊断状态，不谎报取消完成；保留进度快照与日志；已有成片不受失败/取消影响 | ADR-0009 |
+| Q33 | 进度协议 | **收敛为纯 NDJSON**：stdout 每行一个 JSON 事件，普通日志全部写 stderr；事件至少含 `version` / `type`，提供 `stage` / `progress` 两类，`progress` 含 `frame`、`totalFrames`，`stage` 含当前阶段；三阶段边界固定；仅 Rendering 显示百分比；最终文本报告独立保留；服务端容忍非法、重复、乱序事件与进度中断 | ADR-0009 |
+| Q34 | 预览路径 | 共享 HUD 核心 + FFmpeg overlay 只对指定帧出 PNG；帧号 0 / totalFrames-1 / 中间均匀分布，总数不足不重复；每张记录 frameIndex 与实际 PTS / 时间点，抽帧定位与正式渲染使用同一帧定义，禁止近似 seek；只读已保存配置，数量不入配置；必须复用时间轴映射、TCX 插值、HUD 绘制、Alpha 与合成规则 | ADR-0007 |
+| Q35 | 预览产物与隔离 | `out/preview/<时间戳>/`、缩略图网格、可打开原图；轻量任务进统一状态区、单例保护、不支持暂停；失败不影响上次正式渲染报告与成片 | ADR-0007 |
+| Q36 | 淡入淡出计算 | 毫秒配置、默认 2000、线性 alpha、两端独立；锚定 HUD 有效区间起止；两端 alpha 相乘、未启用端系数 1；超过半区间截断并提示；区间外透明优先 | GLOSSARY / ADR-0009 / `shared/fade.js` |
+| Q37 | 建议偏移量 | `creation_time` 仅作建议依据、不代表绝对可信的拍摄时间；可解析 + 首点存在 + 差值绝对值 ≤ 视频时长才给建议；展示原始来源与时间、人工确认后才写入配置；否则只展示原始信息与不可信提示；微调单位 ms，负=视频早于记录、正=晚于；重新探测不覆盖已确认值 | GLOSSARY / `editor/serve.mjs`（`GET /api/asset/probe`）|
+| Q38 | 状态区 | 原渲染面板内扩展，当前任务 + 最近终态，无任务 ID/历史；服务端内存、重启清空；刷新 GET 恢复；多标签服务端为准；暂停/恢复/取消幂等 | ADR-0009 |
+| Q39 | 架构分层 | 保留「共享绘制模块 + 双端薄适配层」；渲染核心显式分为共享 HUD 渲染器（TCX 插值 / 时间轴映射 / HUD 绘制 / Alpha）、正式渲染适配器（完整帧流 → FFmpeg → MP4）、预览渲染适配器（指定帧 → FFmpeg → PNG）；两适配器共享全部业务规则 | ADR-0007 |
+
+### 复核意见处理（2026-11-28）
+
+- 可复现材料已归档到 `tests/spikes/pause/`（驱动 / 比对 / 进程状态脚本、进度注入补丁、配置副本、运行参数、素材 SHA-256、三份原始结果 JSON）；视频素材与 TCX 不入库，只记录哈希。无需重跑验证。
+- 文档总览已更新为 Q1–Q39 收敛、产品暂停实现待批准；标题与状态不再停留在 Q1–Q19。
+- Q33 由「纯 NDJSON 或固定前缀事件帧」二选一收敛为**纯 NDJSON**，普通日志走 stderr。
+- 明确底层 Spike 验证与产品暂停验收的边界；服务异常退出兜底机制列为产品实现前必须解决的问题（见 E、D 节）。
+
+### 最终验收清单（Q20–Q39）
+
+**A. 时间轴与对齐**
+- [x] `alignmentOffsetMs` 语义不变；`creation_time` 仅作建议依据、不代表绝对可信的拍摄时间。建议值仅在容器 `creation_time` 可解析、TCX 首点存在、时间差绝对值 ≤ 视频时长时生成；必须展示原始来源与时间，人工确认后才写入配置，否则只展示原始信息与不可信提示。
+- [x] 重新探测只更新建议值与原始信息，不覆盖已确认值；微调单位毫秒，负数表示视频早于运动记录、正数表示晚于。
+- [x] HUD 有效区间外每帧透明通道全为 0，首/尾对称；区间内沿用去重与线性插值；视频时长与画面不变。
+- [x] 覆盖区间外首帧、尾帧、边界帧，以及视频短于 / 长于运动记录的场景。
+
+**B. 淡入淡出**
+- [x] 毫秒配置、默认 2000、线性 alpha、两端独立开关；顺序固定为时间轴映射 → 有效区间判断 → 淡入淡出 alpha → HUD 合成；区间外透明优先。（#40 已实现，默认值与截断规则落在 `shared/fade.js`，`tests/fade.test.mjs`）
+- [x] 两端 alpha 系数相乘，未启用端为 1；覆盖短区间、两端同时启用、达到截断上限三类边界，超长时截断至半区间并提示。（#40：`tests/fade-render.test.mjs` 真实出片抽帧、`tests/fade-cli.test.mjs` 截断提示）
+
+**C. 抽帧预览**
+- [x] 共享 HUD 核心 + 预览适配器；只处理指定帧、不执行完整编码；不在 Node 重新实现视频解码与叠加。
+- [x] 帧号为 0、`totalFrames - 1` 与按视频时间均匀分布的中间帧；默认 7 张可调，总数不足不重复；每张记录 `frameIndex` 与实际 PTS / 时间点，抽帧定位与正式渲染使用同一帧定义，禁止近似 seek 代替指定帧。
+- [x] 只读取已保存 `project.json`，未保存改动时提示先保存；抽帧数量仅为本次请求参数，不写入配置。
+- [x] 产物落在 `out/preview/<时间戳>/`，渲染面板显示缩略图网格且可打开原图；预览失败不覆盖或清除上一次正式渲染报告与成片。
+- [x] 同一帧号的预览 PNG 与正式渲染结果按 ADR-0001 容差一致，不能只比对静态 HUD 图片。
+
+**D. 进度与任务状态**
+- [x] stdout 每行一个纯 NDJSON 事件（`version` / `type` 必填），普通日志全部写 stderr；不使用自定义前缀事件帧协议；至少 `stage` / `progress` 两类事件，`progress` 含 `frame`、`totalFrames`，`stage` 含当前阶段；最终文本报告独立保留。
+- [x] 阶段边界固定为 Preparing / Rendering / Finalizing；仅 Rendering 显示真实百分比，其余阶段只显示阶段名与耗时。
+- [x] 服务端正确处理非法、重复、乱序事件与进程异常退出、进度中断，不因解析异常改写任务状态。
+- [x] 状态区位于原渲染面板；只显示当前任务与最近终态；刷新通过 `GET /api/render` 恢复；多标签以服务端状态为准；暂停 / 恢复 / 取消幂等。
+- [x] 单例不排队，后到请求 409；服务重启后任务状态清空。
+- [x] Node 服务异常退出 / 崩溃（含 `SIGKILL`）时，不得依赖 `process.on('exit')` 兜底：必须有明确的进程组监管与落盘 PID/PGID 记录，确保 CLI / FFmpeg 进程组被终止、临时文件被清理；服务重启后能依据落盘记录识别并清理遗留产物，不得因内存状态丢失而遗留仍在运行的渲染进程。该兜底机制必须在产品实现前确定方案并实测验证。**2026-11-28 已定案并落地：ADR-0008 / `docs/service-supervision.md`。实现为 `spawn(detached)` + CLI `--supervised` 父进程存活看门狗（`cli/supervision.mjs`）+ `out/.render-state/runs/<runId>.json` 落盘 + 启动对账（`editor/render-reconcile.mjs`）；自动化证据：`tests/render-supervision.test.mjs`（记录先于 202、独立进程组）、`tests/service-reconcile.test.mjs`（对真实残留进程组按三重身份核对后整组 SIGKILL、确认消失才删临时文件，身份不符保留现场）、`tests/render-watchdog.test.mjs`（父进程退出后 CLI 与 FFmpeg 整组 5 s 内消失）；端到端服务强杀场景的复现材料见 `tests/spikes/service-exit/`。**
+
+**E. 暂停（验证门槛）**
+- [x] `docs/pause-validation.md` 的底层验证已完成并通过（`docs/pause-validation-report.md`，复现材料 `tests/spikes/pause/`）：进程组全员 STOP/RUN、3 次暂停恢复、901 帧无跳号重复、13 帧零差异。**这只证明底层方案可行；产品形态验证与实现见下一条与 ADR-0009。**
+- [x] 产品形态为 `editor/serve.mjs → detached CLI → FFmpeg`，实现阶段须另行验证：服务端保存的 PGID 正确；暂停 / 恢复接口操作同一进程组；多标签重复操作幂等；服务端状态只在信号确认成功后改变；暂停期间进度事件停止不被误判为任务失败。**2026-11-28 已完成产品形态门槛验证（`docs/pause-validation-product.md`，复现材料 `tests/spikes/pause-product/`）：服务端记录的 PGID 与 CLI pid 一致、FFmpeg 同组；3 次暂停（5 s / 0.5 s / 10 s）组内全员 STOP/RUN、冻结期间帧号与临时文件零推进、任务状态始终 `running`；恢复后成片与不暂停对照整文件同 SHA-256（300 帧、10 s、11 帧零差异）。接口已按 ADR-0009 实现：`tests/render-pause-control.test.mjs`（确认后才改状态、失败不改状态并回滚、并发只投递一次信号）、`tests/render-pause.test.mjs`（冻结期间帧号零前进且不被判失败、恢复接续、多次暂停恢复后成片与对照同 SHA-256）、`tests/editor-pause-browser.test.mjs`（按钮文案随服务端 `paused` 变化、暂停期间百分比冻结、恢复后成功）。**
+- [x] 实现为进程组整体挂起 / 恢复，暂停状态仅在服务端内存，界面不自行推断成功。已按 ADR-0009 实现：「确认组内全员 STOP / RUN 后才改 `paused`」（`editor/render-pause.mjs`、`tests/render-pause-control.test.mjs`），暂停中取消先 `SIGCONT` 再 `SIGTERM`（`tests/render-pause.test.mjs`、`tests/render-pause-control.test.mjs`）。
+- [x] 若改用协作式暂停，必须通过同等的「确认后不推进帧、不写成片、恢复后帧序列与成片一致」验证；否则本轮不提供暂停按钮。**不适用：进程组挂起方案已达标，本轮不使用协作式暂停（见 `docs/pause-validation-product.md` 判定表）。**
+
+**F. 取消与输出保护**
+- [x] 正式渲染写同文件系统临时文件，FFmpeg 正常退出、输出检查与报告生成全部通过后，原子重命名替换目标成片。
+- [x] 取消按 SIGTERM → 等待 → 超时 SIGKILL → 确认全部子进程退出 → 清理本次临时文件 → Canceled；清理失败时保留可诊断状态，不谎报取消完成；保留最后进度快照与日志。
+- [x] 已有成片在新成片成功前不被删除或覆盖；失败与取消均不破坏已有成片。
+
+**G. 架构与文档**
+- [x] ADR-0007 的三层落地；共享核心不依赖 FFmpeg、HTTP 或文件 IO；浏览器端继续遵守 ADR-0001。
+- [x] `GLOSSARY.md`、本文件、ADR-0006 修订 2、ADR-0007 与实现一致；Golden Image 回归不退化。

@@ -167,6 +167,20 @@ button.primary:hover { background: #2360a6; }
   color: #b7e4c7;
 }
 
+/* 渲染面板只展示总体进度与当前阶段两项；分项百分比留在机器可读通道。 */
+.render-progress {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #0b1119;
+}
+
+.render-progress[hidden] { display: none; }
+
 .message-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .message-list li {
   font-size: 12px;
@@ -183,6 +197,43 @@ button.primary:hover { background: #2360a6; }
   color: #ffc9c9;
 }
 .message-list .meta { display: block; color: var(--muted); font-size: 11px; margin-bottom: 2px; }
+
+/* 渲染 CLI 的中文纯文本报告：等宽、可滚动，长报告不撑破侧栏。 */
+.report {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #0b1119;
+  color: var(--muted);
+  font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 素材面板：目录项沿用既有列表观感，只补可选标记与越权错误态。 */
+#asset-dir-input { flex: 1; min-width: 0; }
+.asset-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.asset-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #0e1520;
+  font-size: 12px;
+}
+.asset-entry.dir { cursor: pointer; }
+.asset-entry.dir:hover { border-color: #3a4c68; }
+.asset-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-tag { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
+.asset-tag.selectable { color: #9bd8b4; }
+.asset-entry .asset-action { flex: 0 0 auto; padding: 2px 8px; font-size: 11px; }
+#asset-status.bad { color: #ffc9c9; }
 
 .stage {
   position: relative;
@@ -232,3 +283,98 @@ button.primary:hover { background: #2360a6; }
 
 .readout strong { color: var(--text); }
 .readout .overflow { color: #ff9b9b; }
+
+/* 建议偏移量面板（#41）：探测依据只读展示，微调与采用都需显式动作。 */
+.fade-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fade-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
+.fade-panel .hint { margin: 0; }
+
+.fade-panel input[type="number"] {
+  width: 96px;
+  font: inherit;
+  color: var(--text);
+  background: #0b1119;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.offset-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.offset-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
+.offset-panel .hint { margin: 0; }
+
+.offset-panel input[type="number"] {
+  width: 96px;
+  font: inherit;
+  color: var(--text);
+  background: #0b1119;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+#offset-suggestion { color: #ffd166; }
+#offset-reason { color: #ffc9c9; }
+
+/* 抽帧预览（#42）：轻量任务与正式渲染共用状态区，缩略图网格可点开原图。 */
+.preview-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preview-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
+.preview-panel .hint { margin: 0; }
+
+.preview-panel input[type="number"] {
+  width: 72px;
+  font: inherit;
+  color: var(--text);
+  background: #0b1119;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.preview-grid a {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.preview-grid img {
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #000;
+  image-rendering: auto;
+}

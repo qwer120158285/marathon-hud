@@ -10,7 +10,8 @@ import {
   EXIT_DATA_MISSING,
 } from '../cli/args.mjs';
 
-// 期望值来源：SPEC-v1 第 4 节 CLI 参数表。
+// 期望值来源：SPEC-v1 第 4 节 CLI 参数表；`--progress` 见规格 #30 §4.4；
+// `--supervised` 见 ADR-0008（受管启动：启动信号 + 父进程存活看门狗）。
 test('解析全部 CLI 参数', () => {
   const args = parseArgs([
     '--project', 'tests/fixtures/project.valid.json',
@@ -18,6 +19,8 @@ test('解析全部 CLI 参数', () => {
     '--out', 'out/final.mp4',
     '--dry-run',
     '--validate-only',
+    '--progress',
+    '--supervised',
   ]);
 
   assert.deepEqual(args, {
@@ -26,6 +29,8 @@ test('解析全部 CLI 参数', () => {
     out: 'out/final.mp4',
     dryRun: true,
     validateOnly: true,
+    progress: true,
+    supervised: true,
     help: false,
   });
 });
@@ -68,6 +73,23 @@ test('单目标预设出片不需要 --preset', () => {
   assert.deepEqual(
     planPresets({ targetPresets: ['bilibili-landscape'], presetId: undefined, mode: 'render' }),
     ['bilibili-landscape'],
+  );
+});
+
+// 期望值来源：spec #19「CLI 新增可选 --progress-file」；不传时字段不得出现，
+// 否则既有 deepEqual 契约（上一条用例）会被多出来的 undefined 键破坏。
+test('可选 --progress-file 解析为绝对语义的字符串，不传时不产生该字段', () => {
+  const withFlag = parseArgs(['--project', 'p.json', '--progress-file', 'out/progress.ndjson']);
+  assert.equal(withFlag.progressFile, 'out/progress.ndjson');
+
+  const withoutFlag = parseArgs(['--project', 'p.json']);
+  assert.equal('progressFile' in withoutFlag, false);
+});
+
+test('--progress-file 缺少取值时报用法错误', () => {
+  assert.throws(
+    () => parseArgs(['--progress-file', '--dry-run']),
+    /--progress-file 需要一个取值，例如 --progress-file <path>/,
   );
 });
 

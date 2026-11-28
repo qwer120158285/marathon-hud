@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { runCli, VALID_PROJECT_PATH, brokenProject } from './helpers/cli.mjs';
+import { runCli, VALID_PROJECT_PATH, brokenProject, readValidProject } from './helpers/cli.mjs';
+import { loadSchema, validateProject } from '../cli/project.mjs';
 
 // 验收项 1：合法 project.json 经 --validate-only 通过，报告覆盖全部目标预设，退出码 0。
 test('合法 project.json 校验通过，报告覆盖两个目标预设', () => {
@@ -155,4 +156,68 @@ test('未知字段时退出码 2 并指出字段名', () => {
 
   assert.equal(code, 2);
   assert.match(stderr, /layout\.components\[0\]\.marginPx 是未知字段/);
+});
+
+// spec #19 C2：crf / preset 是可选编码配置；x264 与 x265 的合法 preset 都走同一份词表。
+test('output.crf 与 output.preset 合法时通过校验（H.264 / H.265 预设）', () => {
+  const h264 = readValidProject();
+  h264.output.crf = 23;
+  h264.output.preset = 'slow';
+  assert.deepEqual(validateProject(h264, loadSchema()), []);
+
+  const h265 = readValidProject();
+  h265.output.codec = 'libx265';
+  h265.output.crf = 28;
+  h265.output.preset = 'slower';
+  assert.deepEqual(validateProject(h265, loadSchema()), []);
+});
+
+// spec #19 C2：crf 必须是编码器合法范围内的整数（H.264 / H.265 均为 0–51）。
+test('output.crf 非整数或超范围时退出码 2', () => {
+  const fractional = brokenProject((project) => {
+    project.output.crf = 19.5;
+  });
+  const fractionalResult = runCli(['--project', fractional, '--validate-only']);
+  assert.equal(fractionalResult.code, 2);
+  assert.match(fractionalResult.stderr, /output\.crf 必须是整数，实际为 19\.5/);
+
+  const tooHigh = brokenProject((project) => {
+    project.output.crf = 52;
+  });
+  const tooHighResult = runCli(['--project', tooHigh, '--validate-only']);
+  assert.equal(tooHighResult.code, 2);
+  assert.match(tooHighResult.stderr, /output\.crf 不能大于 51，实际为 52/);
+
+  const negative = brokenProject((project) => {
+    project.output.crf = -1;
+  });
+  const negativeResult = runCli(['--project', negative, '--validate-only']);
+  assert.equal(negativeResult.code, 2);
+  assert.match(negativeResult.stderr, /output\.crf 不能小于 0，实际为 -1/);
+});
+
+// spec #19 C2：preset 只接受 FFmpeg 的合法速度档，拼错必须报错而不是透传给 FFmpeg。
+test('output.preset 非法时退出码 2 并列出可用档位', () => {
+  const file = brokenProject((project) => {
+    project.output.preset = 'insane';
+  });
+
+  const { code, stderr } = runCli(['--project', file, '--validate-only']);
+
+  assert.equal(code, 2);
+  assert.match(stderr, /output\.preset 必须是 .*medium.* 之一，实际为 "insane"/);
+});
+
+// spec #19 C2：暂不开放码率，也不引入 quality 间接层，二者都不是合法字段。
+test('output 不接受 bitrate / quality 间接字段', () => {
+  const file = brokenProject((project) => {
+    project.output.bitrate = '8M';
+    project.output.quality = 'high';
+  });
+
+  const { code, stderr } = runCli(['--project', file, '--validate-only']);
+
+  assert.equal(code, 2);
+  assert.match(stderr, /output\.bitrate 是未知字段/);
+  assert.match(stderr, /output\.quality 是未知字段/);
 });

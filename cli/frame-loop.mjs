@@ -1,17 +1,16 @@
 /**
  * 帧循环（SPEC-v1 第 5 节）。
  *
- * 每帧：帧号 → 运动时刻（`n / fps + alignmentOffsetMs / 1000`）→ 插值取指标 →
- * `drawFrame` 画到复用画布 → 取出 RGBA → 交给 sink。帧号是唯一时钟，
- * 渲染快慢不改变运动数据时间（ADR 0006）。
+ * 帧号 → 时间轴映射 → HUD 有效区间判断 → 淡入淡出 alpha → 合成，全部由共享核心
+ * `core/hud-core.mjs` 完成（ADR-0007）；这里只负责枚举帧号、取 RGBA、处理 sink 背压。
+ * 帧号是唯一时钟，渲染快慢不改变运动数据时间（ADR 0006）。
  *
  * 进程内只持有 1–2 帧：动画帧画布复用同一张，取出的 RGBA 交给 sink 后即不再持有，
  * 不把帧存进数组。完整渲染时 sink 就是 `cli/ffmpeg.mjs` 的 FFmpeg stdin 包装：
  * 背压挂在 `write` 的返回值上，`drain()` 会和 FFmpeg 的退出竞争，进程死掉就立刻中止。
  */
 import { createCanvas } from './adapter.mjs';
-import { drawFrame } from '../shared/hud.js';
-import { motionAtFrame } from '../data/interpolate.mjs';
+import { createHudRenderer } from '../core/hud-core.mjs';
 
 /** HUD 帧尺寸与画布预设不一致（ADR 0003：拒绝导出）。 */
 export class FrameSizeError extends Error {
@@ -75,7 +74,9 @@ export function createCountingSink() {
  *   motion: object, preset: object, fps: number, alignmentOffsetMs?: number,
  *   totalFrames: number, static: object,
  *   sink: { write(buffer: Buffer): boolean | void | Promise<unknown>, drain?(): Promise<unknown> },
+ *   renderer?: object,          // 已构造的共享核心渲染器；缺省时用 static 现建一个
  *   createFrameCanvas?: (size: { width: number, height: number }) => { canvas: object, ctx: object },
+ *   onFrame?: (frame: number, totalFrames: number) => void,  // 每帧交给 sink 之后回调（进度上报）
  * }} options
  * @returns {Promise<{ frames: number, bytesPerFrame: number, bytesWritten: number, width: number, height: number }>}
  */
@@ -87,16 +88,29 @@ export async function runFrameLoop({
   totalFrames,
   static: staticLayer,
   sink,
+  renderer = null,
   createFrameCanvas = createCanvas,
+  onFrame = null,
 }) {
   if (!Number.isInteger(totalFrames) || totalFrames <= 0) {
     throw new RangeError(`总帧数必须是正整数，实际为 ${totalFrames}`);
   }
-  if (staticLayer === undefined || staticLayer === null) {
+  const hasStatic = staticLayer !== undefined && staticLayer !== null;
+  if (!hasStatic && renderer === null) {
     throw new Error('runFrameLoop 需要 prepareStatic 返回的静态层（static 缺失）');
   }
 
-  const { canvas, ctx } = createFrameCanvas({ width: preset.width, height: preset.height });
+  // 共享核心负责时间轴映射、有效区间、alpha 与合成；已构造好的渲染器直接复用
+  // （cli/render.mjs 在 prepareExport 里构造，避免静态层被画两遍）。
+  const hud = renderer ?? createHudRenderer({
+    preset,
+    motion,
+    fps,
+    alignmentOffsetMs,
+    staticLayer,
+    createCanvas: createFrameCanvas,
+  });
+  const { canvas } = hud;
   if (canvas.width !== preset.width || canvas.height !== preset.height) {
     throw new FrameSizeError(
       `HUD 帧尺寸 ${canvas.width}×${canvas.height}，期望 ${preset.width}×${preset.height}（画布预设 ${preset.id}）`,
@@ -107,11 +121,10 @@ export async function runFrameLoop({
   let bytesWritten = 0;
 
   for (let frame = 0; frame < totalFrames; frame += 1) {
-    const { metrics } = motionAtFrame(motion, frame, { fps, alignmentOffsetMs });
-    drawFrame(ctx, { preset, metrics, static: staticLayer });
+    const rendered = hud.renderFrame(frame);
 
     // 直通 RGBA，长度 = W×H×4。交出后不再被帧循环持有。
-    const buffer = readFrameRgba(canvas);
+    const buffer = readFrameRgba(rendered.canvas);
 
     // 每帧都核对画布实际尺寸与字节数：复用画布被换尺寸、适配层返回别的像素格式，
     // 都会让管道错位；在这里拦下比让 FFmpeg 收错帧更容易定位。
@@ -139,6 +152,9 @@ export async function runFrameLoop({
     }
 
     bytesWritten += buffer.length;
+
+    // 进度只在帧真正进了 sink（含背压等待）之后才报：提前报会让消费者以为这一帧已经产出。
+    if (onFrame !== null) onFrame(frame, totalFrames);
   }
 
   return { frames: totalFrames, bytesPerFrame, bytesWritten, width: preset.width, height: preset.height };

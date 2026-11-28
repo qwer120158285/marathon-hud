@@ -26,11 +26,20 @@ const VALUE_FLAGS = new Map([
   ['--preset', 'preset'],
   ['--out', 'out'],
   ['--at-frame', 'atFrame'],
+  // 文件快照型进度通道（spec #19 遗留，供外部工具轮询）；编辑器用的是 stdout 事件流。
+  ['--progress-file', 'progressFile'],
+  // 抽帧预览（#42）：数量只作本次请求参数，不写进配置；目录相对 project.json 所在目录解析。
+  ['--preview-frames', 'previewFrames'],
+  ['--preview-dir', 'previewDir'],
 ]);
 
 const BOOLEAN_FLAGS = new Map([
   ['--validate-only', 'validateOnly'],
   ['--dry-run', 'dryRun'],
+  ['--progress', 'progress'],
+  ['--preview', 'preview'],
+  // 受管启动（编辑器服务专用）：等 stdin 的一行启动信号，再启用父进程存活看门狗（ADR-0008）。
+  ['--supervised', 'supervised'],
   ['-h', 'help'],
   ['--help', 'help'],
 ]);
@@ -50,10 +59,14 @@ export const WEATHER_VALUE_FLAGS = Object.freeze({
  * 解析命令行参数。
  * @param {string[]} argv 不含 node 与脚本路径的参数数组
  * @returns {{ project?: string, preset?: string, out?: string, atFrame?: number,
- *             dryRun: boolean, validateOnly: boolean, help: boolean }}
+ *             progressFile?: string, previewFrames?: number, previewDir?: string,
+ *             dryRun: boolean, validateOnly: boolean, progress: boolean,
+ *             preview: boolean, supervised: boolean, help: boolean }}
  */
 export function parseArgs(argv) {
-  const args = { dryRun: false, validateOnly: false, help: false };
+  const args = {
+    dryRun: false, validateOnly: false, progress: false, supervised: false, help: false,
+  };
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -76,6 +89,12 @@ export function parseArgs(argv) {
           throw new UsageError(`--at-frame 需要非负整数，实际为 "${value}"（第 n 帧，从 0 开始）`);
         }
         args.atFrame = frame;
+      } else if (valueKey === 'previewFrames') {
+        const count = Number(value);
+        if (!Number.isInteger(count) || count < 1) {
+          throw new UsageError(`--preview-frames 需要正整数，实际为 "${value}"（本次抽帧数量）`);
+        }
+        args.previewFrames = count;
       } else {
         args[valueKey] = value;
       }
