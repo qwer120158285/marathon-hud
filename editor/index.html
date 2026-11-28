@@ -126,6 +126,20 @@
       </div>
       <ul id="render-errors" class="message-list error"></ul>
       <pre id="render-report" class="report" hidden></pre>
+
+      <div class="preview-panel" id="preview-panel">
+        <h3>抽帧预览</h3>
+        <div class="row">
+          <label class="hint" for="preview-frames">张数</label>
+          <input id="preview-frames" type="number" min="1" step="1" value="7" aria-label="抽帧数量">
+          <button id="preview-start" type="button">抽帧预览</button>
+        </div>
+        <p class="hint">默认 7 张：首帧、尾帧与中间五张；数量只作本次请求参数，不写入工程。</p>
+        <p class="hint" id="preview-hint"></p>
+        <p class="hint" id="preview-status">尚未预览</p>
+        <ul id="preview-errors" class="message-list error"></ul>
+        <div id="preview-grid" class="preview-grid"></div>
+      </div>
     </section>
   </aside>
 

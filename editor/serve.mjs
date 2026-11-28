@@ -19,6 +19,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
 import { probeVideoDetails } from '../cli/ffprobe.mjs';
 import { tempOutputPath, discardTempOutput } from '../cli/output-file.mjs';
+import {
+  DEFAULT_PREVIEW_FRAMES,
+  previewTimestamp,
+} from '../cli/preview-naming.mjs';
 import { readTcx } from '../data/tcx.mjs';
 import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
@@ -642,6 +646,19 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   /** 当前任务的进程组控制面（只有在跑的任务才有）；取消、收尾与记录落定都用它。 */
   let renderRun = null;
 
+  /**
+   * 抽帧预览任务（#42）：轻量、无暂停、不落监管记录。
+   * 与正式渲染共用同一个「同时只跑一个」的槽位；预览失败不碰 renderTask。
+   */
+  let previewTask = null;
+
+  /** 当前在跑的任务（渲染或预览）：单例互斥只认这一个判断。 */
+  function runningTask() {
+    if (renderTask !== null && renderTask.status === 'running') return renderTask;
+    if (previewTask !== null && previewTask.status === 'running') return previewTask;
+    return null;
+  }
+
   /** 本服务实例的启动时刻：写进监管记录，用于识别「已死的上一代服务」留下的记录。 */
   const serviceStartedAt = new Date().toISOString();
 
@@ -670,6 +687,269 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   /** GET /api/render：没有任务时明确返回 null；任务字段以服务端内存为唯一事实来源。 */
   function handleGetRender({ sendJson }) {
     sendJson(200, { ok: true, task: renderTask });
+  }
+
+  /** GET /api/preview：当前 / 最近一次预览任务；没有则 task:null（与 /api/render 同形状）。 */
+  function handleGetPreview({ sendJson }) {
+    sendJson(200, { ok: true, task: previewTask });
+  }
+
+  /** 预览图的可读 URL：仍走路径守卫，只允许读取仓库根内的 PNG。 */
+  function previewImageUrl(absolutePngPath) {
+    const relative = path.relative(absoluteRoot, absolutePngPath).split(path.sep).join('/');
+    return `/api/preview/image?path=${encodeURIComponent(relative)}`;
+  }
+
+  /**
+   * 启动抽帧预览 CLI：进度协议、受管启动与渲染一致，但不写监管记录、不占临时成片。
+   *
+   * 预览没有暂停 / 取消：它以 `--supervised` 随服务进程组存活，服务被强杀时由 CLI 的
+   * 父进程看门狗整组退出；正常结束时只保留产物目录与 manifest。
+   */
+  function launchPreview(task, absoluteProjectPath, absolutePreviewDir) {
+    const child = spawn(process.execPath, [
+      RENDER_CLI,
+      '--progress',
+      '--supervised',
+      '--preview',
+      '--project', absoluteProjectPath,
+      '--preset', task.preset,
+      '--preview-frames', String(task.frames),
+      '--preview-dir', absolutePreviewDir,
+    ], {
+      shell: false, cwd: REPO_ROOT, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const pid = child.pid;
+    if (!Number.isInteger(pid) || pid <= 0) {
+      throw new Error('预览 CLI 启动失败：没有拿到进程 pid');
+    }
+    task.pgid = pid;
+
+    child.stdin.on('error', () => { /* CLI 退出后写管道失败属正常收尾 */ });
+    child.stdin.end('\n');
+
+    let stdoutBuffer = '';
+    let stderr = '';
+    let settled = false;
+
+    function applyLine(line) {
+      const next = applyProgressLine(task, line);
+      task.stage = next.stage;
+      task.progress = next.progress;
+      task.report = next.report;
+    }
+
+    child.stdout.on('data', (chunk) => {
+      stdoutBuffer += chunk;
+      let newline = stdoutBuffer.indexOf('\n');
+      while (newline >= 0) {
+        applyLine(stdoutBuffer.slice(0, newline));
+        stdoutBuffer = stdoutBuffer.slice(newline + 1);
+        newline = stdoutBuffer.indexOf('\n');
+      }
+    });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+
+    /** 成功时把 manifest 读成任务快照：帧号、时间点与可读 URL 都由产物决定。 */
+    function attachManifest() {
+      const manifest = JSON.parse(
+        readFileSync(path.join(absolutePreviewDir, 'manifest.json'), 'utf8'),
+      );
+      task.manifest = manifest;
+      task.dir = path.relative(absoluteRoot, absolutePreviewDir).split(path.sep).join('/');
+      task.images = manifest.frames.map((frame) => ({
+        ...frame,
+        url: previewImageUrl(frame.path),
+      }));
+    }
+
+    function settle(exitCode, fallbackError, signal = null) {
+      if (settled) return;
+      settled = true;
+
+      // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则模块会忽略。
+      if (stdoutBuffer.trim() !== '') applyLine(stdoutBuffer);
+
+      task.exitCode = exitCode;
+      task.finishedAt = new Date().toISOString();
+      task.logs = stderr.trim().slice(-STDERR_TAIL_CHARS);
+
+      if (exitCode === 0) {
+        try {
+          attachManifest();
+          task.progress = settleProgress(task, 'success').progress;
+          task.status = 'success';
+        } catch (error) {
+          task.progress = settleProgress(task, 'failure').progress;
+          task.status = 'failure';
+          task.error = `预览完成但产物读取失败：${error.message}`;
+        }
+        return;
+      }
+
+      task.progress = settleProgress(task, 'failure').progress;
+      task.report = [task.report, stderr.trim()].filter(Boolean).join('\n');
+      task.status = 'failure';
+      task.error = fallbackError || stderr.trim() || `预览 CLI 以退出码 ${exitCode} 结束`;
+    }
+
+    child.on('error', (error) => {
+      settle(null, `预览 CLI 启动失败：${error.message}`);
+    });
+    child.on('close', (code, signal) => {
+      settle(code, '', signal);
+    });
+  }
+
+  /**
+   * POST /api/preview：`{project, preset?, frames?}`。
+   *
+   * 忙检查与原子占用必须 FIRST（与 /api/render 同一套单例）：渲染在跑、预览在跑都 409，
+   * 不排队。占用之后的校验失败会归还槽位，上一次正式渲染任务与报告完全不受影响。
+   */
+  async function handlePostPreview(payload, { sendJson, sendErrors }) {
+    let body;
+    try {
+      body = JSON.parse(payload);
+    } catch (error) {
+      sendErrors(422, undefined, [`请求体不是合法 JSON：${error.message}`]);
+      return;
+    }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      sendErrors(422, undefined, ['请求体必须是 JSON 对象']);
+      return;
+    }
+
+    // 与渲染共用启动对账：上一代服务留下的进程组不能和本次预览抢同一个工程目录。
+    await ensureReconciled();
+
+    const running = runningTask();
+    if (running !== null) {
+      sendJson(409, {
+        ok: false,
+        errors: ['已有渲染或预览任务正在运行，请等待当前任务结束后再启动'],
+        task: running,
+      });
+      return;
+    }
+
+    const previousTask = previewTask;
+    const task = { status: 'running' };
+    previewTask = task;
+    const reject = (status, requestedPath, errors) => {
+      previewTask = previousTask;
+      sendErrors(status, requestedPath, errors);
+    };
+
+    try {
+      const resolved = resolveProjectPath(absoluteRoot, body.project ?? null);
+      if (!resolved.ok) {
+        reject(resolved.status, body.project, [resolved.message]);
+        return;
+      }
+      if (!existsSync(resolved.absolutePath) || !statSync(resolved.absolutePath).isFile()) {
+        reject(404, resolved.relativePath, [`文件不存在：${resolved.relativePath}`]);
+        return;
+      }
+      let project;
+      try {
+        project = JSON.parse(readFileSync(resolved.absolutePath, 'utf8'));
+      } catch (error) {
+        reject(422, resolved.relativePath, [`project.json 不是合法 JSON：${error.message}`]);
+        return;
+      }
+
+      const targets = Array.isArray(project.targetPresets) ? project.targetPresets : [];
+      let preset = typeof body.preset === 'string' ? body.preset.trim() : '';
+      if (preset === '') {
+        if (targets.length !== 1) {
+          reject(422, resolved.relativePath, [
+            `项目有 ${targets.length} 个目标预设，预览时必须指定 preset：${targets.join('、') || '（空）'}`,
+          ]);
+          return;
+        }
+        [preset] = targets;
+      }
+      if (!targets.includes(preset)) {
+        reject(422, resolved.relativePath, [
+          `目标预设 ${JSON.stringify(preset)} 不属于项目的目标预设集合：${targets.join('、') || '（空）'}`,
+        ]);
+        return;
+      }
+
+      const frames = body.frames === undefined ? DEFAULT_PREVIEW_FRAMES : Number(body.frames);
+      if (!Number.isInteger(frames) || frames < 1) {
+        reject(422, resolved.relativePath, [
+          `抽帧数量必须是正整数，实际为 ${JSON.stringify(body.frames)}`,
+        ]);
+        return;
+      }
+
+      // 产物目录固定按 project.json 所在目录解析；仍要求最终落在服务根内。
+      const previewDir = path.join(
+        path.dirname(resolved.absolutePath), 'out/preview', previewTimestamp(),
+      );
+      if (!isInsideRoots([absoluteRoot], previewDir)) {
+        reject(403, resolved.relativePath, ['预览目录越界：解析后不在仓库目录内']);
+        return;
+      }
+      const realCheck = checkRealAncestor(absoluteRoot, previewDir);
+      if (!realCheck.ok) {
+        reject(403, resolved.relativePath, [`预览目录校验失败：${realCheck.message}`]);
+        return;
+      }
+
+      const snapshot = createProgressSnapshot();
+      Object.assign(task, {
+        project: resolved.relativePath,
+        preset,
+        frames,
+        dir: path.relative(absoluteRoot, previewDir).split(path.sep).join('/'),
+        startedAt: new Date().toISOString(),
+        finishedAt: undefined,
+        exitCode: undefined,
+        stage: snapshot.stage,
+        progress: snapshot.progress,
+        report: snapshot.report,
+        manifest: null,
+        images: [],
+      });
+
+      try {
+        launchPreview(task, resolved.absolutePath, previewDir);
+      } catch (error) {
+        previewTask = previousTask;
+        throw error;
+      }
+      sendJson(202, { ok: true, task: { ...task } });
+    } catch (error) {
+      previewTask = previousTask;
+      throw error;
+    }
+  }
+
+  /** GET /api/preview/image?path=<相对仓库根>：受路径守卫的 PNG 读取端点。 */
+  function handlePreviewImage(requestedPath, response, sendErrors) {
+    const guard = createPathGuard([absoluteRoot]);
+    const resolved = guard.resolve(requestedPath);
+    if (!resolved.ok) {
+      sendErrors(resolved.status, requestedPath ?? undefined, [resolved.message]);
+      return;
+    }
+    if (path.extname(resolved.absolutePath).toLowerCase() !== '.png') {
+      sendErrors(400, requestedPath, ['预览图只允许 PNG 文件']);
+      return;
+    }
+    if (!existsSync(resolved.absolutePath) || !statSync(resolved.absolutePath).isFile()) {
+      sendErrors(404, requestedPath, [`文件不存在：${resolved.relativePath}`]);
+      return;
+    }
+    response.writeHead(200, {
+      'content-type': 'image/png',
+      'cache-control': 'no-store',
+    });
+    createReadStream(resolved.absolutePath).pipe(response);
   }
 
   /**
@@ -982,12 +1262,13 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     // 开一个新渲染只会让两份临时文件互相踩（ADR-0008）。对账幂等，这里只会真正执行一次。
     await ensureReconciled();
 
-    // 已有 running 任务：直接 409 并带回当前任务；校验非法与否都不重要。
-    if (renderTask !== null && renderTask.status === 'running') {
+    // 已有 running 任务（渲染或预览）：直接 409 并带回当前任务；校验非法与否都不重要。
+    const running = runningTask();
+    if (running !== null) {
       sendJson(409, {
         ok: false,
-        errors: ['已有渲染任务正在运行，请等待当前任务结束后再启动'],
-        task: renderTask,
+        errors: ['已有渲染或预览任务正在运行，请等待当前任务结束后再启动'],
+        task: running,
       });
       return;
     }
@@ -1107,6 +1388,35 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
           assetRoots, realRoots, absoluteRoot,
           url.searchParams.get('path'), url.searchParams.get('project'), responder,
         );
+        return;
+      }
+
+      if (url.pathname === '/api/preview/image') {
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET`]);
+          return;
+        }
+        handlePreviewImage(url.searchParams.get('path'), response, sendErrors);
+        return;
+      }
+
+      if (url.pathname === '/api/preview') {
+        if (request.method === 'GET') {
+          handleGetPreview(responder);
+          return;
+        }
+        if (request.method === 'POST') {
+          let payload;
+          try {
+            payload = await readBody(request);
+          } catch (error) {
+            sendErrors(413, undefined, [error.message]);
+            return;
+          }
+          await handlePostPreview(payload, responder);
+          return;
+        }
+        sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET / POST`]);
         return;
       }
 
