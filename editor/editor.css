@@ -317,3 +317,50 @@ button.primary:hover { background: #2360a6; }
 
 #offset-suggestion { color: #ffd166; }
 #offset-reason { color: #ffc9c9; }
+
+/* 抽帧预览（#42）：轻量任务与正式渲染共用状态区，缩略图网格可点开原图。 */
+.preview-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preview-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
+.preview-panel .hint { margin: 0; }
+
+.preview-panel input[type="number"] {
+  width: 72px;
+  font: inherit;
+  color: var(--text);
+  background: #0b1119;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.preview-grid a {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.preview-grid img {
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #000;
+  image-rendering: auto;
+}
