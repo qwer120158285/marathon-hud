@@ -45,3 +45,48 @@
 
 `metrics` 只描述当前时刻；`activity` 是整场活动的数据（`readTcx` 的形状：`samples` / `kmMarkers` /
 `totalDistanceM`），路线轨迹与总距离从这里取。两者分开，避免把整条轨迹塞进每一帧的指标里。
+
+## 唯一计算顺序与核心 / 适配器职责（ADR-0007）
+
+正式渲染与浏览器预览都必须经过同一个共享 HUD 核心 `core/hud-core.mjs`。该核心位于
+`shared/` 之上（它可以 import `data/interpolate.mjs`），但依然只使用纯模块、由适配层注入
+`createCanvas`，不碰 `node:*`、FFmpeg、HTTP 或文件 IO。
+
+固定顺序只有一处定义：
+
+```
+帧号 → 时间轴映射（frameTimeMs / motionAt） → HUD 有效区间判断
+     → 淡入淡出 alpha → HUD 合成（drawFrame）
+```
+
+### `createHudRenderer` 的职责
+
+| 输入 | 说明 |
+| --- | --- |
+| `preset` / `components` | 画布预设与布局 |
+| `motion` / `fps` / `alignmentOffsetMs` | 有时间轴时按帧号取运动指标 |
+| `metrics` | 没有时间轴的浏览器预览用的静态层参考帧 |
+| `activity` / `weatherSnapshot` / `timezone` | 静态覆盖数据 |
+| `fade` | 淡入淡出参数，未传时恒等（alpha 恒 1） |
+| `createCanvas` | 适配层注入的画布工厂 |
+
+核心在构造时预绘一次静态层，之后复用同一张输出画布，对外提供两个方法：
+
+- `renderFrame(frame)`：按上面的固定顺序返回 `{ frame, timeMs, metrics, active, alpha, canvas }`；
+  CLI 帧循环只用它，不再自己算时间轴或调用 `drawFrame`。
+- `renderMetrics(metrics)`：只做「合成一帧 HUD」，不经过帧号映射；浏览器编辑器没有播放时间轴，
+  用它把当前示意指标画出来。`renderFrame` 内部复用它，所以绘制规则与 alpha 合成只有一处实现。
+
+alpha 规则：区间外输出全透明帧（`clearRect` 后不画）；`alpha === 1` 直接画到复用画布；
+`0 < alpha < 1` 先画到内部分层画布，再用 `globalAlpha` 整体合成到输出画布——不把 `globalAlpha`
+加在每次 draw 上，否则文字与底板会叠加两次 alpha。本票（#31）区间与 alpha 恒等，#39 / #40 接入时
+只改核心，不改适配器。
+
+### 适配器职责
+
+- **CLI**：`cli/frame-loop.mjs` 枚举帧号、向核心取 RGBA、处理 sink 背压；`cli/render.mjs`
+  构造核心，静态层由核心内部 `prepareStatic` 完成。
+- **浏览器**：`editor/editor.js` 用同一个 `createHudRenderer` 的 `renderMetrics` 生成预览帧；
+  `editor/preview.js` 仍只提供 `createCanvas` / `registerFonts`，不出现坐标或排版计算。
+- 任何适配器都不得重新实现时间轴映射、区间判断、alpha 或绘制规则。
+

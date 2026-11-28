@@ -37,7 +37,7 @@ import {
 export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 /** 允许静态访问的目录前缀；其余路径一律 404，避免把 TCX / 视频等大文件暴露出去。 */
-const STATIC_PREFIXES = ['/editor/', '/shared/', '/data/', '/tests/fixtures/'];
+const STATIC_PREFIXES = ['/editor/', '/core/', '/shared/', '/data/', '/tests/fixtures/'];
 
 /** 默认页面。 */
 const INDEX_PATH = '/editor/index.html';

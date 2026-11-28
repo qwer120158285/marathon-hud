@@ -4,12 +4,12 @@
  * 两条硬边界（本票验收项）：
  * 1. 几何计算全部调用 shared/ 的纯函数与 editor/layout-edit.js 的薄组合层，
  *    本文件不重算格边长、安全区、锚点或联合校验；
- * 2. 预览就是 shared/hud.js 的 drawFrame 输出，编辑器只在其上叠加网格、组件轮廓等编辑辅助线。
+ * 2. 预览就是共享 HUD 核心（core/hud-core.mjs）的 renderMetrics 输出，编辑器只在其上叠加网格、组件轮廓等编辑辅助线。
  *
  * 依据 ADR 0006：原生 HTML/CSS/JS，零构建、不引框架。
  */
 import { BUILTIN_PRESETS, BUILTIN_PRESET_IDS, resolvePreset } from '../shared/presets.js';
-import { drawFrame, prepareStatic } from '../shared/hud.js';
+import { createHudRenderer } from '../core/hud-core.mjs';
 import { describeOverflow, resolveComponentRect, safeAreaOverflow } from '../shared/layout.js';
 import { formatNumber } from '../shared/format.js';
 import { assetExtension, classifyAsset } from '../shared/asset-types.js';
@@ -105,7 +105,7 @@ const state = {
   selectionId: null,
   /** 拖动 / Resize 的临时状态；提交前不改布局。 */
   drag: null,
-  previewLayer: null,
+  previewRenderer: null,
   previewError: null,
   scale: 1,
   dirty: false,
@@ -267,13 +267,17 @@ async function saveProject() {
 // 渲染：预览 → 网格 → 组件轮廓 → 把手
 // ---------------------------------------------------------------------------
 
-/** 预绘静态层；布局、预设或示例数据变化时重建。 */
+/**
+ * 重建共享 HUD 渲染器；布局、预设或示例数据变化时重建。
+ *
+ * 编辑器没有播放时间轴，核心只用 `renderMetrics` 合成当前示意指标这一帧；
+ * 静态层仍由核心内部预绘，浏览器适配层只提供 createCanvas（ADR-0001 / ADR-0007）。
+ */
 function rebuildPreview() {
   if (state.project === null || state.preset === null) return;
 
   try {
-    const layer = createCanvas({ width: state.preset.width, height: state.preset.height });
-    state.previewLayer = prepareStatic(layer.ctx, {
+    state.previewRenderer = createHudRenderer({
       preset: state.preset,
       components: components(),
       metrics: state.metrics ?? {},
@@ -281,10 +285,11 @@ function rebuildPreview() {
       // 天气是静态覆盖：快照与时区都来自工程配置，编辑器不取数。
       weatherSnapshot: state.project.weatherSnapshot,
       timezone: state.project.timezone,
+      createCanvas,
     });
     state.previewError = null;
   } catch (error) {
-    state.previewLayer = null;
+    state.previewRenderer = null;
     state.previewError = error.message;
   }
 }
@@ -308,20 +313,22 @@ function applyScale() {
   ui.wrap.style.height = `${cssHeight}px`;
 }
 
-/** 主绘制：先 drawFrame（共享绘制模块），再叠加编辑辅助线。 */
+/** 主绘制：先由共享核心合成 HUD 帧，再叠加编辑辅助线。 */
 function draw() {
   if (state.project === null || state.preset === null) return;
 
   const ctx = ui.canvas.getContext('2d');
   ctx.clearRect(0, 0, state.preset.width, state.preset.height);
 
-  if (state.previewLayer !== null) {
-    drawFrame(ctx, { preset: state.preset, metrics: state.metrics ?? {}, static: state.previewLayer });
+  if (state.previewRenderer !== null) {
+    // 核心只画到自己的复用画布；编辑器把它整张贴到预览画布上，再画辅助线。
+    const hud = state.previewRenderer.renderMetrics(state.metrics ?? {});
+    ctx.drawImage(hud.canvas, 0, 0);
   } else {
     drawPreviewFallback(ctx);
   }
 
-  if (state.pixelProbePending && state.previewLayer !== null) {
+  if (state.pixelProbePending && state.previewRenderer !== null) {
     probeRenderedPixels(ctx);
     state.pixelProbePending = false;
   }
