@@ -1,0 +1,316 @@
+{
+  "control": {
+    "file": "/tmp/mh-pause-product-final-control/out/control.mp4",
+    "sha256": "2fefef7b1cee5862a2b36f1c40d986206486edd7c9ba87b0e9b05da3f2ed7ea0",
+    "probe": {
+      "stream": {
+        "codec_name": "h264",
+        "width": 1080,
+        "height": 1920,
+        "sample_aspect_ratio": "1:1",
+        "display_aspect_ratio": "9:16",
+        "pix_fmt": "yuv420p",
+        "r_frame_rate": "30/1",
+        "avg_frame_rate": "30/1",
+        "duration": "10.000000",
+        "nb_frames": "300"
+      },
+      "format": {
+        "duration": "10.000000",
+        "size": "8980189"
+      }
+    }
+  },
+  "paused": {
+    "file": "/tmp/mh-pause-product-final-paused/out/paused.mp4",
+    "sha256": "2fefef7b1cee5862a2b36f1c40d986206486edd7c9ba87b0e9b05da3f2ed7ea0",
+    "probe": {
+      "stream": {
+        "codec_name": "h264",
+        "width": 1080,
+        "height": 1920,
+        "sample_aspect_ratio": "1:1",
+        "display_aspect_ratio": "9:16",
+        "pix_fmt": "yuv420p",
+        "r_frame_rate": "30/1",
+        "avg_frame_rate": "30/1",
+        "duration": "10.000000",
+        "nb_frames": "300"
+      },
+      "format": {
+        "duration": "10.000000",
+        "size": "8980189"
+      }
+    }
+  },
+  "sampleFrames": [
+    0,
+    99,
+    100,
+    101,
+    149,
+    150,
+    151,
+    249,
+    250,
+    251,
+    299
+  ],
+  "extractedCounts": {
+    "control": 11,
+    "paused": 11
+  },
+  "metadata": {
+    "sameCodec": true,
+    "sameSize": true,
+    "sameFrameCount": true,
+    "sameDuration": true,
+    "sameFileSize": true,
+    "identicalFile": true
+  },
+  "frameComparisons": [
+    {
+      "frame": 0,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": null,
+        "bboxDeltaPx": null,
+        "outlinePx": null,
+        "inkDelta": 1,
+        "correlation": 0,
+        "profileL1": 1,
+        "coarseRatio": 0.028268551236749116
+      },
+      "pixelPassing": true
+    },
+    {
+      "frame": 99,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": 0,
+        "bboxDeltaPx": 0,
+        "outlinePx": 0,
+        "inkDelta": 0,
+        "correlation": 0,
+        "profileL1": 0,
+        "coarseRatio": 0
+      },
+      "pixelPassing": true
+    },
+    {
+      "frame": 100,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": null,
+        "bboxDeltaPx": null,
+        "outlinePx": null,
+        "inkDelta": 1,
+        "correlation": 0,
+        "profileL1": 1,
+        "coarseRatio": 0.028268551236749116
+      },
+      "pixelPassing": true
+    },
+    {
+      "frame": 101,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": null,
+        "bboxDeltaPx": null,
+        "outlinePx": null,
+        "inkDelta": 1,
+        "correlation": 0,
+        "profileL1": 1,
+        "coarseRatio": 0.028268551236749116
+      },
+      "pixelPassing": true
+    },
+    {
+      "frame": 149,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": null,
+        "bboxDeltaPx": null,
+        "outlinePx": null,
+        "inkDelta": 1,
+        "correlation": 0,
+        "profileL1": 1,
+        "coarseRatio": 0.028268551236749116
+      },
+      "pixelPassing": true
+    },
+    {
+      "frame": 150,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": null,
+        "bboxDeltaPx": null,
+        "outlinePx": null,
+        "inkDelta": 1,
+        "correlation": 0,
+        "profileL1": 1,
+        "coarseRatio": 0.028268551236749116
+      },
+      "pixelPassing": true
+    },
+    {
+      "frame": 151,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": null,
+        "bboxDeltaPx": null,
+        "outlinePx": null,
+        "inkDelta": 1,
+        "correlation": 0,
+        "profileL1": 1,
+        "coarseRatio": 0.028268551236749116
+      },
+      "pixelPassing": true
+    },
+    {
+      "frame": 249,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": null,
+        "bboxDeltaPx": null,
+        "outlinePx": null,
+        "inkDelta": 1,
+        "correlation": 0,
+        "profileL1": 1,
+        "coarseRatio": 0.028268551236749116
+      },
+      "pixelPassing": true
+    },
+    {
+      "frame": 250,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": null,
+        "bboxDeltaPx": null,
+        "outlinePx": null,
+        "inkDelta": 1,
+        "correlation": 0,
+        "profileL1": 1,
+        "coarseRatio": 0.028268551236749116
+      },
+      "pixelPassing": true
+    },
+    {
+      "frame": 251,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": null,
+        "bboxDeltaPx": null,
+        "outlinePx": null,
+        "inkDelta": 1,
+        "correlation": 0,
+        "profileL1": 1,
+        "coarseRatio": 0.028268551236749116
+      },
+      "pixelPassing": true
+    },
+    {
+      "frame": 299,
+      "raw": {
+        "maxChannelDiff": 0,
+        "differingPixels": 0,
+        "ratio": 0
+      },
+      "fullRatio": 0,
+      "criticalRatio": 0,
+      "textChecksReferenceOnly": {
+        "regions": 19,
+        "centroidPx": null,
+        "bboxDeltaPx": null,
+        "outlinePx": null,
+        "inkDelta": 1,
+        "correlation": 0,
+        "profileL1": 1,
+        "coarseRatio": 0.028268551236749116
+      },
+      "pixelPassing": true
+    }
+  ],
+  "maxFullRatio": 0,
+  "maxCriticalRatio": 0,
+  "maxChannelDiff": 0,
+  "allFramesPixelPassing": true,
+  "thresholds": {
+    "FULL_MAX_DIFF_RATIO": 0.01,
+    "CRITICAL_MAX_DIFF_RATIO": 0.002,
+    "MAX_CHANNEL_DELTA": 8
+  },
+  "reportsEqualAfterNormalize": true,
+  "controlReport": "校验通过：/tmp/mh-pause-product-final-control/project.json\n\n画布预设  douyin-portrait（抖音竖屏）\n  画布尺寸      1080 × 1920\n  源视频        /tmp/mh-pause-product-final-control/source.mp4\n  视频规格      1080×1920，SAR 1:1，DAR 9:16，旋转 0°，时长 10.000 s\n  帧率          30 fps（固定），对齐偏移 0 ms\n  淡入淡出      淡入 未启用，淡出 未启用（区间内 alpha 恒 1）\n\n成片  /tmp/mh-pause-product-final-control/out/control.mp4\n  宽高          1080 × 1920\n  帧率          30 fps\n  帧数          300（= round(10 × 30)）\n  合成          overlay 0:0，源视频构图未被 scale / crop / pad 改动\n  RGBA 管道     300 帧，2488320000 字节（= 8294400 × 300）",
+  "pausedReport": "校验通过：/tmp/mh-pause-product-final-paused/project.json\n\n画布预设  douyin-portrait（抖音竖屏）\n  画布尺寸      1080 × 1920\n  源视频        /tmp/mh-pause-product-final-paused/source.mp4\n  视频规格      1080×1920，SAR 1:1，DAR 9:16，旋转 0°，时长 10.000 s\n  帧率          30 fps（固定），对齐偏移 0 ms\n  淡入淡出      淡入 未启用，淡出 未启用（区间内 alpha 恒 1）\n\n成片  /tmp/mh-pause-product-final-paused/out/paused.mp4\n  宽高          1080 × 1920\n  帧率          30 fps\n  帧数          300（= round(10 × 30)）\n  合成          overlay 0:0，源视频构图未被 scale / crop / pad 改动\n  RGBA 管道     300 帧，2488320000 字节（= 8294400 × 300）"
+}
