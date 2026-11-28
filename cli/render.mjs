@@ -26,6 +26,13 @@ import { createCountingSink, runFrameLoop } from './frame-loop.mjs';
 import { createProgressEmitter, emitReport } from './progress.mjs';
 import { buildFfmpegArgs, outputFormatOf, startFfmpeg, FfmpegError } from './ffmpeg.mjs';
 import {
+  DEFAULT_PREVIEW_FRAMES,
+  renderPreviewFrames,
+  resolvePreviewDir,
+  selectPreviewFrames,
+  writePreviewManifest,
+} from './preview.mjs';
+import {
   commitRenderedOutput,
   discardTempOutput,
   OutputCheckError,
@@ -52,6 +59,14 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
   --dry-run          执行到导出前全量校验为止（含 ffprobe 尺寸比对），再跑完整帧循环、
                      把每帧 RGBA 写进计数 sink；不启动 FFmpeg
   --out <path>       覆盖 output.path（相对当前目录；未指定时用 project.json 里的相对路径）
+  --preview          抽帧预览（#42）：只对指定帧调用同一共享核心与同一 FFmpeg 合成规则，
+                     输出合成后的 PNG；不写正式成片、不产生临时成片、不触发原子替换。
+                     与 --out / --dry-run / --validate-only / --at-frame 互斥。
+  --preview-frames <n>  本次抽帧数量，默认 ${DEFAULT_PREVIEW_FRAMES}（正整数，只作本次请求参数，不写入配置）。
+                     首帧与尾帧必选，中间按视频时间均匀分布；总帧数不足时不重复。
+  --preview-dir <path>  预览产物目录，相对 project.json 所在目录解析；
+                     默认 out/preview/<UTC 时间戳>/。产物为 frame-<6 位补零>.png 与 manifest.json。
+                     预览发 --progress 时只发 stage / report，不发逐帧 progress（预览图不是视频帧进度）。
   --progress         stdout 改发纯 NDJSON 进度事件（每行一个 JSON，普通日志仍走 stderr）：
                      {"version":1,"type":"stage","stage":"preparing"|"rendering"|"finalizing","at":<ms>}
                      {"version":1,"type":"progress","frame":<0 起>,"totalFrames":<n>}
@@ -275,6 +290,103 @@ async function prepareExport({ args, loaded, progress }) {
     renderer,
     fadeSummary: formatFadeSummary(renderer.resolvedFade),
   };
+}
+
+/** 抽帧预览报告：产物目录 + 每张图的帧号与视频时间点（可照着核对）。 */
+function formatPreviewReport({
+  projectPath, preset, videoPath, video, fps, alignmentOffsetMs, fadeSummary,
+  totalFrames, previewDir, frames,
+}) {
+  const title = preset.displayName === undefined
+    ? `画布预设  ${preset.id}`
+    : `画布预设  ${preset.id}（${preset.displayName}）`;
+
+  return [
+    `预览完成：${projectPath}`,
+    '',
+    title,
+    `  画布尺寸      ${preset.width} × ${preset.height}`,
+    `  源视频        ${videoPath}`,
+    `  ${formatVideoSpec(video)}`,
+    `  帧率          ${formatNumber(fps)} fps（固定），对齐偏移 ${formatNumber(alignmentOffsetMs)} ms`,
+    `  淡入淡出      ${fadeSummary}`,
+    '',
+    `预览目录  ${previewDir}`,
+    `  总帧数        ${totalFrames}`,
+    `  预览帧        ${frames.length} 张`,
+    ...frames.map((entry) => `  ${path.basename(entry.path)}  帧号 ${entry.frameIndex}，`
+      + `时间点 ${entry.timeSec.toFixed(3)} s`),
+    '只合成指定帧，未启动完整视频编码；上一次正式成片未改动。',
+  ].join('\n');
+}
+
+/** 抽帧预览：校验 → 指定帧号 → 共享核心出 HUD → FFmpeg 单帧合成 PNG → manifest。 */
+async function previewFrames({ args, loaded, progress }) {
+  const prepared = await prepareExport({ args, loaded, progress });
+  if (prepared.exitCode !== undefined) return prepared.exitCode;
+
+  const {
+    projectPath, validation, preset, fps, alignmentOffsetMs, totalFrames, renderer, fadeSummary,
+  } = prepared;
+
+  const frames = selectPreviewFrames({
+    totalFrames,
+    count: args.previewFrames ?? DEFAULT_PREVIEW_FRAMES,
+  });
+  const previewDir = resolvePreviewDir({
+    projectDir: loaded.dir,
+    requested: args.previewDir,
+  });
+
+  // 预览也按三阶段报事件；但没有逐帧 progress——预览图数量与视频帧号不是一回事，
+  // 发 progress 会让服务端把「第 3 张预览图」误读成「视频第 3 帧」。
+  progress.stage('rendering');
+
+  let entries;
+  try {
+    entries = await renderPreviewFrames({
+      renderer,
+      videoPath: validation.videoPath,
+      fps,
+      width: preset.width,
+      height: preset.height,
+      frames,
+      dir: previewDir,
+      onFrame: (frame, done, total) => {
+        process.stderr.write(`预览：${done}/${total}（帧号 ${frame}）\n`);
+      },
+    });
+  } catch (error) {
+    for (const message of String(error.message).split('\n')) {
+      process.stderr.write(`错误：${message}\n`);
+    }
+    return EXIT_FFMPEG_ERROR;
+  }
+
+  progress.stage('finalizing');
+
+  writePreviewManifest({
+    dir: previewDir,
+    project: projectPath,
+    preset: preset.id,
+    fps,
+    totalFrames,
+    frames: entries,
+  });
+
+  emitReport(progress, formatPreviewReport({
+    projectPath,
+    preset,
+    videoPath: validation.videoPath,
+    video: validation.video,
+    fps,
+    alignmentOffsetMs,
+    fadeSummary,
+    totalFrames,
+    previewDir,
+    frames: entries,
+  }));
+  return EXIT_SUCCESS;
 }
 
 /**
@@ -608,6 +720,20 @@ async function main(argv) {
     return EXIT_CONFIG_ERROR;
   }
 
+  // 抽帧预览不写正式成片，与 --out 天然互斥；其它只读模式也不与预览叠加，避免一份请求两套语义。
+  if (args.preview && args.out !== undefined) {
+    process.stderr.write('错误：--preview 与 --out 不能同时使用（预览产物写到 --preview-dir）\n');
+    return EXIT_CONFIG_ERROR;
+  }
+  if (args.preview && (args.dryRun || args.validateOnly || args.atFrame !== undefined)) {
+    process.stderr.write('错误：--preview 不能与 --dry-run / --validate-only / --at-frame 同时使用\n');
+    return EXIT_CONFIG_ERROR;
+  }
+  if (!args.preview && (args.previewFrames !== undefined || args.previewDir !== undefined)) {
+    process.stderr.write('错误：--preview-frames 与 --preview-dir 只能与 --preview 一起使用\n');
+    return EXIT_CONFIG_ERROR;
+  }
+
   // 进度协议在参数解析之后才建立：解析阶段的用法错误走 stderr + 退出码 2，stdout 保持为空。
   const progress = createProgressEmitter({ enabled: args.progress === true });
 
@@ -627,6 +753,10 @@ async function main(argv) {
   }
 
   try {
+    if (args.preview) {
+      return await previewFrames({ args, loaded, progress });
+    }
+
     if (args.dryRun) {
       return await dryRun({ args, loaded, progress });
     }
