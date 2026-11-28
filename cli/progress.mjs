@@ -8,13 +8,13 @@
  * - 失败时不发 `report` 事件：错误全文只走 stderr，退出码不变。这样 stdout 里永远不会出现
  *   半条 JSON，也不会有第二处错误文本需要跟 stderr 对齐。
  * - 普通日志与提示本来就写 stderr，本模块只负责 stdout 上的事件，不接管任何提示。
+ * - 版本号与阶段枚举来自 `shared/progress-protocol.js`，不要在两端各写一份。
  */
 
-/** 协议版本；事件结构有不兼容变更时递增。 */
-export const PROGRESS_VERSION = 1;
+import { PROGRESS_VERSION } from '../shared/progress-protocol.js';
 
-/** 三阶段的固定顺序与边界（准备 / 渲染 / 收尾）。 */
-export const PROGRESS_STAGES = Object.freeze(['preparing', 'rendering', 'finalizing']);
+// 版本号与阶段枚举只有一处定义（shared/progress-protocol.js），发射端与消费端共用。
+export { PROGRESS_VERSION };
 
 /**
  * 建一个进度发射器。

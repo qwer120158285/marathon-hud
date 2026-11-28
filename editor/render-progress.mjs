@@ -1,7 +1,8 @@
 /**
  * 渲染进度事件消费者（#35）：把 CLI 的 NDJSON 单行解析成任务状态快照。
  *
- * 协议定义在 `cli/progress.mjs` 与 `docs/adr/0009-render-task-control.md`：
+ * 协议定义在 `shared/progress-protocol.js`（版本与阶段枚举）与
+ * `docs/adr/0009-render-task-control.md`：
  * stdout 每行一个纯 JSON 事件，事件之间没有顺序保证之外的承诺。本模块刻意做成纯函数：
  * 一行进、一份新快照出，便于单元测试，也让服务端只负责拼接行与落定终态。
  *
@@ -12,11 +13,10 @@
  *   只有任务成功落定后才由 `settleProgress` 置 100（准备 / 收尾不靠阶段编造百分比）。
  */
 
-/** 协议版本；与 `cli/progress.mjs` 的 PROGRESS_VERSION 对齐。 */
-export const PROGRESS_VERSION = 1;
+import { PROGRESS_VERSION, RENDER_STAGES } from '../shared/progress-protocol.js';
 
-/** 三阶段的固定顺序（准备 / 渲染 / 收尾）；阶段只允许前进。 */
-export const RENDER_STAGES = Object.freeze(['preparing', 'rendering', 'finalizing']);
+// 版本号与阶段枚举与发射端同源（shared/progress-protocol.js），这里不再另写一份。
+export { PROGRESS_VERSION, RENDER_STAGES };
 
 /** 渲染阶段百分比上限：成片检查与落定完成前，哪怕帧已画完也只到 99。 */
 const RENDERING_PERCENT_CAP = 99;

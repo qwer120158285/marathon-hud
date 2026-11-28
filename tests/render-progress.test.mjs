@@ -10,10 +10,21 @@ import assert from 'node:assert/strict';
 import {
   applyProgressLine,
   createProgressSnapshot,
+  PROGRESS_VERSION,
+  RENDER_STAGES,
   settleProgress,
 } from '../editor/render-progress.mjs';
+import { PROGRESS_VERSION as CLI_PROGRESS_VERSION } from '../cli/progress.mjs';
 
 const event = (value) => JSON.stringify(value);
+
+// 协议版本与阶段枚举只有一处定义：发射端与消费端必须拿到同一份共享常量。
+test('版本号与阶段枚举在发射端与消费端同源（shared/progress-protocol.js）', () => {
+  assert.equal(PROGRESS_VERSION, 1, '协议版本变化必须同步升级 shared/progress-protocol.js');
+  assert.equal(CLI_PROGRESS_VERSION, PROGRESS_VERSION, '发射端与消费端版本号不得分叉');
+  assert.deepEqual([...RENDER_STAGES], ['preparing', 'rendering', 'finalizing'], '阶段枚举与顺序固定');
+  assert.ok(Object.isFrozen(RENDER_STAGES), '阶段枚举必须冻结，防止消费端就地改写');
+});
 
 test('正常序列：阶段推进、逐帧百分比封顶 99、报告独立保留、成功终态才到 100', () => {
   let snapshot = createProgressSnapshot();
