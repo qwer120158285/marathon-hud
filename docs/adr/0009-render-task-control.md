@@ -70,6 +70,18 @@ running --(用户取消)--> running（已记 cancelRequestedAt，仍在跑）
 
 落盘记录与任务状态的对应关系：`canceled → aborted`、清理失败 → `cleanup-failed`、正常完成 → `finished`、其他失败 → `failed`。记录文件保留在 `out/.render-state/runs/`，供事后核对进程组与临时文件名。
 
+## 抽帧预览任务（#42）
+
+抽帧预览是正式渲染之外的另一种轻量任务：只对用户指定的帧调用同一共享 HUD 核心，再走同一 FFmpeg 合成规则输出 PNG；不写正式成片、不产生临时成片、不触发原子替换。它与正式渲染共用「同一时刻只跑一个任务」的槽位，但任务快照、产物与失败互不影响。
+
+- **接口**：`POST /api/preview`（`{project, preset?, frames?}`）返回 `202 {ok:true, task}`；`GET /api/preview` 返回当前 / 最近一次预览任务，无任务时 `task:null`。`preset` 缺省用工程 `targetPresets` 的唯一项，多项时必须指定；`frames` 缺省 7，必须是正整数。
+- **单例互斥**：渲染在跑时 `POST /api/preview` 返回 409；预览在跑时新的预览或 `POST /api/render` 也返回 409。不排队；忙检查与占用发生在解析请求体之后、任何校验之前，校验被拒会归还槽位。
+- **帧号定义**：首帧 `0` 与尾帧 `totalFrames-1` 必选，中间按视频时间均匀分布；总数不足时不重复。定位与正式渲染使用同一帧定义——`[0:v]fps=<fps>` 之后按 `select=eq(n\,<frame>)` 取帧，禁止 `-ss` 近似 seek。每帧单独调用一次 FFmpeg，只处理指定帧，不做完整编码。
+- **产物**：默认目录 `out/preview/<UTC 时间戳>/`（相对 `project.json` 所在目录），每帧一张 `frame-<6 位补零>.png`，外加 `manifest.json`：`{version, generatedAt, project, preset, fps, totalFrames, frames:[{frameIndex,timeSec,path}]}`，`timeSec = frameIndex / fps`。图片由受路径守卫的 `GET /api/preview/image?path=<相对仓库根>` 读取，不把仓库根变成静态可读目录。
+- **无暂停 / 取消**：预览只处理少量指定帧，不提供暂停或取消入口；它以 `--supervised` 随服务进程组存活，服务被强杀时由 CLI 的父进程看门狗整组退出。
+- **失败隔离**：预览任务只写自己的 `previewTask` 快照。预览失败不会覆盖、清空或改动 `GET /api/render` 的最近一次正式任务报告与成片；正式渲染的临时成片 / 原子替换记录也完全不受预览影响（预览不写监管记录）。
+- **只读已保存配置**：预览只读 `project.json`；抽帧数量只作本次请求参数，不写入配置。编辑器在 `state.dirty` 时禁用触发并提示先保存。
+
 ## 受管启动（进程组前提）
 
 服务以 `spawn(process.execPath, [cli/render.mjs, '--progress', '--supervised', …], { detached: true, shell: false })` 启动 CLI：CLI 自建进程组（`pid === pgid`），FFmpeg 继承同组。`--supervised` 做两件事：先等 stdin 的一行启动信号（服务写完监管记录才放行，因此「记录先于第一帧」是硬保证；服务在放行前死掉时 stdin EOF，CLI 什么都不做就退出），随后每 200 ms 检查父进程存活，父进程消失即 `SIGKILL` 整组。不传 `--supervised` 时 CLI 行为与以前完全一致。

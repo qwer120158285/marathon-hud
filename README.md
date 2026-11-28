@@ -98,6 +98,11 @@ npm run editor          # 默认 http://127.0.0.1:8000/
   `SIGTERM`，3 s 内没退出再 `SIGKILL`，**确认整组退出并删掉本次临时成片之后**才显示「已取消」；
   期间状态区显示「取消中」，重复点击幂等、不会重复发信号。取消不清进度快照与日志，也**绝不动已有成片**；
   临时文件删不掉时任务进失败并写明原因与路径，不谎报取消完成。
+- **抽帧预览**：渲染面板里的「抽帧预览」默认 7 张（首帧、尾帧与中间五张，数量可调），
+  只读已保存的 `project.json`；有未保存改动时按钮禁用并提示先保存。预览只处理指定帧，
+  复用与正式渲染完全相同的 HUD 核心与 FFmpeg 合成规则，产物落在 `out/preview/<UTC 时间戳>/`，
+  面板显示缩略图网格、可点开原图。预览与正式渲染共用单例：一方在跑时另一方 409；
+  预览不支持暂停，失败也不会覆盖上一次正式渲染的报告与成片。
 
 素材画幅是否匹配仍由渲染 CLI 的 ffprobe 校验链负责；画幅不符时拒绝导出，缩放 / 裁剪 / 填充需在素材
 准备阶段自行完成（见「准备素材」）。
@@ -193,6 +198,20 @@ node cli/render.mjs --project project.json --preset douyin-portrait --out out/po
 并在父进程消失时 `SIGKILL` 自己所在的整个进程组（连 FFmpeg）。服务在写完 `out/.render-state/runs/<runId>.json`
 监管记录之后才发启动信号，因此「记录先于第一帧」；服务在放行前崩溃时 stdin 直接 EOF，CLI 什么都不做就退出。
 不传这个开关时 CLI 行为与以前完全一致（人在终端里跑不会因为关掉终端而被整组杀）。
+
+### 8. 抽帧预览（PNG，不写正式成片）
+
+```bash
+node cli/render.mjs --project project.json --preset douyin-portrait --preview --preview-frames 7
+```
+
+- `--preview` 与 `--out` 互斥：预览只读 `project.json`，不写正式成片、不产生临时成片、不触发原子替换。
+- 默认 7 张：首帧、尾帧与中间五张按视频时间均匀分布；总帧数不足时不重复。数量只作本次请求参数，不写入配置。
+- 每帧都调用与正式渲染相同的共享 HUD 核心；定位用 `[0:v]fps=<fps>` 后的 `select=eq(n\,<frame>)`，
+  禁止 `-ss` 近似 seek。每帧单独一次 FFmpeg，只处理指定帧，不做完整编码。
+- 产物：`out/preview/<UTC 时间戳>/frame-<6 位补零>.png` 与 `manifest.json`
+  （每张记录 `frameIndex` 与 `timeSec = frameIndex / fps`）。`--preview-dir` 可覆盖目录，相对项目配置所在目录解析。
+- `--progress` 下预览只发 `stage` / `report`，**不发**逐帧 `progress`：预览图数量不是视频帧进度。
 
 ## 退出码
 
