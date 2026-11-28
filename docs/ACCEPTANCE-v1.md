@@ -264,8 +264,9 @@ npm run accept:video                          # 两段真实素材的完整链�
 ## 9. 编辑器轻量工作流验收（素材面板与渲染面板）
 
 对应 #12 的浏览器轻量工作流，作为 ADR 0006 修订 1 的逐项核对。证据全部来自进程内启动的本地 HTTP 服务与
-Chrome headless 自动断言；只记录已实现的行为——本版不提供实时预览、百分比进度与素材预处理
-（画幅不符仍由现有 ffprobe 校验链拒绝导出）。
+Chrome headless 自动断言；只记录已实现的行为——本版不提供实时预览与素材预处理
+（画幅不符仍由现有 ffprobe 校验链拒绝导出）。渲染面板的阶段与真实进度见 #35 / ADR-0009，
+本节的「三态」描述指任务终态，不排除进行中的阶段与百分比进度。
 
 **怎么验证**
 
@@ -286,9 +287,12 @@ npm test              # 全量回归（本票不改测试，基线 314 通过）
   距离 / 采样点 / Lap；`relativePath` 以项目配置所在目录为基准（授权根在仓库外时可含 `..`）；写回经现有
   `PUT /api/project` 落盘、通过 CLI Schema 校验，探测失败保留原配置。
   覆盖：`tests/asset-probe.test.mjs`、`tests/asset-probe-tcx.test.mjs`、`tests/editor-browser.test.mjs`。
-- [x] **三态渲染任务与最终 CLI 报告**：`POST /api/render` 立即 202 → `running`，进程结束后转 `success` /
-  `failure`，带回退出码与 stdout 报告、失败时附错误文本；CLI 以参数数组、`shell: false` 启动，两个输出流
-  持续 drain。覆盖：`tests/render-task.test.mjs`、`tests/editor-browser.test.mjs`。
+- [x] **渲染任务状态区（阶段 + 真实进度 + 终态报告）**：`POST /api/render` 立即 202 → `running`，
+  返回 `stage`（准备 / 渲染 / 收尾）与 `progress`（帧号、总帧数、服务端算的百分比）；渲染阶段百分比
+  单调不减且封顶 99，成功落定后才到 100，准备与收尾不显示伪造百分比。进程结束后转 `success` /
+  `failure`，带回退出码、报告与失败时的错误文本；CLI 以参数数组、`shell: false` 启动，
+  stdout 按行消费 NDJSON 进度事件，两个输出流持续 drain。覆盖：`tests/render-progress.test.mjs`、
+  `tests/render-task.test.mjs`、`tests/editor-browser.test.mjs`。
 - [x] **刷新页面仍可查任务**：`GET /api/render` 从服务进程内存返回当前或最近任务；重复 GET 不清空报告。
   覆盖：`tests/render-task.test.mjs`（成功用例里重复 GET 比对报告）、`tests/editor-browser.test.mjs`（轮询
   持续查询任务状态）。
