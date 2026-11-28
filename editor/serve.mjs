@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
 import { probeVideoDetails } from '../cli/ffprobe.mjs';
-import { tempOutputPath } from '../cli/output-file.mjs';
+import { tempOutputPath, discardTempOutput } from '../cli/output-file.mjs';
 import { readTcx } from '../data/tcx.mjs';
 import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
@@ -46,6 +46,7 @@ import {
   writeRunRecord,
 } from './render-runs.mjs';
 import { reconcileRuns } from './render-reconcile.mjs';
+import { signalGroup, sleep, waitGroupGone } from './proc-inspect.mjs';
 
 /** 仓库根目录（文档根）。 */
 export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -61,6 +62,16 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 /** 任务快照里保留的 stderr 尾部长度：够看清「为什么停的」，又不会把整段日志塞进 HTTP 响应。 */
 const STDERR_TAIL_CHARS = 4000;
+
+/**
+ * 取消的信号时序（ADR-0009 取消一节 / docs/service-supervision.md §4）：
+ * SIGTERM 整组 → 等 3 s → SIGKILL 整组 → 再等 2 s → 确认消失才删临时文件。
+ */
+const CANCEL_TERM_WAIT_MS = 3000;
+const CANCEL_KILL_WAIT_MS = 2000;
+
+/** 进程组消失后等 CLI 的 close 事件（拿退出码与日志）的兜底上限。 */
+const CANCEL_CLOSE_WAIT_MS = 2000;
 
 /** 渲染 CLI 只有这一份实现；与注入的文档根无关，始终指向仓库里的 cli/render.mjs。 */
 const RENDER_CLI = path.join(REPO_ROOT, 'cli/render.mjs');
@@ -830,6 +841,112 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   }
 
   /**
+   * 取消一个正在跑的渲染（后台执行，HTTP 只返回当前快照）。
+   *
+   * 顺序是硬要求：`SIGTERM` 整组（给 CLI 落取消状态的机会）→ 等 ≤ 3 s → 仍未消失则 `SIGKILL`
+   * 整组 → 再等 ≤ 2 s → **确认整组消失** → 删本次临时成片 → 才把任务置 `canceled`。
+   * 任一步没达成都不进 `canceled`：清理失败进 `failure` 并写明原因，进程杀不掉也进 `failure`，
+   * 都不删临时文件、不谎报取消完成（ADR-0009、Q32）。
+   */
+  async function finishCancel(run) {
+    const { task, pgid } = run;
+
+    const term = signalGroup(pgid, 'SIGTERM');
+    let clearedMs = term.alreadyGone === true ? 0 : await waitGroupGone(pgid, CANCEL_TERM_WAIT_MS);
+    let forcedKill = false;
+    if (clearedMs === null) {
+      forcedKill = true;
+      signalGroup(pgid, 'SIGKILL');
+      clearedMs = await waitGroupGone(pgid, CANCEL_KILL_WAIT_MS);
+    }
+
+    // 整组消失后 close 一般紧随其后；给 2 s 兜底，避免状态永远卡在 running。
+    if (!run.settled) await Promise.race([run.closed, sleep(CANCEL_CLOSE_WAIT_MS)]);
+
+    const settleFacts = {
+      finishedAt: task.finishedAt ?? new Date().toISOString(),
+      exit: { code: task.exitCode ?? null, signal: forcedKill ? 'SIGKILL' : 'SIGTERM' },
+      cancel: {
+        requestedAt: task.cancelRequestedAt,
+        termSent: term.ok,
+        alreadyGone: term.alreadyGone === true,
+        forcedKill,
+        forcedKillWaitMs: CANCEL_KILL_WAIT_MS,
+        clearedAfterMs: clearedMs,
+      },
+    };
+
+    if (clearedMs === null) {
+      task.status = 'failure';
+      task.finishedAt = settleFacts.finishedAt;
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = `取消失败：渲染进程组 ${pgid} 在 SIGTERM（${CANCEL_TERM_WAIT_MS} ms）与 `
+        + `SIGKILL（${CANCEL_KILL_WAIT_MS} ms）之后仍未退出，临时产物未清理，需人工处理：${run.tempPath}`;
+      run.writeRunPhase('cleanup-failed', settleFacts);
+      return;
+    }
+
+    // 只删本次临时成片：与目标成片同路径时 `discardTempOutput` 会拒绝，绝不误删已有成片。
+    const cleanup = discardTempOutput({ tempPath: run.tempPath, outputPath: task.out });
+    if (cleanup.error !== null) {
+      task.status = 'failure';
+      task.finishedAt = settleFacts.finishedAt;
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = `渲染进程已终止，但临时产物清理失败：${cleanup.error.message}（${run.tempPath}）`;
+      run.writeRunPhase('cleanup-failed', {
+        ...settleFacts,
+        cleanup: { removed: false, reason: cleanup.error.message, path: run.tempPath },
+      });
+      return;
+    }
+
+    task.status = 'canceled';
+    task.canceledAt = new Date().toISOString();
+    task.finishedAt = settleFacts.finishedAt;
+    // 取消不是成功：百分比保持取消那一刻的值（绝不补到 100）。
+    task.progress = settleProgress(task, 'failure').progress;
+    task.lastProgress = task.lastProgress ?? { ...task.progress };
+    run.writeRunPhase('aborted', {
+      ...settleFacts,
+      canceledAt: task.canceledAt,
+      cleanup: { removed: cleanup.removed, path: run.tempPath },
+    });
+  }
+
+  /**
+   * POST /api/render/cancel：无请求体。
+   *
+   * 幂等是这一层的全部难点：没任务 / 已终态 / 已在取消中，都只返回当前快照，
+   * **不投递任何信号、不推进状态**。真正的终止在后台按 `finishCancel` 的顺序执行。
+   */
+  function handlePostRenderCancel({ sendJson }) {
+    const task = renderTask;
+    if (task === null || task.status !== 'running' || task.cancelRequestedAt !== undefined) {
+      sendJson(200, { ok: true, task });
+      return;
+    }
+
+    task.cancelRequestedAt = new Date().toISOString();
+    const run = renderRun;
+    if (run === null || run.task !== task) {
+      // 理论不可达：running 却没握住进程组句柄。绝不谎报取消，直接给可诊断的失败。
+      task.status = 'failure';
+      task.finishedAt = new Date().toISOString();
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = '取消失败：找不到当前任务的进程组记录，请人工检查是否仍有渲染进程在写文件';
+      sendJson(200, { ok: true, task });
+      return;
+    }
+
+    run.cancelPromise = finishCancel(run).catch((error) => {
+      task.status = 'failure';
+      task.finishedAt = task.finishedAt ?? new Date().toISOString();
+      task.error = `取消失败：${error.message}`;
+    });
+    sendJson(200, { ok: true, task });
+  }
+
+  /**
    * POST /api/render：忙检查与原子占用必须 FIRST——在 JSON 解析后、任何校验之前。
    * 校验拒绝时归还占用并恢复原有任务（上一次的报告不能被清掉）。
    */
@@ -975,6 +1092,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
           assetRoots, realRoots, absoluteRoot,
           url.searchParams.get('path'), url.searchParams.get('project'), responder,
         );
+        return;
+      }
+
+      if (url.pathname === '/api/render/cancel') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        handlePostRenderCancel(responder);
         return;
       }
 
