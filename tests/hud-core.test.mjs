@@ -183,6 +183,69 @@ test('适配器契约文档写明唯一计算顺序与核心 / 适配器职责',
   assert.match(doc, /renderMetrics/);
 });
 
+// HUD 有效区间（#39）：由运动记录首末采样点界定，区间外输出全透明帧、首末点边界对称。
+// 期望值来源：GLOSSARY「HUD 有效区间」——仅区间内的帧绘制 HUD；
+// 运动时刻 = frame / fps × 1000 + alignmentOffsetMs（ADR 0006），首末采样点本身仍在区间内。
+test('区间外帧全透明、首末采样点对称落在区间内', () => {
+  const preset = resolvePreset('douyin-portrait');
+  const motion = buildMotion([
+    { tMs: 1000, speedMps: 4, heartRateBpm: 140, cadenceSpm: 180, altitudeM: 20, powerWatts: null, lat: null, lon: null, distanceM: 0 },
+    { tMs: 1500, speedMps: 4, heartRateBpm: 150, cadenceSpm: 170, altitudeM: 20, powerWatts: null, lat: null, lon: null, distanceM: 4 },
+    { tMs: 2000, speedMps: 4, heartRateBpm: 160, cadenceSpm: 160, altitudeM: 20, powerWatts: null, lat: null, lon: null, distanceM: 8 },
+  ], { kmMarkers: [] });
+
+  const renderer = createHudRenderer({
+    preset,
+    components: [metricsComponent()],
+    motion,
+    fps: 10,
+    alignmentOffsetMs: 0,
+    createCanvas,
+  });
+  assert.deepEqual(renderer.interval, { startMs: 1000, endMs: 2000 }, '区间应由首末采样点界定');
+
+  // 区间外：alpha 全为 0，且输出画布真的全透明（不是「画了但看不见」）。
+  for (const frame of [0, 5, 9, 21, 30]) {
+    const result = renderer.renderFrame(frame);
+    assert.equal(result.active, false, `第 ${frame} 帧（t=${result.timeMs}）应在区间外`);
+    assert.equal(result.alpha, 0, `第 ${frame} 帧 alpha 应为 0`);
+    const data = Buffer.from(result.canvas.data());
+    assert.ok(data.every((byte) => byte === 0), `第 ${frame} 帧画布必须全 0（RGBA 全透明）`);
+  }
+
+  // 首点（t=1000）与末点（t=2000）对称：都在区间内且确实画出了内容。
+  for (const frame of [10, 20]) {
+    const result = renderer.renderFrame(frame);
+    assert.equal(result.active, true, `第 ${frame} 帧（t=${result.timeMs}）应落在区间内`);
+    assert.equal(result.alpha, 1);
+    const data = Buffer.from(result.canvas.data());
+    assert.ok(data.some((byte) => byte !== 0), `第 ${frame} 帧应当画出 HUD`);
+  }
+});
+
+// 无时间轴的浏览器预览（renderMetrics）没有运动区间可依：区间恒为 null。
+test('metrics 模式没有 HUD 有效区间：interval 为 null 且合成帧 alpha 为 1', () => {
+  const preset = resolvePreset('douyin-portrait');
+  const renderer = createHudRenderer({
+    preset,
+    components: [metricsComponent()],
+    metrics: SAMPLE.samples[0].metrics,
+    createCanvas,
+  });
+
+  assert.equal(renderer.interval, null);
+  assert.equal(renderer.renderMetrics(SAMPLE.samples[0].metrics).alpha, 1);
+});
+
+// 浏览器编辑预览没有播放时间轴：区间与淡入淡出属于时间驱动路径，文档必须写清这条分工，
+// 否则下一张票容易在编辑器里再实现一遍区间规则（ADR-0007：规则只有一处定义）。
+test('适配器契约写明区间 / 淡入淡出只属于时间驱动路径', () => {
+  const doc = readFileSync(path.join(REPO_ROOT, 'shared/adapter-contract.md'), 'utf8');
+  assert.match(doc, /时间驱动路径/);
+  assert.match(doc, /不判断 HUD 有效区间/);
+  assert.match(doc, /当前示意指标/);
+});
+
 // 恒等路径：没有区间就没有淡入淡出，alpha 恒 1；区间外 alpha 为 0。
 test('fadeAlphaAt：未启用淡入淡出时恒为 1，区间外为 0', () => {
   const resolvedFade = resolveFade({ fade: null, interval: null });

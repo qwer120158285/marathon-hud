@@ -76,6 +76,7 @@ export function createCountingSink() {
  *   sink: { write(buffer: Buffer): boolean | void | Promise<unknown>, drain?(): Promise<unknown> },
  *   renderer?: object,          // 已构造的共享核心渲染器；缺省时用 static 现建一个
  *   createFrameCanvas?: (size: { width: number, height: number }) => { canvas: object, ctx: object },
+ *   onFrame?: (frame: number, totalFrames: number) => void,  // 每帧交给 sink 之后回调（进度上报）
  * }} options
  * @returns {Promise<{ frames: number, bytesPerFrame: number, bytesWritten: number, width: number, height: number }>}
  */
@@ -89,6 +90,7 @@ export async function runFrameLoop({
   sink,
   renderer = null,
   createFrameCanvas = createCanvas,
+  onFrame = null,
 }) {
   if (!Number.isInteger(totalFrames) || totalFrames <= 0) {
     throw new RangeError(`总帧数必须是正整数，实际为 ${totalFrames}`);
@@ -150,6 +152,9 @@ export async function runFrameLoop({
     }
 
     bytesWritten += buffer.length;
+
+    // 进度只在帧真正进了 sink（含背压等待）之后才报：提前报会让消费者以为这一帧已经产出。
+    if (onFrame !== null) onFrame(frame, totalFrames);
   }
 
   return { frames: totalFrames, bytesPerFrame, bytesWritten, width: preset.width, height: preset.height };

@@ -31,6 +31,7 @@ const VALUE_FLAGS = new Map([
 const BOOLEAN_FLAGS = new Map([
   ['--validate-only', 'validateOnly'],
   ['--dry-run', 'dryRun'],
+  ['--progress', 'progress'],
   ['-h', 'help'],
   ['--help', 'help'],
 ]);
@@ -50,10 +51,10 @@ export const WEATHER_VALUE_FLAGS = Object.freeze({
  * 解析命令行参数。
  * @param {string[]} argv 不含 node 与脚本路径的参数数组
  * @returns {{ project?: string, preset?: string, out?: string, atFrame?: number,
- *             dryRun: boolean, validateOnly: boolean, help: boolean }}
+ *             dryRun: boolean, validateOnly: boolean, progress: boolean, help: boolean }}
  */
 export function parseArgs(argv) {
-  const args = { dryRun: false, validateOnly: false, help: false };
+  const args = { dryRun: false, validateOnly: false, progress: false, help: false };
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
