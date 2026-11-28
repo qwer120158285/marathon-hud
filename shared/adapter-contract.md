@@ -87,6 +87,11 @@ alpha 规则：区间外输出全透明帧（`clearRect` 后不画）；`alpha =
 运动时刻的渲染链路（CLI 正式渲染、抽帧预览）才有「这一时刻是否落在区间内」可判断，所以规则只在
 `core/hud-core.mjs` 的 `renderFrame` 里执行一次。
 
+**区间边界的唯一定义**是 `shared/fade.js` 的 `isWithinHudInterval({ timeMs, interval })`：闭区间，
+首末采样点本身算区间内，`interval === null`（无时间轴）视为始终有效。核心的 `active` 与
+`fadeAlphaAt` 都调用它，任何一处都不得再自己写 `>= && <=`——否则「区间内」与「alpha 非 0」会出现
+两套口径。
+
 浏览器编辑预览不走这条路径：编辑器没有播放时间轴，它展示的是「当前示意指标」的**静态一帧**——
 使用者在编辑器里确认的是布局与配色，而不是某个时刻的合成结果。因此 `renderMetrics` 只做合成，
 **不判断 HUD 有效区间**、也不计算淡入淡出 alpha（`metrics` 模式下 `createHudRenderer` 的 `interval`

@@ -15,10 +15,10 @@
  */
 import { frameTimeMs, motionAt } from '../data/interpolate.mjs';
 import { drawFrame, prepareStatic } from '../shared/hud.js';
-import { fadeAlphaAt, resolveFade } from '../shared/fade.js';
+import { fadeAlphaAt, isWithinHudInterval, resolveFade } from '../shared/fade.js';
 
-// 核心 API 的一部分：适配器只从这里取淡入淡出规则，避免在 CLI / 编辑器各实现一遍。
-export { FADE_DEFAULT_MS, fadeAlphaAt, resolveFade } from '../shared/fade.js';
+// 核心 API 的一部分：适配器只从这里取淡入淡出规则与区间判断，避免在 CLI / 编辑器各实现一遍。
+export { FADE_DEFAULT_MS, fadeAlphaAt, isWithinHudInterval, resolveFade } from '../shared/fade.js';
 
 /**
  * HUD 有效区间（GLOSSARY）：由运动记录首个与末个采样点界定的运动时刻区间。
@@ -150,7 +150,7 @@ export function createHudRenderer({
     }
     const timeMs = frameTimeMs(frame, { fps, alignmentOffsetMs });
     const metricsAtFrame = motionAt(motion, timeMs);
-    const active = interval === null || (timeMs >= interval.startMs && timeMs <= interval.endMs);
+    const active = isWithinHudInterval({ timeMs, interval });
     const alpha = fadeAlphaAt({ timeMs, interval, resolvedFade });
     const rendered = renderMetrics(metricsAtFrame, alpha);
     return { frame, timeMs, metrics: metricsAtFrame, active, alpha: rendered.alpha, canvas };

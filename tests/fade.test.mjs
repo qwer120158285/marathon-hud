@@ -22,6 +22,7 @@ import {
   normalizeFade,
   resolveFade,
   fadeAlphaAt,
+  isWithinHudInterval,
 } from '../shared/fade.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -107,6 +108,39 @@ test('区间外透明优先于淡入淡出：区间外的时刻 alpha 为 0', ()
   });
   assert.equal(fadeAlphaAt({ timeMs: -1, interval: INTERVAL, resolvedFade: resolved }), 0);
   assert.equal(fadeAlphaAt({ timeMs: 2001, interval: INTERVAL, resolvedFade: resolved }), 0);
+});
+
+test('区间判断只有一处定义：isWithinHudInterval 是闭区间，fadeAlphaAt 与它同口径', () => {
+  const resolved = resolveFade({
+    fade: { in: { enabled: true, ms: 500 }, out: { enabled: true, ms: 500 } },
+    interval: INTERVAL,
+  });
+
+  // 期望值来自 GLOSSARY「HUD 有效区间」：首末采样点本身落在区间内，区间边界两侧对称。
+  const cases = [
+    { timeMs: -1, inside: false },
+    { timeMs: 0, inside: true },
+    { timeMs: 1, inside: true },
+    { timeMs: 1999, inside: true },
+    { timeMs: 2000, inside: true },
+    { timeMs: 2001, inside: false },
+  ];
+  for (const { timeMs, inside } of cases) {
+    assert.equal(isWithinHudInterval({ timeMs, interval: INTERVAL }), inside, `t=${timeMs} 区间判定`);
+    // 区间外 alpha 必须为 0；区间内 alpha 只由两端系数决定，绝不再判一次边界。
+    if (!inside) assert.equal(fadeAlphaAt({ timeMs, interval: INTERVAL, resolvedFade: resolved }), 0);
+  }
+
+  // 区间起点、启用淡入：仍在区间内，但 alpha 为 0（渐显的第一刻）。
+  assert.equal(isWithinHudInterval({ timeMs: 0, interval: INTERVAL }), true);
+  assert.equal(fadeAlphaAt({ timeMs: 0, interval: INTERVAL, resolvedFade: resolved }), 0);
+
+  // 没有时间轴的路径：谓词视为始终有效，alpha 恒 1（两端关闭）。
+  assert.equal(isWithinHudInterval({ timeMs: 99999, interval: null }), true);
+  assert.equal(
+    fadeAlphaAt({ timeMs: 99999, interval: null, resolvedFade: resolveFade({ fade: null, interval: null }) }),
+    1,
+  );
 });
 
 test('未配置毫秒时取默认 2000 ms', () => {

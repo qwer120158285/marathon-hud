@@ -19,6 +19,7 @@ import {
   createHudRenderer,
   fadeAlphaAt,
   hudIntervalOf,
+  isWithinHudInterval,
   resolveFade,
 } from '../core/hud-core.mjs';
 
@@ -244,6 +245,35 @@ test('适配器契约写明区间 / 淡入淡出只属于时间驱动路径', ()
   assert.match(doc, /时间驱动路径/);
   assert.match(doc, /不判断 HUD 有效区间/);
   assert.match(doc, /当前示意指标/);
+});
+
+// 区间判断单点化：核心的 `active` 必须就是 `isWithinHudInterval` 的返回值。
+// 若核心自己再写一次比较，两处口径分叉时这条用例（配合区间边界对称性用例）会先失败。
+test('active 与 isWithinHudInterval 对每个时刻一致（区间只判一处）', () => {
+  const renderer = createHudRenderer({
+    preset: resolvePreset('douyin-portrait'),
+    components: [metricsComponent()],
+    motion: CHANGING_MOTION,
+    fps: 10,
+    fade: { in: { enabled: true, ms: 400 }, out: { enabled: true, ms: 400 } },
+    createCanvas,
+  });
+
+  // 0–3000 ms（fps=10 → 第 0–30 帧）逐个时刻核对，包含区间两端与端外一帧。
+  for (let frame = 0; frame <= 30; frame += 1) {
+    const result = renderer.renderFrame(frame);
+    assert.equal(
+      result.active,
+      isWithinHudInterval({ timeMs: result.timeMs, interval: renderer.interval }),
+      `第 ${frame} 帧（t=${result.timeMs}）active 与唯一区间谓词不一致`,
+    );
+  }
+
+  // 区间起点启用淡入：active 为 true，但 alpha 为 0（渐显第一刻），两者不矛盾。
+  const first = renderer.renderFrame(0);
+  assert.equal(first.timeMs, 0);
+  assert.equal(first.active, true);
+  assert.equal(first.alpha, 0);
 });
 
 // 恒等路径：没有区间就没有淡入淡出，alpha 恒 1；区间外 alpha 为 0。

@@ -82,6 +82,24 @@ export function resolveFade({ fade, interval }) {
   return { in: side('入', normalized.in), out: side('出', normalized.out), warnings };
 }
 
+/**
+ * HUD 有效区间的**唯一**判断入口（GLOSSARY「HUD 有效区间」）。
+ *
+ * 为什么单独成函数：区间是否有效的边界（闭区间、首末采样点本身算区间内）只允许有一个定义。
+ * 核心的 `active` 与 `fadeAlphaAt` 都调用它，任何一处自己再写 `>= && <=` 都会让「区间内」
+ * 与「alpha 非 0」出现两套口径（`shared/adapter-contract.md`：区间判断只在核心执行一次）。
+ *
+ * `interval === null` 表示这条渲染路径没有运动时间轴（浏览器示意预览），视为「始终有效」，
+ * 与 `fadeAlphaAt` 在该情形下返回 1 保持一致。
+ *
+ * @param {{ timeMs: number, interval: { startMs: number, endMs: number } | null }} input
+ * @returns {boolean} 闭区间：`startMs <= timeMs <= endMs`
+ */
+export function isWithinHudInterval({ timeMs, interval }) {
+  if (interval === null || interval === undefined) return true;
+  return timeMs >= interval.startMs && timeMs <= interval.endMs;
+}
+
 /** 线性系数：起止点之间按比例上升，区间外夹到 0 / 1。 */
 function linearAlpha(distanceMs, durationMs) {
   if (!(durationMs > 0)) return 1;
@@ -98,8 +116,8 @@ function linearAlpha(distanceMs, durationMs) {
  * @returns {number} alpha ∈ [0, 1]
  */
 export function fadeAlphaAt({ timeMs, interval, resolvedFade }) {
+  if (!isWithinHudInterval({ timeMs, interval })) return 0;
   if (interval === null || interval === undefined) return 1;
-  if (timeMs < interval.startMs || timeMs > interval.endMs) return 0;
 
   const fadeIn = resolvedFade?.in?.enabled === true
     ? linearAlpha(timeMs - interval.startMs, resolvedFade.in.effectiveMs)
