@@ -82,6 +82,10 @@ running --(用户取消)--> running（已记 cancelRequestedAt，仍在跑）
 - **失败隔离**：预览任务只写自己的 `previewTask` 快照。预览失败不会覆盖、清空或改动 `GET /api/render` 的最近一次正式任务报告与成片；正式渲染的临时成片 / 原子替换记录也完全不受预览影响（预览不写监管记录）。
 - **只读已保存配置**：预览只读 `project.json`；抽帧数量只作本次请求参数，不写入配置。编辑器在 `state.dirty` 时禁用触发并提示先保存。
 
+## 暂停（尚未实现）
+
+暂停接口与 `paused` 状态都还没实现，留给后续票。**已验证底层挂起且产品门槛通过**（`docs/pause-validation-product.md`）：服务端记录的 PGID 与 CLI 一致、整组 STOP/RUN、10 s 无进度不被判失败、恢复后成片与对照逐字节相同。**产品接口（HTTP 暂停 / 恢复、`paused` 状态机、多标签幂等、信号确认后才改状态）见票 08，尚未实现、尚未验收**。实现时必须「确认组内全员 STOP / RUN 后才改状态」，暂停中取消先 `SIGCONT` 再 `SIGTERM`（要求见该报告第 8 节）。
+
 ## 受管启动（进程组前提）
 
 服务以 `spawn(process.execPath, [cli/render.mjs, '--progress', '--supervised', …], { detached: true, shell: false })` 启动 CLI：CLI 自建进程组（`pid === pgid`），FFmpeg 继承同组。`--supervised` 做两件事：先等 stdin 的一行启动信号（服务写完监管记录才放行，因此「记录先于第一帧」是硬保证；服务在放行前死掉时 stdin EOF，CLI 什么都不做就退出），随后每 200 ms 检查父进程存活，父进程消失即 `SIGKILL` 整组。不传 `--supervised` 时 CLI 行为与以前完全一致。
