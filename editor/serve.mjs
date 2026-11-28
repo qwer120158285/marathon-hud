@@ -863,6 +863,21 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     // 整组消失后 close 一般紧随其后；给 2 s 兜底，避免状态永远卡在 running。
     if (!run.settled) await Promise.race([run.closed, sleep(CANCEL_CLOSE_WAIT_MS)]);
 
+    // 取消请求与正常收尾撞车：CLI 已经以退出码 0 结束（成片已 rename、临时文件已消失），
+    // 这时如实报成功，不能把一次正常完成谎报成取消。
+    if (task.exitCode === 0) {
+      task.status = 'success';
+      task.finishedAt = task.finishedAt ?? new Date().toISOString();
+      task.progress = settleProgress(task, 'success').progress;
+      task.lastProgress = { ...task.progress };
+      run.writeRunPhase('finished', {
+        exit: { code: 0, signal: null },
+        finishedAt: task.finishedAt,
+        cancel: { requestedAt: task.cancelRequestedAt, lostRaceToSuccess: true },
+      });
+      return;
+    }
+
     const settleFacts = {
       finishedAt: task.finishedAt ?? new Date().toISOString(),
       exit: { code: task.exitCode ?? null, signal: forcedKill ? 'SIGKILL' : 'SIGTERM' },

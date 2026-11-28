@@ -53,9 +53,14 @@ test('取消：SIGTERM 整组 → 确认退出 → 清理临时产物 → 才进
     const { runId, pgid } = started.body.task;
     assert.equal(typeof pgid, 'number');
 
-    assert.ok(await waitStage(server, 'rendering'), '10 s 素材应能观察到渲染阶段');
-    const running = (await getRender(server)).body.task;
-    assert.ok(Number.isInteger(running.progress.frame), `渲染阶段应有真实帧号：${JSON.stringify(running)}`);
+    // 等到「渲染阶段且有真实帧号」：stage 事件先于第一帧 progress 到达是协议内的正常顺序，
+    // 取消要发生在真正出帧之后，这条断言才代表「中途取消」。
+    const rendering = await waitFor(async () => {
+      const task = (await getRender(server)).body.task;
+      return task?.status === 'running' && task.stage === 'rendering'
+        && Number.isInteger(task.progress?.frame);
+    }, { timeoutMs: 120000, intervalMs: 100 });
+    assert.ok(rendering, '10 s 素材应能观察到带真实帧号的渲染阶段');
 
     // 取消：返回当前快照（仍在 running，但带 cancelRequestedAt），信号在后台按顺序执行。
     const cancel = await postCancel(server);
@@ -155,7 +160,8 @@ test('取消期间清理失败：进 failure 而不是谎报 canceled，临时�
     // 构造「临时路径删不掉」：CLI/FFmpeg 已经打开了临时文件，这里把路径换成非空目录。
     // 已打开的文件描述符仍指向被 unlink 的 inode（渲染不受影响），但取消时的清理必然失败。
     const tempPath = path.join(outDir, `.final.mp4.partial-${pgid}`);
-    assert.ok(existsSync(tempPath), `渲染中应存在临时成片：${tempPath}`);
+    const tempSeen = await waitFor(() => existsSync(tempPath), { timeoutMs: 120000, intervalMs: 50 });
+    assert.ok(tempSeen, `渲染中应存在临时成片：${tempPath}`);
     unlinkSync(tempPath);
     mkdirSync(tempPath);
     writeFileSync(path.join(tempPath, 'occupied.txt'), '占用临时路径，模拟清理失败\n');
