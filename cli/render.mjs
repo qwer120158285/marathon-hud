@@ -27,6 +27,7 @@ import { createProgressEmitter, emitReport } from './progress.mjs';
 import { buildFfmpegArgs, startFfmpeg, FfmpegError } from './ffmpeg.mjs';
 import { StageError, runExportValidation } from './validate-pipeline.mjs';
 import { createHudRenderer } from '../core/hud-core.mjs';
+import { formatFadeSummary } from '../shared/fade.js';
 import { motionAtFrame } from '../data/interpolate.mjs';
 import { resolvePreset } from '../shared/presets.js';
 import { jointValidate } from '../shared/layout.js';
@@ -102,30 +103,8 @@ function formatPresetReport(preset) {
 }
 
 /** `--dry-run` 报告：校验结论 + 帧循环统计（字节数等式必须一眼可核对）。 */
-function formatDryRunReport({ projectPath, preset, videoPath, video, fps, alignmentOffsetMs, stats }) {
-  const title = preset.displayName === undefined
-    ? `画布预设  ${preset.id}`
-    : `画布预设  ${preset.id}（${preset.displayName}）`;
-
-  return [
-    `校验通过：${projectPath}`,
-    '',
-    title,
-    `  画布尺寸      ${preset.width} × ${preset.height}`,
-    `  源视频        ${videoPath}`,
-    `  ${formatVideoSpec(video)}`,
-    `  帧率          ${formatNumber(fps)} fps（固定），对齐偏移 ${formatNumber(alignmentOffsetMs)} ms`,
-    '',
-    `帧循环完成：${stats.frames} 帧`,
-    `  每帧字节     ${stats.width} × ${stats.height} × 4 = ${stats.bytesPerFrame} 字节`,
-    `  写入 RGBA 管道 ${stats.bytesWritten} 字节（= ${stats.bytesPerFrame} × ${stats.frames}）`,
-    '未启动 FFmpeg（--dry-run 只做导出前校验与出帧，不合成）',
-  ].join('\n');
-}
-
-/** 成片报告：校验结论 + 实际写出的成片规格与帧循环统计。 */
-function formatRenderReport({
-  projectPath, preset, videoPath, video, fps, alignmentOffsetMs, totalFrames, outputPath, stats,
+function formatDryRunReport({
+  projectPath, preset, videoPath, video, fps, alignmentOffsetMs, fadeSummary, stats,
 }) {
   const title = preset.displayName === undefined
     ? `画布预设  ${preset.id}`
@@ -139,6 +118,33 @@ function formatRenderReport({
     `  源视频        ${videoPath}`,
     `  ${formatVideoSpec(video)}`,
     `  帧率          ${formatNumber(fps)} fps（固定），对齐偏移 ${formatNumber(alignmentOffsetMs)} ms`,
+    `  淡入淡出      ${fadeSummary}`,
+    '',
+    `帧循环完成：${stats.frames} 帧`,
+    `  每帧字节     ${stats.width} × ${stats.height} × 4 = ${stats.bytesPerFrame} 字节`,
+    `  写入 RGBA 管道 ${stats.bytesWritten} 字节（= ${stats.bytesPerFrame} × ${stats.frames}）`,
+    '未启动 FFmpeg（--dry-run 只做导出前校验与出帧，不合成）',
+  ].join('\n');
+}
+
+/** 成片报告：校验结论 + 实际写出的成片规格与帧循环统计。 */
+function formatRenderReport({
+  projectPath, preset, videoPath, video, fps, alignmentOffsetMs, fadeSummary, totalFrames,
+  outputPath, stats,
+}) {
+  const title = preset.displayName === undefined
+    ? `画布预设  ${preset.id}`
+    : `画布预设  ${preset.id}（${preset.displayName}）`;
+
+  return [
+    `校验通过：${projectPath}`,
+    '',
+    title,
+    `  画布尺寸      ${preset.width} × ${preset.height}`,
+    `  源视频        ${videoPath}`,
+    `  ${formatVideoSpec(video)}`,
+    `  帧率          ${formatNumber(fps)} fps（固定），对齐偏移 ${formatNumber(alignmentOffsetMs)} ms`,
+    `  淡入淡出      ${fadeSummary}`,
     '',
     `成片  ${outputPath}`,
     `  宽高          ${preset.width} × ${preset.height}`,
@@ -231,10 +237,28 @@ async function prepareExport({ args, loaded, progress }) {
     timezone: project.timezone,
     fps,
     alignmentOffsetMs,
+    // 淡入淡出（#40）：只作用于 HUD alpha，缺省视为两端关闭（老工程行为不变）。
+    fade: project.fade ?? null,
     createCanvas,
   });
 
-  return { projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, renderer };
+  // 淡入淡出被截断时（任一端超过有效区间一半）只提示不阻断：报告里写实际生效时长，
+  // 提示文案由 shared/fade.js 统一产出，与编辑器面板同一来源。
+  for (const warning of renderer.warnings) {
+    process.stderr.write(`提示：${warning}\n`);
+  }
+
+  return {
+    projectPath,
+    validation,
+    preset,
+    data,
+    fps,
+    alignmentOffsetMs,
+    totalFrames,
+    renderer,
+    fadeSummary: formatFadeSummary(renderer.resolvedFade),
+  };
 }
 
 /**
@@ -246,7 +270,7 @@ async function dryRun({ args, loaded, progress }) {
   if (prepared.exitCode !== undefined) return prepared.exitCode;
 
   const {
-    projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, renderer,
+    projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, renderer, fadeSummary,
   } = prepared;
 
   const sink = createCountingSink();
@@ -270,6 +294,7 @@ async function dryRun({ args, loaded, progress }) {
     video: validation.video,
     fps,
     alignmentOffsetMs,
+    fadeSummary,
     stats,
   }));
   return EXIT_SUCCESS;
@@ -300,7 +325,7 @@ async function renderVideo({ args, loaded, progress }) {
   if (prepared.exitCode !== undefined) return prepared.exitCode;
 
   const {
-    projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, renderer,
+    projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, renderer, fadeSummary,
   } = prepared;
 
   const argsForFfmpeg = buildFfmpegArgs({
@@ -349,6 +374,7 @@ async function renderVideo({ args, loaded, progress }) {
     video: validation.video,
     fps,
     alignmentOffsetMs,
+    fadeSummary,
     totalFrames,
     outputPath,
     stats,
