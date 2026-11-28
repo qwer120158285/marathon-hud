@@ -7,8 +7,9 @@
  * - 画布由适配层注入（`createCanvas`），核心只落笔；
  * - 时间轴映射、区间判断、alpha 计算与绘制规则都只在这里定义一次，适配器不得各算一遍。
  *
- * 本票（#31）区间与淡入淡出按恒等处理：`interval = null` 表示永远 active，`fade = null` 表示 alpha 恒 1。
- * 区间与淡入淡出参数的解析函数先就位，后续票（#39 / #40）接入时只改调用处，不改适配器。
+ * 区间由运动记录首个与末个采样点界定（`hudIntervalOf`），区间外输出全透明帧、源视频画面不受影响；
+ * 首末采样点本身算区间内（闭区间），两端对称。淡入淡出参数仍恒等（`fade = null`，alpha 恒 1），
+ * 真正的配置接线在 #40。
  */
 import { frameTimeMs, motionAt } from '../data/interpolate.mjs';
 import { drawFrame, prepareStatic } from '../shared/hud.js';
@@ -169,8 +170,10 @@ export function createHudRenderer({
     });
   }
 
-  // 本票恒等：区间不裁剪、淡入淡出不启用（#39 / #40 在此接入解析函数）。
-  const interval = null;
+  // HUD 有效区间（#39）：由运动记录首个与末个采样点界定，区间外不画 HUD。
+  // 浏览器预览用的 metrics 模式没有运动时间轴，也就不存在有效区间（保持 null）。
+  // 淡入淡出参数解析也放在这里：区间决定两端时长是否被截断，顺序不能颠倒（ADR-0007）。
+  const interval = motion === null ? null : hudIntervalOf(motion);
   const resolvedFade = resolveFade({ fade, interval });
 
   // 输出画布复用：帧循环逐帧取出 RGBA 后不再持有，帧数与内存占用无关。
