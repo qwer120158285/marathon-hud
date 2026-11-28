@@ -201,3 +201,130 @@ test('探测 TCX：返回值补充首点时刻供建议依据使用，probed 契
     assert.match(body.firstSampleSource, /startTimeUtc/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 浏览器冒烟：探测视频 → 展示建议值 → 显式「采用建议值」→ PUT 写入对齐偏移
+// ---------------------------------------------------------------------------
+
+test(
+  '浏览器：探测后显示建议偏移量与依据，采用后写入 alignmentOffsetMs',
+  { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false },
+  async (t) => {
+    const dir = path.join(REPO_ROOT, 'out', `editor-offset-${process.pid}`);
+    mkdirSync(dir, { recursive: true });
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    const clip = path.join(dir, 'clip.mp4');
+    copyFileSync(
+      makeVideo({
+        key: offsetVideoKey(2000, 12),
+        width: 320,
+        height: 240,
+        seconds: 12,
+        creationTime: creationTimeAt(2000),
+      }),
+      clip,
+    );
+    copyFileSync(SAMPLE_TCX, path.join(dir, 'activity.tcx'));
+    // 同一目录再放一段没有 creation_time 的素材：探测结果应给出具体不可信原因。
+    copyFileSync(
+      makeVideo({ key: `probe-offset-none-12s`, width: 320, height: 240, seconds: 12 }),
+      path.join(dir, 'plain.mp4'),
+    );
+
+    const projectFile = path.join(dir, 'offset-project.json');
+    const project = JSON.parse(VALID_PROJECT);
+    project.sourceVideo = { path: './original.mp4' };
+    project.tcx = { path: './activity.tcx', distanceMeters: 18278, trackpoints: 4828, laps: 19 };
+    project.alignmentOffsetMs = 0;
+    writeFileSync(projectFile, JSON.stringify(project, null, 2));
+
+    const relativeProject = path.relative(REPO_ROOT, projectFile).split(path.sep).join('/');
+    const relativeDir = path.relative(REPO_ROOT, dir).split(path.sep).join('/');
+
+    await withEditorPage(t, async ({ cdp, sessionId }) => {
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('project-path').value = ${JSON.stringify(relativeProject)};
+        document.getElementById('load').click();
+        return true;
+      })()`);
+      await waitFor(cdp, sessionId, 'document.getElementById("asset-source-video").textContent',
+        (value) => /original\.mp4/.test(value ?? ''), '素材面板显示当前源视频');
+
+      await evaluate(cdp, sessionId, `(() => {
+        document.getElementById('asset-dir-input').value = ${JSON.stringify(relativeDir)};
+        document.getElementById('asset-go').click();
+        return true;
+      })()`);
+      await waitFor(cdp, sessionId,
+        '!!document.querySelector(\'#asset-entries li[data-name="clip.mp4"] button[data-action="probe-video"]\')',
+        (value) => value === true, '视频条目出现探测按钮');
+
+      await evaluate(cdp, sessionId,
+        'document.querySelector(\'#asset-entries li[data-name="clip.mp4"] button[data-action="probe-video"]\').click()');
+
+      const shown = await waitFor(cdp, sessionId, `(() => ({
+        suggestion: document.getElementById('offset-suggestion').textContent,
+        creation: document.getElementById('offset-creation-time').textContent,
+        firstSample: document.getElementById('offset-first-sample').textContent,
+        delta: document.getElementById('offset-delta').textContent,
+        source: document.getElementById('offset-source').textContent,
+        current: document.getElementById('offset-current').textContent,
+        consoleErrors: document.body.dataset.consoleErrors,
+      }))()`,
+      (value) => /2000/.test(value?.suggestion ?? ''), '显示建议偏移量');
+      assert.match(shown.creation, /2026-11-15T11:44:04\.000Z/);
+      assert.match(shown.firstSample, /2026-11-15T11:44:02\.000Z/);
+      assert.match(shown.delta, /2000/);
+      assert.match(shown.source, /creation_time/);
+      assert.match(shown.current, /0 ms/);
+      assert.equal(shown.consoleErrors, '0');
+      // 建议值只是建议：未确认前磁盘不变。
+      assert.equal(JSON.parse(readFileSync(projectFile, 'utf8')).alignmentOffsetMs, 0);
+
+      await evaluate(cdp, sessionId, 'document.getElementById("offset-apply").click()');
+      const adopted = await waitFor(cdp, sessionId, `(() => ({
+        current: document.getElementById('offset-current').textContent,
+        summary: document.getElementById('validation-summary').textContent,
+        consoleErrors: document.body.dataset.consoleErrors,
+      }))()`,
+      (value) => /2000 ms/.test(value?.current ?? '') && /已保存/.test(value?.summary ?? ''),
+      '采用建议值后写入对齐偏移');
+      assert.equal(adopted.consoleErrors, '0');
+
+      const saved = JSON.parse(readFileSync(projectFile, 'utf8'));
+      assert.equal(saved.alignmentOffsetMs, 2000);
+
+      // 毫秒级微调：负数表示视频开始早于运动记录，显式「保存偏移」才写入。
+      await evaluate(cdp, sessionId, `(() => {
+        const input = document.getElementById('offset-input');
+        input.value = '-1500';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('offset-save').click();
+        return true;
+      })()`);
+      await waitFor(cdp, sessionId, 'document.getElementById("offset-current").textContent',
+        (value) => /-1500 ms/.test(value ?? ''), '微调后的对齐偏移');
+      assert.equal(JSON.parse(readFileSync(projectFile, 'utf8')).alignmentOffsetMs, -1500);
+
+      // 没有创建时刻的素材：给出具体不可信原因，「采用建议值」不可用，已确认值不动。
+      await evaluate(cdp, sessionId,
+        'document.querySelector(\'#asset-entries li[data-name="plain.mp4"] button[data-action="probe-video"]\').click()');
+      const untrusted = await waitFor(cdp, sessionId, `(() => ({
+        reason: document.getElementById('offset-reason').textContent,
+        hidden: document.getElementById('offset-reason').hidden,
+        suggestion: document.getElementById('offset-suggestion').textContent,
+        applyDisabled: document.getElementById('offset-apply').disabled,
+        current: document.getElementById('offset-current').textContent,
+        consoleErrors: document.body.dataset.consoleErrors,
+      }))()`,
+      (value) => value?.hidden === false, '不可信原因');
+      assert.match(untrusted.reason, /创建时刻/);
+      assert.match(untrusted.suggestion, /无/);
+      assert.equal(untrusted.applyDisabled, true);
+      assert.match(untrusted.current, /-1500 ms/);
+      assert.equal(untrusted.consoleErrors, '0');
+      assert.equal(JSON.parse(readFileSync(projectFile, 'utf8')).alignmentOffsetMs, -1500);
+    });
+  },
+);
