@@ -79,6 +79,7 @@ const ui = {
   renderPreset: document.getElementById('render-preset'),
   renderOut: document.getElementById('render-out'),
   renderStart: document.getElementById('render-start'),
+  renderCancel: document.getElementById('render-cancel'),
   fadeInEnabled: document.getElementById('fade-in-enabled'),
   fadeInMs: document.getElementById('fade-in-ms'),
   fadeOutEnabled: document.getElementById('fade-out-enabled'),
@@ -801,9 +802,11 @@ function renderTaskStatusText(task) {
     const head = task.stage === 'rendering' && Number.isInteger(percent)
       ? `${label} ${percent}%`
       : label;
+    // 已发出取消请求但还没确认退出时，状态仍是 running：如实显示「取消中」，不提前说已取消。
+    const prefix = task.cancelRequestedAt === undefined ? head : `取消中（${head}）`;
     const elapsed = formatElapsed(task.startedAt, null);
     const detail = `${task.preset ?? ''} → ${task.out ?? ''}`;
-    return `${elapsed === null ? head : `${head}，已用 ${elapsed}`}：${detail}`;
+    return `${elapsed === null ? prefix : `${prefix}，已用 ${elapsed}`}：${detail}`;
   }
 
   const elapsed = formatElapsed(task.startedAt, task.finishedAt);
@@ -811,6 +814,9 @@ function renderTaskStatusText(task) {
   if (elapsed !== null) meta.push(`已用 ${elapsed}`);
   if (task.status === 'success') {
     return `成功 100%（${meta.join('，')}）：${task.out ?? ''}`;
+  }
+  if (task.status === 'canceled') {
+    return `已取消（${meta.join('，')}）：${task.out ?? ''}（已有成片未改动）`;
   }
   const reason = String(task.error ?? '').split('\n')[0];
   return `失败（${meta.join('，')}）：${reason}`;
@@ -840,6 +846,11 @@ function renderRenderPanel() {
   ui.renderStatus.textContent = renderTaskStatusText(task);
   if (task?.status === 'success') ui.renderStatus.classList.add('good');
   else if (task?.status === 'failure') ui.renderStatus.classList.add('bad');
+
+  // 取消入口只在真的有任务在跑时出现；已经发过取消请求就禁用，避免重复点击造成「按了没反应」。
+  const running = task?.status === 'running';
+  ui.renderCancel.hidden = !running;
+  ui.renderCancel.disabled = !running || task?.cancelRequestedAt !== undefined;
 
   const cliError = task?.status === 'failure' && task.error
     ? [messageItem('渲染 CLI', task.error, true)]
@@ -941,10 +952,35 @@ async function startRender() {
   }
 }
 
+/**
+ * 取消：POST /api/render/cancel 只返回当前快照，真正的终止在服务端按顺序执行
+ * （SIGTERM → 等待 → SIGKILL → 确认退出 → 清理临时产物 → 才进 canceled）。
+ * 这里不乐观地改状态：等服务端说「已取消」才显示已取消，随后继续轮询到终态。
+ */
+async function cancelRender() {
+  if (state.project === null) return;
+  ui.renderCancel.disabled = true;
+  state.renderActionErrors = [];
+  try {
+    const response = await fetch('/api/render/cancel', { method: 'POST' });
+    const body = await response.json().catch(() => null);
+    if (response.ok && body?.ok === true) {
+      state.renderTask = body.task;
+      renderRenderPanel();
+      if (body.task?.status === 'running') startRenderPolling();
+      return;
+    }
+    state.renderActionErrors = body?.errors ?? [`取消请求失败（HTTP ${response.status}）`];
+    renderRenderPanel();
+  } catch (error) {
+    state.renderActionErrors = [`取消请求失败：${error.message}`];
+    renderRenderPanel();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 素材面板：只读浏览授权根目录（#15 / #16 的选择控件插入到本段之后）
 // ---------------------------------------------------------------------------
-
 /** 建议偏移量面板：只读展示探测依据；微调与采用都是显式动作，不自动写入。 */
 function renderOffsetSuggestion() {
   const suggestion = state.offsetSuggestion;
@@ -1400,6 +1436,10 @@ ui.save.addEventListener('click', () => {
 
 ui.renderStart.addEventListener('click', () => {
   startRender();
+});
+
+ui.renderCancel.addEventListener('click', () => {
+  cancelRender();
 });
 
 // 淡入淡出：开关立即生效，毫秒在 change（失焦 / 回车）时写入，避免边打字边落盘。

@@ -273,7 +273,8 @@ Chrome headless 自动断言；只记录已实现的行为——本版不提供�
 ```bash
 npm run editor        # http://127.0.0.1:8000/ → 素材面板浏览/探测 → 写回 → 渲染面板选预设/定输出 → 出片
 node --test tests/asset-browse.test.mjs tests/asset-probe.test.mjs tests/asset-probe-tcx.test.mjs \
-  tests/render-task.test.mjs tests/editor-browser.test.mjs
+  tests/render-task.test.mjs tests/render-cancel.test.mjs tests/render-supervision.test.mjs \
+  tests/service-reconcile.test.mjs tests/render-watchdog.test.mjs tests/editor-browser.test.mjs
 npm test              # 全量回归（本票不改测试，基线 314 通过）
 ```
 
@@ -296,6 +297,17 @@ npm test              # 全量回归（本票不改测试，基线 314 通过）
 - [x] **刷新页面仍可查任务**：`GET /api/render` 从服务进程内存返回当前或最近任务；重复 GET 不清空报告。
   覆盖：`tests/render-task.test.mjs`（成功用例里重复 GET 比对报告）、`tests/editor-browser.test.mjs`（轮询
   持续查询任务状态）。
+- [x] **取消渲染（幂等，确认退出与清理后才落终态）**：渲染面板运行中出现「取消渲染」
+  （`POST /api/render/cancel`，无请求体）；服务按 `SIGTERM` 整组 → 等 ≤ 3 s → `SIGKILL` 整组 →
+  确认整组消失 → 删本次临时成片 → 才把任务置 `canceled`，并保留 `canceledAt`、最后进度与 stderr 尾部；
+  重复取消只返回当前快照，状态不倒退。清理失败或进程杀不掉进 `failure` 并写明原因与路径，不谎报取消完成；
+  已有成片在取消前后逐字节不变。覆盖：`tests/render-cancel.test.mjs`。
+- [x] **渲染进程组与启动对账**：CLI 以 `detached: true` 自建进程组（`pid === pgid`），
+  服务在接受新任务前把 `runId / pgid / 启动时刻 / 命令行标识 / 目标与临时文件` 写进
+  `out/.render-state/runs/<runId>.json`（202 之前已落盘）；服务被强杀后 CLI 看门狗整组自杀，
+  下次启动对账按三重身份核对（组长 pid、启动时刻 ±3 s、命令行）收拾残留组并删临时文件，
+  核对不过则 `cleanup-failed` 保留现场。覆盖：`tests/render-supervision.test.mjs`、
+  `tests/render-watchdog.test.mjs`、`tests/service-reconcile.test.mjs`。
 - [x] **服务重启清空任务**：任务只存在进程内存，重启后 `GET /api/render` 返回 `task: null`。
   覆盖：`tests/render-task.test.mjs`（`任务只在服务进程内存：服务重启后查不到旧任务`）。
 - [x] **409 忙冲突**：已有 `running` 任务时新请求 409 并带回当前任务，不排队。

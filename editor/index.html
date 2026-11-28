@@ -119,7 +119,10 @@
       </div>
       <div class="row row-between">
         <div id="render-status" class="summary">尚未启动</div>
-        <button id="render-start" type="button" class="primary">开始渲染</button>
+        <div class="row">
+          <button id="render-cancel" type="button" hidden>取消渲染</button>
+          <button id="render-start" type="button" class="primary">开始渲染</button>
+        </div>
       </div>
       <ul id="render-errors" class="message-list error"></ul>
       <pre id="render-report" class="report" hidden></pre>
