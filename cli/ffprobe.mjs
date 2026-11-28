@@ -38,6 +38,25 @@ function ratioLabel(width, height) {
 }
 
 /**
+ * 解析容器级创建时刻 `format.tags.creation_time`（UTC ISO 8601）。
+ *
+ * 它只是建议偏移量的推导依据，不代表绝对可信的拍摄时刻：缺失、ffprobe 的 `N/A`
+ * 或无法解析时一律返回 `null`，不抛错——探测素材不该因为少这个标签就失败。
+ * 归一化成 ISO 字符串，便于原样展示与跨时区比较。
+ *
+ * @param {{ format?: object }} json
+ * @returns {string | null}
+ */
+export function parseCreationTime(json) {
+  const value = json?.format?.tags?.creation_time;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed === 'N/A') return null;
+  const timeMs = Date.parse(trimmed);
+  return Number.isFinite(timeMs) ? new Date(timeMs).toISOString() : null;
+}
+
+/**
  * 解析 `ffprobe -show_streams -show_format -of json` 的输出。
  *
  * 旋转标记优先取 `side_data_list`（Display Matrix，ffprobe 4.4.1 的现行位置），
@@ -80,11 +99,10 @@ export function parseProbeJson(json) {
 }
 
 /**
- * 用 ffprobe 读取源视频规格。
- * @param {string} filePath
- * @param {{ ffprobePath?: string }} [options]
+ * 运行 ffprobe 并返回原始 JSON；文件缺失、启动失败、退出码非零都抛 ProbeError。
+ * 只跑一次进程，规格与创建时刻从同一份输出里各取所需。
  */
-export function probeVideo(filePath, { ffprobePath = 'ffprobe' } = {}) {
+function readProbeJson(filePath, { ffprobePath = 'ffprobe' } = {}) {
   if (!existsSync(filePath)) {
     throw new ProbeError(`无法读取源视频：${filePath}（文件不存在）`);
   }
@@ -105,14 +123,32 @@ export function probeVideo(filePath, { ffprobePath = 'ffprobe' } = {}) {
     throw new ProbeError(`ffprobe 无法解析源视频：${filePath}（${detail}）`);
   }
 
-  let json;
   try {
-    json = JSON.parse(result.stdout);
+    return JSON.parse(result.stdout);
   } catch (error) {
     throw new ProbeError(`ffprobe 输出不是合法 JSON：${filePath}（${error.message}）`);
   }
+}
 
-  return parseProbeJson(json);
+/**
+ * 用 ffprobe 读取源视频规格。
+ * @param {string} filePath
+ * @param {{ ffprobePath?: string }} [options]
+ */
+export function probeVideo(filePath, options = {}) {
+  return parseProbeJson(readProbeJson(filePath, options));
+}
+
+/**
+ * 规格 + 容器创建时刻一次读全（建议偏移量用）。
+ * 返回形状在 probeVideo 的基础上多一个 `creationTime`（不可解析时为 null）。
+ *
+ * @param {string} filePath
+ * @param {{ ffprobePath?: string }} [options]
+ */
+export function probeVideoDetails(filePath, options = {}) {
+  const json = readProbeJson(filePath, options);
+  return { ...parseProbeJson(json), creationTime: parseCreationTime(json) };
 }
 
 /**

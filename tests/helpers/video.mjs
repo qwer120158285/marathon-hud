@@ -33,8 +33,12 @@ function runFfmpeg(args) {
  * `color` 用来做像素比对（单色画面才容易判断「这里有没有被 HUD 盖住」）；
  * `audio: true` 追加一条正弦音轨，用于验证成片保留音频。
  *
+ * `creationTime` 显式写入容器的 `format.tags.creation_time`（UTC ISO 8601）；
+ * 默认素材没有这个标签，建议偏移量用例需要它才能复现「可解析 / 缺失」两种状态。
+ *
  * @param {{ key: string, width: number, height: number, seconds?: number, fps?: number,
- *           sar?: string, rotation?: number, color?: string, audio?: boolean }} options
+ *           sar?: string, rotation?: number, color?: string, audio?: boolean,
+ *           creationTime?: string }} options
  * @returns {string} 绝对路径
  */
 export function makeVideo({
@@ -47,6 +51,7 @@ export function makeVideo({
   rotation = null,
   color = 'black',
   audio = false,
+  creationTime = null,
 }) {
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
@@ -62,9 +67,16 @@ export function makeVideo({
   runFfmpeg(args);
 
   let result = plain;
+  // mp4 容器只保存整秒创建时刻；需要毫秒级差值的用例应自己取整。
+  if (creationTime !== null) {
+    const tagged = path.join(dir, `${key}-ct.mp4`);
+    runFfmpeg(['-v', 'error', '-y', '-i', result, '-c', 'copy',
+      '-metadata', `creation_time=${creationTime}`, tagged]);
+    result = tagged;
+  }
   if (rotation !== null) {
     const rotated = path.join(dir, `${key}-rot${rotation}.mp4`);
-    runFfmpeg(['-v', 'error', '-y', '-i', plain, '-c', 'copy',
+    runFfmpeg(['-v', 'error', '-y', '-i', result, '-c', 'copy',
       '-metadata:s:v:0', `rotate=${rotation}`, rotated]);
     result = rotated;
   }
