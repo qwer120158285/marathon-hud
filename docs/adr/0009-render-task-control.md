@@ -117,7 +117,8 @@ running --(用户取消)--> running（已记 cancelRequestedAt，仍在跑）
 - **单例互斥**：渲染在跑时 `POST /api/preview` 返回 409；预览在跑时新的预览或 `POST /api/render` 也返回 409。不排队；忙检查与占用发生在解析请求体之后、任何校验之前，校验被拒会归还槽位。
 - **帧号定义**：首帧 `0` 与尾帧 `totalFrames-1` 必选，中间按视频时间均匀分布；总数不足时不重复。定位与正式渲染使用同一帧定义——`[0:v]fps=<fps>` 之后按 `select=eq(n\,<frame>)` 取帧，禁止 `-ss` 近似 seek。每帧单独调用一次 FFmpeg，只处理指定帧，不做完整编码。
 - **产物**：默认目录 `out/preview/<UTC 时间戳>/`（相对 `project.json` 所在目录），每帧一张 `frame-<6 位补零>.png`，外加 `manifest.json`：`{version, generatedAt, project, preset, fps, totalFrames, frames:[{frameIndex,timeSec,path}]}`，`timeSec = frameIndex / fps`。图片由受路径守卫的 `GET /api/preview/image?path=<相对仓库根>` 读取，不把仓库根变成静态可读目录。
-- **无暂停 / 取消**：预览只处理少量指定帧，不提供暂停或取消入口；它以 `--supervised` 随服务进程组存活，服务被强杀时由 CLI 的父进程看门狗整组退出。
+- **无暂停 / 取消**：预览只处理少量指定帧，不提供暂停或取消入口；它以 `--supervised` 随服务进程组存活，服务被强杀时由 CLI 的父进程看门狗整组退出。预览任务快照因此不出现 `paused` / `cancelRequestedAt` / `lastProgress`，也无需写监管记录（没有临时成片可清理，帧数是常量级、没有「停在半路」的业务意义）。
+- **共用受监管骨架**：行缓冲解析、进度落进任务、退出事实与失败终态拼装都在 `editor/supervised-task.mjs`（`createLineBuffer` / `applyProgressToTask` / `captureExitFacts` / `absorbFailureOutput` / `settleFailure`），两个 launch 只在「任务字段、记录字段、终态能力」上有差异。取消进行中的分支两端形状相同：预览永远不会设置 `cancelRequestedAt`，因此该分支在预览里不可达，但保留同一形状以防两份 settle 再分叉。
 - **失败隔离**：预览任务只写自己的 `previewTask` 快照。预览失败不会覆盖、清空或改动 `GET /api/render` 的最近一次正式任务报告与成片；正式渲染的临时成片 / 原子替换记录也完全不受预览影响（预览不写监管记录）。
 - **只读已保存配置**：预览只读 `project.json`；抽帧数量只作本次请求参数，不写入配置。编辑器在 `state.dirty` 时禁用触发并提示先保存。
 

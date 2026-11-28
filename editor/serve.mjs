@@ -29,11 +29,16 @@ import { jointValidate } from '../shared/layout.js';
 import { resolvePreset } from '../shared/presets.js';
 
 import { createResponder } from './http-response.mjs';
+import { createProgressSnapshot, settleProgress } from './render-progress.mjs';
 import {
-  applyProgressLine,
-  createProgressSnapshot,
-  settleProgress,
-} from './render-progress.mjs';
+  absorbFailureOutput,
+  applyProgressToTask,
+  captureExitFacts,
+  createLineBuffer,
+  settleFailure,
+  snapshotLastProgress,
+  STDERR_TAIL_CHARS,
+} from './supervised-task.mjs';
 import {
   checkRealAncestor,
   createPathGuard,
@@ -64,9 +69,6 @@ const INDEX_PATH = '/editor/index.html';
 
 /** 请求体上限：project.json 正常只有几 KB，给 4 MB 足够且能挡住误传的大文件。 */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
-
-/** 任务快照里保留的 stderr 尾部长度：够看清「为什么停的」，又不会把整段日志塞进 HTTP 响应。 */
-const STDERR_TAIL_CHARS = 4000;
 
 /**
  * 取消的信号时序（ADR-0009 取消一节 / docs/service-supervision.md §4）：
@@ -736,26 +738,11 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     child.stdin.on('error', () => { /* CLI 退出后写管道失败属正常收尾 */ });
     child.stdin.end('\n');
 
-    let stdoutBuffer = '';
     let stderr = '';
     let settled = false;
 
-    function applyLine(line) {
-      const next = applyProgressLine(task, line);
-      task.stage = next.stage;
-      task.progress = next.progress;
-      task.report = next.report;
-    }
-
-    child.stdout.on('data', (chunk) => {
-      stdoutBuffer += chunk;
-      let newline = stdoutBuffer.indexOf('\n');
-      while (newline >= 0) {
-        applyLine(stdoutBuffer.slice(0, newline));
-        stdoutBuffer = stdoutBuffer.slice(newline + 1);
-        newline = stdoutBuffer.indexOf('\n');
-      }
-    });
+    const lines = createLineBuffer((line) => applyProgressToTask(task, line));
+    child.stdout.on('data', (chunk) => lines.push(chunk));
     child.stderr.on('data', (chunk) => { stderr += chunk; });
 
     /** 成功时把 manifest 读成任务快照：帧号、时间点与可读 URL 都由产物决定。 */
@@ -776,11 +763,16 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       settled = true;
 
       // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则模块会忽略。
-      if (stdoutBuffer.trim() !== '') applyLine(stdoutBuffer);
+      lines.flush();
+      captureExitFacts(task, { exitCode, stderr });
 
-      task.exitCode = exitCode;
-      task.finishedAt = new Date().toISOString();
-      task.logs = stderr.trim().slice(-STDERR_TAIL_CHARS);
+      // 与正式渲染同一套骨架：取消进行中只吸收输出、不改状态。预览没有取消入口
+      // （`cancelRequestedAt` 永远不会被设置），这条分支在这里是不可达的，但保留同一形状，
+      // 避免两份 settle 各长一套规则（见 ADR-0009「抽帧预览任务」一节）。
+      if (task.cancelRequestedAt !== undefined) {
+        absorbFailureOutput(task, stderr);
+        return;
+      }
 
       if (exitCode === 0) {
         try {
@@ -795,10 +787,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         return;
       }
 
-      task.progress = settleProgress(task, 'failure').progress;
-      task.report = [task.report, stderr.trim()].filter(Boolean).join('\n');
-      task.status = 'failure';
-      task.error = fallbackError || stderr.trim() || `预览 CLI 以退出码 ${exitCode} 结束`;
+      settleFailure(task, { stderr, fallbackError, exitCode, cliLabel: '预览 CLI' });
     }
 
     child.on('error', (error) => {
@@ -1074,26 +1063,11 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     child.stdin.on('error', () => { /* CLI 退出后写管道失败属正常收尾 */ });
     child.stdin.end('\n');
 
-    let stdoutBuffer = '';
     let stderr = '';
 
-    /** 消费一行 NDJSON；模块返回新快照，这里只覆盖协议负责的三个字段。 */
-    function applyLine(line) {
-      const next = applyProgressLine(task, line);
-      task.stage = next.stage;
-      task.progress = next.progress;
-      task.report = next.report;
-    }
-
-    child.stdout.on('data', (chunk) => {
-      stdoutBuffer += chunk;
-      let newline = stdoutBuffer.indexOf('\n');
-      while (newline >= 0) {
-        applyLine(stdoutBuffer.slice(0, newline));
-        stdoutBuffer = stdoutBuffer.slice(newline + 1);
-        newline = stdoutBuffer.indexOf('\n');
-      }
-    });
+    // 行缓冲与「一行进、快照出」的解析与预览共用同一份实现（editor/supervised-task.mjs）。
+    const lines = createLineBuffer((line) => applyProgressToTask(task, line));
+    child.stdout.on('data', (chunk) => lines.push(chunk));
     child.stderr.on('data', (chunk) => { stderr += chunk; });
 
     /** stderr 尾部：终态要能诊断「为什么停的」，但不必把整段日志塞进任务快照。 */
@@ -1110,23 +1084,14 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
     function settle(exitCode, fallbackError, signal = null) {
       // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则模块会忽略。
-      if (stdoutBuffer.trim() !== '') {
-        applyLine(stdoutBuffer);
-        stdoutBuffer = '';
-      }
-
-      task.exitCode = exitCode;
-      task.finishedAt = new Date().toISOString();
-      task.logs = stderrTail();
-      task.lastProgress = { ...task.progress };
-      // 进程已经结束：没有什么还在暂停态；pausedAt / resumedAt 作为历史保留。
-      task.paused = false;
+      lines.flush();
+      captureExitFacts(task, { exitCode, stderr });
+      snapshotLastProgress(task);
 
       // 取消进行中：终态只能由取消流程在「确认进程组退出 + 清理完成」后落定（ADR-0009 取消一节）。
       // 这里保留退出码、日志与最后进度，但绝不改 status、也不落记录终态。
       if (task.cancelRequestedAt !== undefined) {
-        task.progress = settleProgress(task, 'failure').progress;
-        task.report = [task.report, stderr.trim()].filter(Boolean).join('\n');
+        absorbFailureOutput(task, stderr);
         return;
       }
 
@@ -1139,10 +1104,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       }
 
       // 失败：CLI 按协议不发 report 事件，错误全文在 stderr；stdout 是 NDJSON，不能当报告。
-      task.progress = settleProgress(task, 'failure').progress;
-      task.report = [task.report, stderr.trim()].filter(Boolean).join('\n');
-      task.status = 'failure';
-      task.error = fallbackError || stderr.trim() || `渲染 CLI 以退出码 ${exitCode} 结束`;
+      settleFailure(task, { stderr, fallbackError, exitCode, cliLabel: '渲染 CLI' });
       writeRunPhase('failed', { exit: { code: exitCode, signal }, finishedAt: task.finishedAt });
     }
 
