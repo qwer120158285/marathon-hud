@@ -48,17 +48,21 @@ const child = spawn(process.execPath, [
 
 child.stdin.on('error', () => { /* 父进程退出后写管道失败属正常 */ });
 child.stdin.end('\\n');
-writeFileSync(process.env.PID_FILE, JSON.stringify({ pid: child.pid, pgid: child.pid }));
 
-// 临时成片出现 = FFmpeg 已打开输出、帧循环正在写帧：此刻父进程退出，看门狗才有事可做。
+// 临时成片出现 = FFmpeg 已打开输出、帧循环正在写帧：此刻写 pid 记录并退出，
+// 看门狗才有事可做（否则可能是渲染根本没启动，证不了看门狗）。
 const tempPath = path.join(
   path.dirname(process.env.OUT_PATH),
   '.' + path.basename(process.env.OUT_PATH) + '.partial-' + child.pid,
 );
 const startedAt = Date.now();
 const timer = setInterval(() => {
-  if (existsSync(tempPath) || Date.now() - startedAt > 10000) {
+  const sawTemp = existsSync(tempPath);
+  if (sawTemp || Date.now() - startedAt > 10000) {
     clearInterval(timer);
+    writeFileSync(process.env.PID_FILE, JSON.stringify({
+      pid: child.pid, pgid: child.pid, sawTemp, exitedAt: Date.now(),
+    }));
     process.exit(0);
   }
 }, 50);
@@ -123,27 +127,24 @@ test('父进程退出后看门狗整组终止：CLI 与其 FFmpeg 在 5 s 内消
   parent.stderr.on('data', (chunk) => { parentStderr += chunk; });
   const parentClosed = new Promise((resolve) => { parent.on('close', (code) => resolve(code)); });
 
+  // 文件先被创建、随后才写入内容：必须等到能解析出完整 JSON 为止，不能只看「文件存在」。
+  // 父进程是在「临时成片已经出现」之后才写这份记录的，所以读到它 = 渲染确实在进行中。
+  let childInfo = null;
   const hasPid = await waitFor(() => {
     try {
-      readFileSync(pidFile, 'utf8');
-      return true;
+      childInfo = JSON.parse(readFileSync(pidFile, 'utf8'));
+      return Number.isInteger(childInfo?.pgid);
     } catch {
       return false;
     }
-  }, { timeoutMs: 15000, intervalMs: 20 });
+  }, { timeoutMs: 30000, intervalMs: 20 });
   assert.ok(hasPid, `父进程没有写出子进程 pid：${parentStderr}`);
-  const { pgid } = JSON.parse(readFileSync(pidFile, 'utf8'));
-
-  // 父进程还没退出：CLI 必须已经在自己的进程组里跑着（否则这条测试证不了看门狗）。
-  assert.ok(groupAlive(pgid), `父进程退出前渲染进程组 ${pgid} 就已不存在，场景不成立`);
+  const { pgid, sawTemp } = childInfo;
+  assert.equal(sawTemp, true, '父进程退出时渲染应已开始写临时成片（否则证不了看门狗）');
   assert.equal(await parentClosed, 0, `父进程异常退出：${parentStderr}`);
-  const exitedAt = Date.now();
+
   const gone = await waitFor(() => !groupAlive(pgid), { timeoutMs: 5000, intervalMs: 50 });
   assert.ok(gone, `父进程退出后 5 s 内进程组 ${pgid} 仍存活（看门狗未生效）`);
-  assert.ok(
-    Date.now() - exitedAt < 5000,
-    `整组消失耗时 ${Date.now() - exitedAt} ms，超出 5 s 预算`,
-  );
 
   // 整组消失 ≠ 成片被换掉：取消/异常退出路径永远不碰已有成片。
   assert.equal(readFileSync(outPath, 'utf8'), SENTINEL, '异常退出不得改动已有成片');
