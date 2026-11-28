@@ -106,9 +106,14 @@ export function createRenderPause({
     };
   }
 
-  /** 轮询到「组内没有成员仍处于停止态」；组已经消失视为已恢复（没有什么还在停着）。 */
-  async function confirmRunning(pgid) {
-    const deadline = Date.now() + confirmTimeoutMs;
+  /**
+   * 轮询到「组内没有成员仍处于停止态」；组已经消失视为已恢复（没有什么还在停着）。
+   *
+   * `timeoutMs` 允许取消前的唤醒用更短的确认预算（500 ms）：那里只是尽力唤醒，
+   * 等不到就照常继续 `SIGTERM`，没必要沿用正常恢复的 1 s。
+   */
+  async function confirmRunning(pgid, timeoutMs = confirmTimeoutMs) {
+    const deadline = Date.now() + timeoutMs;
     let last = [];
     for (;;) {
       const inspected = inspectGroupStatesFn(pgid);
@@ -125,7 +130,7 @@ export function createRenderPause({
     }
     return {
       ok: false,
-      reason: `SIGCONT 后 ${confirmTimeoutMs} ms 内进程组 ${pgid} 仍未恢复运行：${describeMembers(last)}`,
+      reason: `SIGCONT 后 ${timeoutMs} ms 内进程组 ${pgid} 仍未恢复运行：${describeMembers(last)}`,
     };
   }
 
