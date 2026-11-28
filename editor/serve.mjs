@@ -25,6 +25,11 @@ import { resolvePreset } from '../shared/presets.js';
 
 import { createResponder } from './http-response.mjs';
 import {
+  applyProgressLine,
+  createProgressSnapshot,
+  settleProgress,
+} from './render-progress.mjs';
+import {
   checkRealAncestor,
   createPathGuard,
   isInsideRoots,
@@ -611,42 +616,70 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   /** 服务进程级单例渲染任务；进程重启即清空，结束后的报告保留到下一次启动。 */
   let renderTask = null;
 
-  /** GET /api/render：没有任务时明确返回 null；三态之外的进度字段一律不提供。 */
+  /** GET /api/render：没有任务时明确返回 null；任务字段以服务端内存为唯一事实来源。 */
   function handleGetRender({ sendJson }) {
     sendJson(200, { ok: true, task: renderTask });
   }
 
   /**
    * 以参数数组启动真正出片的 CLI，并持续消费两个输出流，避免长报告填满管道缓冲后卡死。
-   * 进程 close 后才把报告、退出码与三态一次性写回任务；不复制、不迁移任何渲染逻辑。
+   *
+   * `--progress` 让 CLI 在 stdout 上逐行发 NDJSON 事件：这里按行解析，只把 stage / progress /
+   * report 三类事件应用到一个纯状态模块（editor/render-progress.mjs），非法、未知、重复、
+   * 乱序的行一律由模块忽略。进程 close 后才把报告、退出码与终态写回任务；不复制任何渲染逻辑。
    */
   function launchRender(task, absoluteProjectPath, absoluteOut) {
     const child = spawn(process.execPath, [
       RENDER_CLI,
+      '--progress',
       '--project', absoluteProjectPath,
       '--preset', task.preset,
       '--out', absoluteOut,
     ], { shell: false, cwd: REPO_ROOT });
 
-    let stdout = '';
+    let stdoutBuffer = '';
     let stderr = '';
-    child.stdout.on('data', (chunk) => { stdout += chunk; });
+
+    /** 消费一行 NDJSON；模块返回新快照，这里只覆盖协议负责的三个字段。 */
+    function applyLine(line) {
+      const next = applyProgressLine(task, line);
+      task.stage = next.stage;
+      task.progress = next.progress;
+      task.report = next.report;
+    }
+
+    child.stdout.on('data', (chunk) => {
+      stdoutBuffer += chunk;
+      let newline = stdoutBuffer.indexOf('\n');
+      while (newline >= 0) {
+        applyLine(stdoutBuffer.slice(0, newline));
+        stdoutBuffer = stdoutBuffer.slice(newline + 1);
+        newline = stdoutBuffer.indexOf('\n');
+      }
+    });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
 
     function settle(exitCode, fallbackError) {
+      // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则模块会忽略。
+      if (stdoutBuffer.trim() !== '') {
+        applyLine(stdoutBuffer);
+        stdoutBuffer = '';
+      }
+
       task.exitCode = exitCode;
       task.finishedAt = new Date().toISOString();
       if (exitCode === 0) {
-        // 成功报告沿用 stdout（stderr 只可能有「提示」等非报告内容）。
-        task.report = stdout;
+        // 成功：百分比 100 只在这里落定（CLI 已完成成片检查与报告），报告来自 report 事件。
+        task.progress = settleProgress(task, 'success').progress;
         task.status = 'success';
-      } else {
-        // 配置 / 画幅校验失败时 CLI 把报告写在 stderr，stdout 可能完全为空；
-        // 两流都 drain 后合并呈现，失败报告才不会变成空字符串。
-        task.report = [stdout.trim(), stderr.trim()].filter(Boolean).join('\n');
-        task.status = 'failure';
-        task.error = fallbackError || stderr.trim() || `渲染 CLI 以退出码 ${exitCode} 结束`;
+        return;
       }
+
+      // 失败：CLI 按协议不发 report 事件，错误全文在 stderr；stdout 是 NDJSON，不能当报告。
+      task.progress = settleProgress(task, 'failure').progress;
+      task.report = [task.report, stderr.trim()].filter(Boolean).join('\n');
+      task.status = 'failure';
+      task.error = fallbackError || stderr.trim() || `渲染 CLI 以退出码 ${exitCode} 结束`;
     }
 
     child.on('error', (error) => settle(null, `渲染 CLI 启动失败：${error.message}`));
@@ -732,6 +765,9 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         return;
       }
 
+      // 初始快照就带 stage/progress：POST 返回与紧随其后的 GET 都不会缺字段；
+      // 准备阶段没有帧，percent 必须是 null，不能靠阶段编造百分比。
+      const snapshot = createProgressSnapshot();
       Object.assign(task, {
         project: resolved.relativePath,
         preset,
@@ -739,7 +775,9 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         startedAt: new Date().toISOString(),
         finishedAt: undefined,
         exitCode: undefined,
-        report: '',
+        stage: snapshot.stage,
+        progress: snapshot.progress,
+        report: snapshot.report,
       });
       const accepted = { ...task };
       try {
