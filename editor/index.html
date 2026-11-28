@@ -98,6 +98,25 @@
         <input id="render-out" type="text" spellcheck="false" aria-label="成片输出路径">
       </div>
       <p class="hint">输出路径相对项目配置所在目录解析，最终必须落在仓库内。</p>
+
+      <div class="fade-panel" id="fade-panel">
+        <h3>淡入淡出</h3>
+        <div class="row">
+          <label class="toggle"><input id="fade-in-enabled" type="checkbox"> 淡入</label>
+          <input id="fade-in-ms" type="number" step="100" aria-label="淡入时长（毫秒）">
+          <span class="hint">ms</span>
+        </div>
+        <div class="row">
+          <label class="toggle"><input id="fade-out-enabled" type="checkbox"> 淡出</label>
+          <input id="fade-out-ms" type="number" step="100" aria-label="淡出时长（毫秒）">
+          <span class="hint">ms</span>
+        </div>
+        <p class="hint">只作用于 HUD 的透明通道，源视频画面不变；淡入锚定 HUD 有效区间起点、淡出锚定终点，线性渐变。</p>
+        <p class="hint">任一端超过有效区间一半时，出片会截断为该端半区间并给出提示（报告里写明实际生效时长）。</p>
+        <p class="hint" id="fade-summary">—</p>
+        <ul id="fade-errors" class="message-list error"></ul>
+        <ul id="fade-warnings" class="message-list"></ul>
+      </div>
       <div class="row row-between">
         <div id="render-status" class="summary">尚未启动</div>
         <button id="render-start" type="button" class="primary">开始渲染</button>

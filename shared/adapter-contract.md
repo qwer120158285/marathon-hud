@@ -67,7 +67,7 @@
 | `motion` / `fps` / `alignmentOffsetMs` | 有时间轴时按帧号取运动指标 |
 | `metrics` | 没有时间轴的浏览器预览用的静态层参考帧 |
 | `activity` / `weatherSnapshot` / `timezone` | 静态覆盖数据 |
-| `fade` | 淡入淡出参数，未传时恒等（alpha 恒 1） |
+| `fade` | 淡入淡出参数（工程配置的 `fade`，两端开关 + 毫秒）；未传时按 `shared/fade.js` 的默认值，两端关闭、alpha 恒 1 |
 | `createCanvas` | 适配层注入的画布工厂 |
 
 核心在构造时预绘一次静态层，之后复用同一张输出画布，对外提供两个方法：

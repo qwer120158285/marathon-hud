@@ -10,6 +10,12 @@
  */
 import { BUILTIN_PRESETS, BUILTIN_PRESET_IDS, resolvePreset } from '../shared/presets.js';
 import { createHudRenderer } from '../core/hud-core.mjs';
+import {
+  FADE_MAX_MS,
+  formatFadeSummary,
+  normalizeFade,
+  resolveFade,
+} from '../shared/fade.js';
 import { describeOverflow, resolveComponentRect, safeAreaOverflow } from '../shared/layout.js';
 import { formatNumber } from '../shared/format.js';
 import { assetExtension, classifyAsset } from '../shared/asset-types.js';
@@ -66,6 +72,13 @@ const ui = {
   renderPreset: document.getElementById('render-preset'),
   renderOut: document.getElementById('render-out'),
   renderStart: document.getElementById('render-start'),
+  fadeInEnabled: document.getElementById('fade-in-enabled'),
+  fadeInMs: document.getElementById('fade-in-ms'),
+  fadeOutEnabled: document.getElementById('fade-out-enabled'),
+  fadeOutMs: document.getElementById('fade-out-ms'),
+  fadeSummary: document.getElementById('fade-summary'),
+  fadeErrors: document.getElementById('fade-errors'),
+  fadeWarnings: document.getElementById('fade-warnings'),
   renderStatus: document.getElementById('render-status'),
   renderErrors: document.getElementById('render-errors'),
   renderReport: document.getElementById('render-report'),
@@ -124,6 +137,8 @@ const state = {
   renderActionErrors: [],
   /** 输出框被用户改过后，不再用项目配置的默认值覆盖。 */
   renderOutTouched: false,
+  /** 淡入淡出输入被拒的原因（与 Schema 同口径的 UI 兜底）；保存成功后清空。 */
+  fadeErrors: [],
   /** 素材面板：授权根（真实路径）、当前相对目录、表项与只读浏览的结果/错误。 */
   assetRoots: [],
   assetDir: '',
@@ -695,6 +710,61 @@ function stopRenderPolling() {
   state.renderPollingInFlight = false;
 }
 
+/**
+ * 淡入淡出面板：两端开关与毫秒直接写 `state.project.fade`，复用 saveProject() 落盘。
+ *
+ * 默认值、截断规则与文案都来自 shared/fade.js（与 CLI 报告、stderr 提示同一来源），
+ * 面板不自己判断阈值。编辑器没有播放时间轴，`previewRenderer.interval` 恒为 null，
+ * 因此这里展示的是配置值本身；区间一半的截断在出片时发生，报告会写实际生效时长。
+ */
+function renderFadePanel() {
+  if (state.project === null) return;
+
+  const fade = normalizeFade(state.project.fade);
+  ui.fadeInEnabled.checked = fade.in.enabled;
+  ui.fadeInMs.value = String(fade.in.ms);
+  ui.fadeInMs.disabled = !fade.in.enabled;
+  ui.fadeOutEnabled.checked = fade.out.enabled;
+  ui.fadeOutMs.value = String(fade.out.ms);
+  ui.fadeOutMs.disabled = !fade.out.enabled;
+
+  const resolved = resolveFade({ fade: state.project.fade, interval: state.previewRenderer?.interval ?? null });
+  ui.fadeSummary.textContent = `当前配置：${formatFadeSummary(resolved)}`;
+  ui.fadeErrors.replaceChildren(
+    ...state.fadeErrors.map((message) => messageItem('淡入淡出', message, true)),
+  );
+  ui.fadeWarnings.replaceChildren(
+    ...resolved.warnings.map((message) => messageItem('淡入淡出', message, false)),
+  );
+}
+
+/**
+ * 写入一端淡入淡出配置：先改内存 → 复用 saveProject()（Schema 仍由服务端复核）→ 被拒时回滚。
+ * 与对齐偏移、素材写回同一套模式，面板与磁盘始终一致。
+ */
+async function commitFadeSide(side, patch) {
+  if (state.project === null) return;
+
+  const current = normalizeFade(state.project.fade);
+  const nextSide = { ...current[side], ...patch };
+  const label = side === 'in' ? '淡入' : '淡出';
+  if (!Number.isInteger(nextSide.ms) || nextSide.ms < 1 || nextSide.ms > FADE_MAX_MS) {
+    state.fadeErrors = [`${label}时长必须是 1–${FADE_MAX_MS} ms 的整数`];
+    renderFadePanel();
+    return;
+  }
+
+  state.fadeErrors = [];
+  const snapshot = state.project.fade;
+  state.project = { ...state.project, fade: { ...current, [side]: nextSide } };
+  const saved = await saveProject();
+  if (!saved) {
+    // 联合校验或服务端 Schema 拒绝：回到写回前，界面不留下「看起来已保存」的假象。
+    state.project = { ...state.project, fade: snapshot };
+  }
+  renderFadePanel();
+}
+
 /** 三态展示只认服务端的 task.status，不自己推算百分比或阶段。 */
 function renderRenderPanel() {
   if (state.project === null) return;
@@ -739,6 +809,8 @@ function renderRenderPanel() {
   const report = task?.report ?? '';
   ui.renderReport.textContent = report;
   ui.renderReport.hidden = report.length === 0;
+
+  renderFadePanel();
 }
 
 /**
@@ -1285,6 +1357,20 @@ ui.save.addEventListener('click', () => {
 
 ui.renderStart.addEventListener('click', () => {
   startRender();
+});
+
+// 淡入淡出：开关立即生效，毫秒在 change（失焦 / 回车）时写入，避免边打字边落盘。
+ui.fadeInEnabled.addEventListener('change', () => {
+  commitFadeSide('in', { enabled: ui.fadeInEnabled.checked });
+});
+ui.fadeInMs.addEventListener('change', () => {
+  commitFadeSide('in', { ms: Number(ui.fadeInMs.value) });
+});
+ui.fadeOutEnabled.addEventListener('change', () => {
+  commitFadeSide('out', { enabled: ui.fadeOutEnabled.checked });
+});
+ui.fadeOutMs.addEventListener('change', () => {
+  commitFadeSide('out', { ms: Number(ui.fadeOutMs.value) });
 });
 
 ui.renderOut.addEventListener('input', () => {
