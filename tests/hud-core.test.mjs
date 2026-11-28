@@ -175,6 +175,14 @@ test('CLI 与浏览器适配器都通过核心取 HUD，不各自调用 prepareS
   assert.match(editor, /from\s+['"]\.\.\/core\/hud-core\.mjs['"]/);
 });
 
+// 接口契约以文档形式冻结：核心职责与固定计算顺序必须写清楚（ADR-0007）。
+test('适配器契约文档写明唯一计算顺序与核心 / 适配器职责', () => {
+  const doc = readFileSync(path.join(REPO_ROOT, 'shared/adapter-contract.md'), 'utf8');
+  assert.match(doc, /唯一计算顺序/);
+  assert.match(doc, /createHudRenderer/);
+  assert.match(doc, /renderMetrics/);
+});
+
 // 恒等路径：没有区间就没有淡入淡出，alpha 恒 1；区间外 alpha 为 0。
 test('fadeAlphaAt：未启用淡入淡出时恒为 1，区间外为 0', () => {
   const resolvedFade = resolveFade({ fade: null, interval: null });
