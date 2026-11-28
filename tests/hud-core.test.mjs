@@ -163,6 +163,18 @@ test('hudIntervalOf 取运动序列首末采样点，空序列返回 null', () =
   assert.equal(hudIntervalOf({ samples: [] }), null);
 });
 
+// 计算顺序只有一处定义：适配器不得各自 import prepareStatic / drawFrame 重算绘制规则。
+test('CLI 与浏览器适配器都通过核心取 HUD，不各自调用 prepareStatic / drawFrame', () => {
+  const editor = readFileSync(path.join(REPO_ROOT, 'editor/editor.js'), 'utf8');
+  const frameLoop = readFileSync(path.join(REPO_ROOT, 'cli/frame-loop.mjs'), 'utf8');
+  const render = readFileSync(path.join(REPO_ROOT, 'cli/render.mjs'), 'utf8');
+
+  for (const [label, source] of [['editor/editor.js', editor], ['cli/frame-loop.mjs', frameLoop], ['cli/render.mjs', render]]) {
+    assert.doesNotMatch(source, /from\s+['"][^'"]*shared\/hud\.js['"]/, `${label} 不应直接 import shared/hud.js`);
+  }
+  assert.match(editor, /from\s+['"]\.\.\/core\/hud-core\.mjs['"]/);
+});
+
 // 恒等路径：没有区间就没有淡入淡出，alpha 恒 1；区间外 alpha 为 0。
 test('fadeAlphaAt：未启用淡入淡出时恒为 1，区间外为 0', () => {
   const resolvedFade = resolveFade({ fade: null, interval: null });
