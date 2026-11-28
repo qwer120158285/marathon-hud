@@ -67,6 +67,25 @@
       <p class="hint" id="asset-status"></p>
       <p class="hint" id="asset-probe-spec"></p>
       <p class="hint" id="asset-probe-tcx-spec"></p>
+
+      <div class="offset-panel" id="offset-panel">
+        <h3>建议偏移量</h3>
+        <p class="hint" id="offset-creation-time">容器创建时刻：—</p>
+        <p class="hint" id="offset-first-sample">运动记录首点时刻：—</p>
+        <p class="hint" id="offset-delta">时间差：—</p>
+        <p class="hint" id="offset-source">数据来源：—</p>
+        <p class="hint" id="offset-suggestion">建议偏移量：—</p>
+        <p class="hint" id="offset-reason" hidden></p>
+        <p class="hint">容器创建时刻只作建议依据，不代表绝对可信的拍摄时刻；建议值经「采用」才会写入对齐偏移。</p>
+        <p class="hint" id="offset-current">当前已确认对齐偏移：— ms</p>
+        <div class="row">
+          <label class="hint" for="offset-input">微调（ms）</label>
+          <input id="offset-input" type="number" step="1" aria-label="对齐偏移（毫秒）">
+          <button id="offset-apply" type="button">采用建议值</button>
+          <button id="offset-save" type="button">保存偏移</button>
+        </div>
+        <p class="hint">负数 = 视频开始早于运动记录开始；正数 = 晚于。</p>
+      </div>
     </section>
 
     <section class="panel" id="render-panel">

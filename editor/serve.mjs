@@ -10,14 +10,14 @@
  */
 import { spawn } from 'node:child_process';
 import {
-  createReadStream, existsSync, lstatSync, readFileSync, readdirSync, statSync,
+  createReadStream, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
-import { probeVideo } from '../cli/ffprobe.mjs';
+import { probeVideoDetails } from '../cli/ffprobe.mjs';
 import { readTcx } from '../data/tcx.mjs';
 import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
@@ -408,6 +408,109 @@ function resolveAssetFile(assetRoots, requestedPath) {
   };
 }
 
+/** 建议偏移量的数据来源（展示用，明确「哪两个时刻相减」）。 */
+const CREATION_TIME_SOURCE = 'ffprobe format.tags.creation_time';
+const FIRST_SAMPLE_SOURCE = 'TCX activity startTimeUtc';
+
+/**
+ * 从当前工程的 TCX 读首点时刻，作为建议偏移量的另一半依据。
+ *
+ * 读取失败不算探测失败：视频本身是好的，调用方只需要拿到具体原因并给出「不可信」。
+ * 工程不在授权根内、TCX 缺失或损坏都各给一条可诊断的中文原因。
+ *
+ * @returns {{ok:true, firstSampleTime:string} | {ok:false, firstSampleTime:null, reason:string}}
+ */
+function readProjectFirstSampleTime(assetRoots, realRoots, projectAbsolutePath) {
+  let project;
+  try {
+    project = JSON.parse(readFileSync(projectAbsolutePath, 'utf8'));
+  } catch (error) {
+    return {
+      ok: false,
+      firstSampleTime: null,
+      reason: `当前工程配置无法读取（${error.message}），取不到运动记录首点时刻`,
+    };
+  }
+
+  const tcxPath = project?.tcx?.path;
+  if (typeof tcxPath !== 'string' || tcxPath.trim() === '') {
+    return { ok: false, firstSampleTime: null, reason: '当前工程没有指定运动记录文件（TCX），取不到首点时刻' };
+  }
+
+  const absoluteTcx = path.resolve(path.dirname(projectAbsolutePath), tcxPath.trim());
+  if (!isInsideRoots(assetRoots.map((root) => root.lexical), absoluteTcx)) {
+    return { ok: false, firstSampleTime: null, reason: '当前工程的运动记录文件不在授权根目录内，无法读取首点时刻' };
+  }
+
+  // 词法命中后再用真实路径复核，避免工程里的路径经由符号链接读到授权范围外。
+  let realTcx;
+  try {
+    realTcx = realpathSync(absoluteTcx);
+  } catch {
+    return { ok: false, firstSampleTime: null, reason: `无法读取当前工程的运动记录文件（TCX）：${tcxPath}（文件不存在）` };
+  }
+  if (!isInsideRoots(realRoots, realTcx)) {
+    return { ok: false, firstSampleTime: null, reason: '当前工程的运动记录文件经真实路径解析后不在授权根目录内，无法读取首点时刻' };
+  }
+
+  try {
+    return { ok: true, firstSampleTime: readTcx(realTcx).startTimeUtc };
+  } catch (error) {
+    return {
+      ok: false,
+      firstSampleTime: null,
+      reason: `无法读取当前工程的运动记录文件（TCX）：${error.message}`,
+    };
+  }
+}
+
+/**
+ * 由创建时刻与运动记录首点时刻推导建议偏移量（Q37）。
+ *
+ * 符号口径：`creationTime − firstSampleTime`，即视频 0 秒对应的运动时刻。
+ * 视频开始早于运动记录 → 负数，晚于 → 正数。
+ * 只有三项条件同时满足才可信：创建时刻可解析、首点存在、|差值| ≤ 视频时长；
+ * 否则只回原始时刻与具体不可信原因，绝不给出建议值。
+ */
+function buildOffsetSuggestion({ creationTime, probed, firstSample }) {
+  const suggestion = {
+    creationTime,
+    firstSampleTime: firstSample.ok ? firstSample.firstSampleTime : null,
+    deltaMs: null,
+    videoDurationMs: Math.round(probed.durationSec * 1000),
+    source: `${CREATION_TIME_SOURCE} − ${FIRST_SAMPLE_SOURCE}`,
+    trustworthy: false,
+    suggestedOffsetMs: null,
+    reason: null,
+  };
+
+  // 创建时刻只是建议依据，缺了就没什么可算的；这里不把它当「拍摄时刻」宣传。
+  if (creationTime === null) {
+    return { ...suggestion, reason: '容器创建时刻缺失或无法解析，无法推导建议偏移量' };
+  }
+  if (!firstSample.ok) {
+    return { ...suggestion, reason: `${firstSample.reason}，无法推导建议偏移量` };
+  }
+
+  const creationMs = Date.parse(creationTime);
+  const firstSampleMs = Date.parse(suggestion.firstSampleTime);
+  if (!Number.isFinite(creationMs) || !Number.isFinite(firstSampleMs)) {
+    return { ...suggestion, reason: '创建时刻或运动记录首点时刻无法解析为时间，无法推导建议偏移量' };
+  }
+
+  const deltaMs = Math.round(creationMs - firstSampleMs);
+  if (Math.abs(deltaMs) > suggestion.videoDurationMs) {
+    return {
+      ...suggestion,
+      deltaMs,
+      reason: `创建时刻与运动记录首点时刻相差 ${Math.round(deltaMs / 1000)} s，`
+        + `超过视频时长 ${(suggestion.videoDurationMs / 1000).toFixed(3)} s，超出合理范围`,
+    };
+  }
+
+  return { ...suggestion, deltaMs, trustworthy: true, suggestedOffsetMs: deltaMs };
+}
+
 /**
  * `GET /api/asset/probe`：只读探测授权根内的素材，返回规格与相对项目配置的路径。
  *
@@ -418,7 +521,7 @@ function resolveAssetFile(assetRoots, requestedPath) {
  * 端点完全不写项目配置——写回仍走编辑器现有的 `saveProject()` → `PUT /api/project`。
  */
 function handleAssetProbe(
-  assetRoots, root, requestedAsset, requestedProject, { sendJson, sendErrors },
+  assetRoots, realRoots, root, requestedAsset, requestedProject, { sendJson, sendErrors },
 ) {
   const resolved = resolveAssetFile(assetRoots, requestedAsset);
   if (!resolved.ok) {
@@ -440,13 +543,28 @@ function handleAssetProbe(
 
   if (kind === 'video') {
     let probed;
+    let creationTime;
     try {
-      probed = probeVideo(resolved.absolutePath);
+      const details = probeVideoDetails(resolved.absolutePath);
+      const { creationTime: parsedCreationTime, ...spec } = details;
+      probed = spec;
+      creationTime = parsedCreationTime;
     } catch (error) {
       sendErrors(422, resolved.path, [`源视频探测失败：${error.message}`]);
       return;
     }
-    sendJson(200, { ok: true, path: resolved.path, relativePath, kind: 'video', probed });
+    // 建议值需要视频与 TCX 两条信息；TCX 读不到只降级为「不可信」，不让整个探测失败。
+    const firstSample = readProjectFirstSampleTime(
+      assetRoots, realRoots, projectResolved.absolutePath,
+    );
+    sendJson(200, {
+      ok: true,
+      path: resolved.path,
+      relativePath,
+      kind: 'video',
+      probed,
+      offsetSuggestion: buildOffsetSuggestion({ creationTime, probed, firstSample }),
+    });
     return;
   }
 
@@ -464,7 +582,16 @@ function handleAssetProbe(
       trackpoints: activity.trackpointCount,
       laps: activity.laps.length,
     };
-    sendJson(200, { ok: true, path: resolved.path, relativePath, kind: 'tcx', probed });
+    sendJson(200, {
+      ok: true,
+      path: resolved.path,
+      relativePath,
+      kind: 'tcx',
+      probed,
+      // 首点时刻是建议偏移量的依据之一；展示在探测结果里，供使用者核对原始来源。
+      firstSampleTime: activity.startTimeUtc,
+      firstSampleSource: `TCX 首个 Trackpoint 时刻（${FIRST_SAMPLE_SOURCE}）`,
+    });
     return;
   }
 
@@ -663,7 +790,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
           return;
         }
         handleAssetProbe(
-          assetRoots, absoluteRoot,
+          assetRoots, realRoots, absoluteRoot,
           url.searchParams.get('path'), url.searchParams.get('project'), responder,
         );
         return;
