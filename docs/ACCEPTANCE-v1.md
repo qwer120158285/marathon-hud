@@ -388,8 +388,11 @@ npm run accept:golden
 - [x] **双时间组件**：独立 `time` 组件默认关闭，同时显示墙钟与已用时间（`HH:MM:SS`）；
   墙钟按「活动起始 UTC + `tMs` → 工程时区」计算，跨午夜 / 时区 / 夏令时边界有纯函数断言，
   不使用渲染机器时间；缺起始时间或 `tMs` 时整块不画。覆盖：`tests/time-component.test.mjs`。
-- [x] **路线配色**：已完成段 `#2ECC71`、未完成段 `rgba(255,255,255,0.28)`、方向箭头 `#FF4D4F`，
+- [x] **路线配色**：已完成段 `#2ECC71`、未完成段 `rgba(255,255,255,0.42)`、方向箭头 `#FF4D4F`，
   横竖屏共用同一组主题常量；只改绘制常量，不动地图投影与路线几何。覆盖：`tests/route-colors.test.mjs`。
+  未完成段由 #28 初定的 0.28 回调至 0.42：合并复核时 `npm run accept:video` 在亮背景素材上
+  判定「组件 route 没有留下任何墨迹」（实测最大色差 27，判据是 `max|ΔRGB| > 32`）；
+  0.42 与 #28 之前的对比度一致，仍明显暗于完成段，回调后成片验收恢复通过。
 - [x] **编码配置**：`output.crf`（0–51，默认 19）与 `output.preset`（FFmpeg 词表，默认 `medium`）
   从配置读取并进入 FFmpeg 参数；默认仍是 `libx264` / `yuv420p` / 19 / medium，不开放码率、
   不引入 `quality` 字段。覆盖：`tests/encode-baseline.test.mjs`、`tests/ffmpeg-args.test.mjs`、
@@ -401,7 +404,9 @@ npm run accept:golden
   `docs/encoding-baseline-report.md`。**报告不构成默认配置变更**，采纳 H.265 仍需用户审查。
   覆盖：`tests/encode-baseline.test.mjs`。
 - [x] **基准图策略**：修 bug 与新增组件阶段基准图零像素变化；仅在轨迹改色（#28）一次性重生成
-  `tests/golden/*.png` 并审查 diff。当前基线见第 7 节，阈值与反例用例保持不变。
+  `tests/golden/*.png` 并审查 diff。合并复核时未完成段回调 0.42 同属轨迹改色，基准图随之
+  第二次重生成（diff 仅路线描边像素，2812 px，其余组件零变化）。当前基线见第 7 节，
+  阈值与反例用例保持不变。
 
 **约束核对**：仍是 Node CLI + Canvas HUD + FFmpeg 一条链路；没有新增服务、框架或依赖；
 分辨率 / 帧率 / 画幅不变，不引入 scale / crop / pad；CLI 中文 stdout 与退出码语义不变。

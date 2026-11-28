@@ -94,7 +94,9 @@
   `running` / `success` / `failure` 三态与 `409` 语义不变。编辑器只显示「总体进度 + 当前阶段」。
 - **进度文件所有权**：显式 CLI 路径截断写入并在渲染后保留；服务临时文件按任务清理。
 - **组件扩展**：新增 `time` 组件与 `progress.subcomponents.elevationProfile`，均默认关闭；
-  路线完成段 `#2ECC71`、未完成段 `rgba(255,255,255,0.28)`、方向箭头 `#FF4D4F`。
+  路线完成段 `#2ECC71`、未完成段 `rgba(255,255,255,0.42)`、方向箭头 `#FF4D4F`
+  （未完成段由 0.28 回调至 0.42：0.28 在亮背景素材上与源帧最大色差仅 27，
+  过不了成片验收 `max|ΔRGB| > 32` 的「组件必须留下墨迹」判据）。
 - **编码配置**：`output.crf`（0–51，默认 19）与 `output.preset`（FFmpeg 词表，默认 `medium`）
   可由配置读取；默认仍为 H.264 / CRF 19 / medium / yuv420p，未开放码率、未引入 `quality` 字段。
   实验数据与结论见 `docs/encoding-baseline-report.md` 与 ADR 0010，**不构成默认配置变更**。

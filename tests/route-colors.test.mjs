@@ -3,7 +3,9 @@
  *
  * 接缝沿用既有「prepareStatic + drawFrame 纯绘制 + 录制型 context」：
  * 断言的是落笔那一刻的 `strokeStyle` / `fillStyle`，而不是读实现里的私有变量。
- * 期望色值来自 issue #28 的验收项（独立事实源）：#2ECC71 / rgba(255, 255, 255, 0.28) / #FF4D4F。
+ * 期望色值来自 issue #28 的验收项（独立事实源）：#2ECC71 / rgba(255, 255, 255, 0.42) / #FF4D4F。
+ * 未完成段的 0.42 是 #28 落地后按成片验收回调的值（0.28 在亮素材上最大色差只有 27，
+ * 过不了「每个组件都要留下墨迹」的 `max|ΔRGB| > 32` 判据），语义不变：仍明显暗于完成段。
  *
  * 几何不变由「改色前代码导出的投影坐标 fixture」保证：
  * 只允许改绘制常量，投影、截断点与航向必须逐坐标不变。
@@ -22,7 +24,7 @@ const routeComponent = sample.layout.components.find((component) => component.id
 const fullMetrics = sample.samples.find((entry) => entry.id === 'full').metrics;
 
 const DONE_COLOR = '#2ECC71';
-const BASE_COLOR = 'rgba(255, 255, 255, 0.28)';
+const BASE_COLOR = 'rgba(255, 255, 255, 0.42)';
 const ARROW_COLOR = '#FF4D4F';
 
 /**

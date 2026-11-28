@@ -20,9 +20,11 @@ test(
   '渲染面板：目标预设来自项目，启动后先显示渲染中再显示成功、退出码与 CLI 报告',
   { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false, timeout: 120000 },
   async (t) => {
-    // 1 s 竖屏视频 + 同时含横屏目标预设：真实出片留出观察运行中三态与进度的窗口。
+    // 5 s 竖屏视频 + 同时含横屏目标预设：真实出片留出观察运行中三态与进度的窗口。
+    // 1 s 素材只有 30 帧，渲染阶段常常短于面板 1 s 的轮询间隔，会让「渲染中」整段被跳过
+    // （并行跑测试时尤其明显）；5 s 素材把渲染阶段拉到 2 s 以上，采样才有稳定余量。
     const video = makeVideo({
-      key: 'editor-render-panel-success', width: 1080, height: 1920, seconds: 1, color: '0x2E8B57',
+      key: 'editor-render-panel-success', width: 1080, height: 1920, seconds: 5, color: '0x2E8B57',
     });
     const outDir = path.join(REPO_ROOT, 'out');
     mkdirSync(outDir, { recursive: true });
