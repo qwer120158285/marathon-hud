@@ -21,6 +21,10 @@ status: accepted
   "tcx": {},
   "timezone": "Asia/Shanghai",
   "alignmentOffsetMs": 0,
+  "fade": {
+    "in": { "enabled": false, "ms": 2000 },
+    "out": { "enabled": false, "ms": 2000 }
+  },
   "weatherSnapshot": {},
   "fonts": [],
   "output": {}
@@ -40,6 +44,7 @@ status: accepted
 | `tcx` | 运动数据文件路径及解析信息 |
 | `timezone` | 活动时间解释所使用的时区 |
 | `alignmentOffsetMs` | 视频与运动数据的时间对齐偏移 |
+| `fade` | 淡入淡出：`in` / `out` 两端各自 `enabled` 与 `ms`（默认 2000，上限 60000）；只作用于 HUD alpha，缺省视为两端关闭 |
 | `weatherSnapshot` | 天气数据快照，避免重复查询导致结果变化 |
 | `fonts` | 字体资源及注册配置 |
 | `output` | 输出分辨率、帧率、编码等配置 |
