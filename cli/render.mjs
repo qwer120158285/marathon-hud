@@ -25,8 +25,8 @@ import { createCanvas } from './adapter.mjs';
 import { createCountingSink, runFrameLoop } from './frame-loop.mjs';
 import { buildFfmpegArgs, startFfmpeg, FfmpegError } from './ffmpeg.mjs';
 import { StageError, runExportValidation } from './validate-pipeline.mjs';
+import { createHudRenderer } from '../core/hud-core.mjs';
 import { motionAtFrame } from '../data/interpolate.mjs';
-import { prepareStatic } from '../shared/hud.js';
 import { resolvePreset } from '../shared/presets.js';
 import { jointValidate } from '../shared/layout.js';
 import { formatNumber } from '../shared/format.js';
@@ -154,10 +154,11 @@ function loadDataOrExit(project, projectDir) {
 }
 
 /**
- * 出片前的一切准备工作：导出前全量校验 → 数据源 → 静态层。
+ * 出片前的一切准备工作：导出前全量校验 → 数据源 → 共享 HUD 核心渲染器。
  *
  * `--dry-run` 与完整渲染共用这一段，保证两条路径的校验完全一致，
  * 差别只在最后的 sink 是计数 sink 还是 FFmpeg 的 stdin。
+ * 静态层由核心内部预绘（ADR-0007）：这里只传布局、运动数据与静态覆盖，不拼 prepareStatic 入参。
  *
  * @returns {Promise<object>} 失败时返回 `{ exitCode }`
  */
@@ -204,22 +205,23 @@ async function prepareExport({ args, loaded }) {
   const data = loadDataOrExit(project, projectDir);
   if (data === null) return { exitCode: EXIT_DATA_MISSING };
 
-  // 静态层只预绘一次：底板、标签、单位不随帧变化。
+  // 共享核心：静态层只预绘一次，之后按帧号取 HUD（时间轴、区间、alpha 与合成都由核心负责）。
   const { preset } = validation;
-  const staticCanvas = createCanvas({ width: preset.width, height: preset.height });
-  const firstFrame = motionAtFrame(data.motion, 0, { fps, alignmentOffsetMs });
-  const staticLayer = prepareStatic(staticCanvas.ctx, {
+  const renderer = createHudRenderer({
     preset,
     components: project.layout.components,
-    metrics: { ...firstFrame.metrics, availability: data.motion.availability },
+    motion: data.motion,
     // 整场活动：路线轨迹、总距离与真实 Lap 刻度都从这里取。
     activity: data.activity,
     // 静态覆盖：天气只读配置里的快照，渲染期不联网、不读时钟（ticket #10）。
     weatherSnapshot: project.weatherSnapshot,
     timezone: project.timezone,
+    fps,
+    alignmentOffsetMs,
+    createCanvas,
   });
 
-  return { projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, staticLayer };
+  return { projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, renderer };
 }
 
 /**
@@ -231,17 +233,15 @@ async function dryRun({ args, loaded }) {
   if (prepared.exitCode !== undefined) return prepared.exitCode;
 
   const {
-    projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, staticLayer,
+    projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, renderer,
   } = prepared;
 
   const sink = createCountingSink();
   const stats = await runFrameLoop({
-    motion: data.motion,
     preset,
     fps,
-    alignmentOffsetMs,
     totalFrames,
-    static: staticLayer,
+    renderer,
     sink,
   });
 
@@ -282,7 +282,7 @@ async function renderVideo({ args, loaded }) {
   if (prepared.exitCode !== undefined) return prepared.exitCode;
 
   const {
-    projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, staticLayer,
+    projectPath, validation, preset, data, fps, alignmentOffsetMs, totalFrames, renderer,
   } = prepared;
 
   const argsForFfmpeg = buildFfmpegArgs({
@@ -300,12 +300,10 @@ async function renderVideo({ args, loaded }) {
   let stats;
   try {
     stats = await runFrameLoop({
-      motion: data.motion,
       preset,
       fps,
-      alignmentOffsetMs,
       totalFrames,
-      static: staticLayer,
+      renderer,
       sink: ffmpeg.sink,
     });
     await ffmpeg.finish();
