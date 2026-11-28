@@ -14,7 +14,7 @@ status: accepted
 
 | 事件 | 结构 | 语义 |
 | --- | --- | --- |
-| 阶段 | `{"version":1,"type":"stage","stage":"preparing"\|"rendering"\|"finalizing"}` | 进入阶段时发一次；同一阶段重复进入不再发 |
+| 阶段 | `{"version":1,"type":"stage","stage":"preparing"\|"rendering"\|"finalizing"}` | 进入阶段时发一次；同一阶段重复进入不再发；事件另带 `at`（毫秒时间戳，仅供诊断） |
 | 进度 | `{"version":1,"type":"progress","frame":<0 起>,"totalFrames":<n>}` | 每个已交给 sink 的帧发一次；帧号连续、单调递增 |
 | 报告 | `{"version":1,"type":"report","text":"<最终文本报告原文>"}` | 成功时一次；正文与不带 `--progress` 时的 stdout 报告逐字一致 |
 
@@ -45,9 +45,9 @@ status: accepted
 
 编辑器不在浏览器里推算进度：启动后立即显示 `POST` 返回的任务快照，随后每 1 s `GET /api/render`，刷新、重开标签、第二个标签都读同一份服务端内存状态。已有 `running` 任务时新的 `POST` 在解析 JSON 之后、任何校验之前直接 **409** 并带回当前任务，不排队、不占用新槽位。任务只存在于服务进程内存，重启后 `GET` 返回 `task: null`。
 
-## 取消（占位）
+## 取消（占位，尚未实现）
 
-取消走 `POST /api/render/cancel`，幂等；进程组监管与临时产物清理见 ADR-0008。终态 `canceled`、杀进程组与「永不误删已有成片」的细节**见票 06 补充**，本 ADR 不预定其实现。
+本节只记录方向，**没有对应实现**（本票未做取消）。计划中取消走 `POST /api/render/cancel`，幂等；进程组监管与临时产物清理见 ADR-0008。终态 `canceled`、杀进程组与「永不误删已有成片」的细节**由票 06 落地并补充**；在那之前 `status` 不会出现 `canceled`。
 
 ## 后果与验收
 
