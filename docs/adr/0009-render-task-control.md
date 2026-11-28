@@ -14,7 +14,7 @@ status: accepted
 
 | 事件 | 结构 | 语义 |
 | --- | --- | --- |
-| 阶段 | `{"version":1,"type":"stage","stage":"preparing"\|"rendering"\|"finalizing"}` | 进入阶段时发一次；同一阶段重复进入不再发 |
+| 阶段 | `{"version":1,"type":"stage","stage":"preparing"\|"rendering"\|"finalizing"}` | 进入阶段时发一次；同一阶段重复进入不再发；事件另带 `at`（毫秒时间戳，仅供诊断） |
 | 进度 | `{"version":1,"type":"progress","frame":<0 起>,"totalFrames":<n>}` | 每个已交给 sink 的帧发一次；帧号连续、单调递增 |
 | 报告 | `{"version":1,"type":"report","text":"<最终文本报告原文>"}` | 成功时一次；正文与不带 `--progress` 时的 stdout 报告逐字一致 |
 
