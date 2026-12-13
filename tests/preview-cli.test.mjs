@@ -11,7 +11,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 import { CLI_PATH, REPO_ROOT } from './helpers/cli.mjs';
-import { makeVideo, projectWithVideo } from './helpers/video.mjs';
+import { makeVideo, projectWithVideo, videoWorkDir } from './helpers/video.mjs';
 import { decodePng } from './golden-compare.mjs';
 
 /** 异步跑 CLI；spawnSync 会卡住事件循环，node:test 超时杀不掉进程。 */
@@ -33,6 +33,21 @@ function runCliAsync(args, { timeoutMs = 180000 } = {}) {
       resolve({ code, stdout, stderr });
     });
   });
+}
+
+/** lavfi + libx265 现场合成 10 bit 样本（与 #49 的进程级用例同一口径）。 */
+function make10BitVideo() {
+  const file = path.join(videoWorkDir(), 'spec48-main10-1080x1920.mp4');
+  if (!existsSync(file)) {
+    const result = spawnSync('ffmpeg', [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'color=c=0x123456:s=1080x1920:r=30',
+      '-t', '1', '-c:v', 'libx265', '-pix_fmt', 'yuv420p10le', '-preset', 'ultrafast',
+      '-x265-params', 'log-level=none', file,
+    ], { encoding: 'utf8' });
+    assert.equal(result.status, 0, `合成 10 bit 样本失败：${result.stderr}`);
+  }
+  return file;
 }
 
 /** 用同一帧定义（fps 后 select=eq(n)）从视频抽一帧，禁止 -ss 近似 seek。 */
@@ -334,4 +349,33 @@ test('预览 --progress：逐张发 preview-frame 事件，不发 progress，最
   assert.equal(events.filter((event) => event.type === 'progress').length, 0, '预览不得发视频帧 progress');
   assert.equal(events.at(-1).type, 'report');
   assert.match(events.at(-1).text, /预览完成/);
+});
+
+test('10 bit 预览 --progress：规格提示发 warning 事件，不伪造进度', { timeout: 180000 }, async () => {
+  const projectPath = projectWithVideo(make10BitVideo(), (project) => {
+    project.targetPresets = ['douyin-portrait'];
+  });
+
+  const result = await runCliAsync([
+    '--project', projectPath,
+    '--preset', 'douyin-portrait',
+    '--preview', '--preview-frames', '2',
+    '--preview-dir', './out/preview-warning',
+    '--progress',
+  ]);
+  assert.equal(result.code, 0, result.stderr);
+
+  const events = result.stdout.split('\n').filter((line) => line !== '').map((line) => JSON.parse(line));
+  const warnings = events.filter((event) => event.type === 'warning');
+  assert.equal(warnings.length, 1, `应恰好一条提示事件：${JSON.stringify(events)}`);
+  assert.match(warnings[0].text, /10 bit/);
+  assert.match(warnings[0].text, /yuv420p10le/);
+  assert.match(warnings[0].text, /出片前需准备 8 bit 副本/);
+  for (const field of ['stage', 'frame', 'totalFrames', 'percent', 'index', 'total']) {
+    assert.equal(warnings[0][field], undefined, `提示事件不应带 ${field}`);
+  }
+  assert.equal(events.filter((event) => event.type === 'progress').length, 0, '提示不得伪造视频帧进度');
+  assert.equal(events.filter((event) => event.type === 'preview-frame').length, 2);
+  // 给机器读的事件之外，原有人读的 stderr 提示保持不动。
+  assert.match(result.stderr, /提示：.*出片前需准备 8 bit 副本/);
 });

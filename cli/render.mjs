@@ -68,12 +68,14 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
                      首帧与尾帧必选，中间按视频时间均匀分布；总帧数不足时不重复。
   --preview-dir <path>  预览产物目录，相对 project.json 所在目录解析；
                      默认 out/preview/<UTC 时间戳>/。产物为 frame-<6 位补零>.png 与 manifest.json。
-                     预览发 --progress 时发 stage / preview-frame / report：预览图数量与视频帧号
-                     是两回事，逐张完成用独立的 preview-frame 事件，不发逐帧 progress。
+                     预览发 --progress 时发 stage / warning / preview-frame / report：预览图数量与视频帧号
+                     是两回事，逐张完成用独立的 preview-frame 事件，不发逐帧 progress；规格提示
+                     用独立的 warning 事件，不带帧号与百分比。
   --progress         stdout 改发纯 NDJSON 进度事件（每行一个 JSON，普通日志仍走 stderr）：
                      {"version":1,"type":"stage","stage":"preparing"|"rendering"|"finalizing","at":<ms>}
                      {"version":1,"type":"progress","frame":<0 起>,"totalFrames":<n>}
                      {"version":1,"type":"preview-frame","index":<1 起>,"total":<n>,"frameIndex":<视频帧号>,"timeSec":<秒>}（仅 --preview）
+                     {"version":1,"type":"warning","text":"<规格提示原文>"}（仅 --preview）
                      {"version":1,"type":"report","text":"<最终文本报告原文>"}
                      阶段边界：preparing 含 Schema / 联合校验 / 合成源探测 / 字体与静态层；
                      rendering 是帧循环；finalizing 含合成器退出、输出检查、原子替换与报告落定
@@ -338,6 +340,12 @@ async function previewFrames({ args, loaded, progress }) {
   const {
     projectPath, validation, preset, fps, alignmentOffsetMs, totalFrames, renderer, fadeSummary,
   } = prepared;
+
+  // 校验结论（含 10 bit 的「出片前需准备 8 bit 副本」）也给预览活动流一份机器可读事件。
+  // 只读 validation.warnings：这些提示已经在 prepareExport 里写过 stderr，那里保留给人读的原文。
+  for (const warning of validation.warnings ?? []) {
+    progress.warning(warning);
+  }
 
   const frames = selectPreviewFrames({
     totalFrames,

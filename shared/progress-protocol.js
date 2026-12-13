@@ -28,3 +28,12 @@ export const RENDER_STAGES = Object.freeze(['preparing', 'rendering', 'finalizin
  * 误读成「视频第 3 帧」。
  */
 export const PREVIEW_FRAME_EVENT = 'preview-frame';
+
+/**
+ * 规格提示事件（spec #48 / ADR-0022）：文案来自校验结论，给活动流看。
+ *
+ * 刻意不复用 `progress`：`progress.frame/totalFrames` 是视频帧号，驱动百分比；
+ * 提示既没有帧号也没有百分比，把它塞进 `progress` 会让服务端凭空造出帧进度。
+ * 也刻意不复用 `preview-frame`：提示不对应任何一张预览图。
+ */
+export const WARNING_EVENT = 'warning';

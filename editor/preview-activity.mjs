@@ -1,8 +1,8 @@
 /**
  * 抽帧预览活动流的纯投影（ADR-0013）。
  *
- * CLI 在 stdout 上发 `preview-frame` 事件（每张预览图写完一条），本模块把这一行
- * 投影成两样东西：一条面向使用者的活动流条目，以及一张可以立刻展示的预览图。
+ * CLI 在 stdout 上发 `preview-frame`（每张预览图写完一条）与 `warning`（每条规格提示一次），
+ * 本模块把这些行投影成面向使用者的活动流条目；前者还会带出一张可立刻展示的预览图。
  *
  * 边界：不读时间（`at` 由调用方给）、不做 I/O（图片 URL 由调用方给的 `toImageUrl`
  * 算出）、不碰任务状态与终态。因此可以直接喂一行不可信文本做单测。
@@ -10,9 +10,11 @@
  * 为什么与 `render-progress.mjs` 分开：`progress` 的 `frame` 是视频帧号，单调、
  * 决定百分比；预览的 `index` 是「第几张」，两者语义不同，绝不共用消费路径。
  */
-import { PREVIEW_FRAME_EVENT, PROGRESS_VERSION, RENDER_STAGES } from '../shared/progress-protocol.js';
+import {
+  PREVIEW_FRAME_EVENT, PROGRESS_VERSION, RENDER_STAGES, WARNING_EVENT,
+} from '../shared/progress-protocol.js';
 
-export { PREVIEW_FRAME_EVENT };
+export { PREVIEW_FRAME_EVENT, WARNING_EVENT };
 
 /** 活动流保留上限：超出丢最旧，避免抽帧数量被填得很大时任务对象膨胀。 */
 export const PREVIEW_ACTIVITY_LIMIT = 100;
@@ -63,6 +65,13 @@ export function applyPreviewActivityToTask(task, line, { at = () => new Date().t
   }
   if (event === null || typeof event !== 'object' || Array.isArray(event)) return;
   if (event.version !== PROGRESS_VERSION) return;
+
+  if (event.type === WARNING_EVENT) {
+    // 规格提示只进活动流：不写 images，也不碰 progress，旧服务读到未知 type 自然跳过。
+    if (typeof event.text !== 'string' || event.text.trim() === '') return;
+    appendActivityEvent(task, { at: at(), kind: 'warning', text: event.text });
+    return;
+  }
 
   if (event.type === 'stage') {
     if (!RENDER_STAGES.includes(event.stage)) return;
