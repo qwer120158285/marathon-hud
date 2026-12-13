@@ -492,6 +492,7 @@ body[data-stage="preview"] .inspector .panel[data-stages~="preview"] { display: 
 .activity-feed .dot { width: 6px; height: 6px; margin-top: 5px; border-radius: 50%; background: var(--muted); }
 .activity-feed .at { font-variant-numeric: tabular-nums; opacity: .8; font-size: 10px; }
 .activity-feed li.k-stage .dot { background: var(--accent); }
+.activity-feed li.k-warning .dot { background: var(--warn); }
 .activity-feed li.k-frame .dot { background: #4fd18b; }
 .activity-feed li.k-success .dot { background: #4fd18b; box-shadow: 0 0 0 3px rgba(79,209,139,.16); }
 .activity-feed li.k-failure .dot { background: var(--error); }

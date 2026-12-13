@@ -6,19 +6,35 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import {
   getRender, postJson, postRender, renderRoot, waitFor, withServer,
 } from './helpers/render-task.mjs';
-import { makeVideo } from './helpers/video.mjs';
+import { makeVideo, videoWorkDir } from './helpers/video.mjs';
 
 /** 1×1 透明 PNG：只用于证明端点按字节原样返回，不引入编码器依赖。 */
 const PNG_BYTES = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
 );
+
+/** lavfi + libx265 现场合成 10 bit 样本（进程级 CLI 用例的同一口径）。 */
+function make10BitVideo() {
+  const file = path.join(videoWorkDir(), 'spec48-main10-1080x1920.mp4');
+  if (!existsSync(file)) {
+    const result = spawnSync('ffmpeg', [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'color=c=0x123456:s=1080x1920:r=30',
+      '-t', '1', '-c:v', 'libx265', '-pix_fmt', 'yuv420p10le', '-preset', 'ultrafast',
+      '-x265-params', 'log-level=none', file,
+    ], { encoding: 'utf8' });
+    assert.equal(result.status, 0, `合成 10 bit 样本失败：${result.stderr}`);
+  }
+  return file;
+}
 
 const getPreview = async (server) => {
   const response = await fetch(`${server.url}/api/preview`);
@@ -290,5 +306,42 @@ test('预览运行中：逐张出图与活动流同源，进度不伪造百分�
     assert.equal(task.status, 'success');
     assert.equal(task.images.length, 7);
     assert.equal(task.events.filter((event) => event.kind === 'frame').length, 7);
+  });
+});
+
+test('10 bit 预览快照保存规格提示，刷新 GET 后仍可回放且不改帧进度', { timeout: 180000 }, async (t) => {
+  const root = renderRoot(t, { video: make10BitVideo() });
+  await withServer(t, { root }, async (server) => {
+    const started = await postPreview(server, {
+      project: 'project.json', preset: 'douyin-portrait', frames: 2,
+    });
+    assert.equal(started.status, 202, JSON.stringify(started.body));
+
+    const { task } = await waitPreviewTerminal(server);
+    assert.equal(task.status, 'success', JSON.stringify(task));
+    const warnings = task.events.filter((event) => event.kind === 'warning');
+    assert.equal(warnings.length, 1, `应恰好一条提示活动：${JSON.stringify(task.events)}`);
+    assert.match(warnings[0].text, /10 bit/);
+    assert.match(warnings[0].text, /yuv420p10le/);
+    assert.match(warnings[0].text, /出片前需准备 8 bit 副本/);
+    assert.match(warnings[0].at, /^\d{4}-\d{2}-\d{2}T/);
+    assert.ok(
+      task.events.findIndex((event) => event.kind === 'warning')
+        < task.events.findIndex((event) => event.kind === 'frame'),
+      '规格提示应在逐张出图之前进入活动流',
+    );
+
+    // 提示与帧进度各走各的通道：图片数与帧号语义不变，百分比没有被提示伪造。
+    assert.deepEqual(task.images.map((image) => image.frameIndex), [0, 29]);
+    assert.equal(task.events.filter((event) => event.kind === 'frame').length, 2);
+    assert.equal(task.progress.frame, null);
+    assert.ok([null, 0, 100].includes(task.progress.percent));
+
+    // 页面刷新等价于重新 GET：任务内存快照里的提示活动仍逐字返回。
+    const refreshed = await getPreview(server);
+    assert.equal(refreshed.status, 200);
+    assert.deepEqual(refreshed.body.task.events, task.events);
+    assert.deepEqual(refreshed.body.task.images.map((image) => image.frameIndex), [0, 29]);
+    assert.equal(refreshed.body.task.progress.frame, null);
   });
 });
