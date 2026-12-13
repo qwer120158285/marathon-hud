@@ -19,7 +19,13 @@ import {
   verifyFontResources,
 } from './adapter.mjs';
 import { validateProject } from './project.mjs';
-import { ProbeError, compareVideoSpec, probeVideo, videoSpecWarnings } from './ffprobe.mjs';
+import {
+  ProbeError,
+  compareVideoSpec,
+  probeVideo,
+  videoBitDepthWarning,
+  videoSpecWarnings,
+} from './ffprobe.mjs';
 import { jointValidate } from '../shared/layout.js';
 import { projectPreset, resolvePreset } from '../shared/presets.js';
 
@@ -122,8 +128,8 @@ export function staleProbedDuration(project, video, videoPath) {
  *
  * @param {{
  *   project: object, schema: object, projectDir: string, presetId?: string,
- *   createFrameCanvas?: Function, probe?: Function,
- * }} options
+ *   mode?: 'export'|'preview', createFrameCanvas?: Function, probe?: Function,
+ * }} options `mode` 默认 export：两种口径共用几何比对，只有色深在 preview 下降级为提示。
  * @returns {Promise<{ preset: object, presets: object[], presetIds: string[],
  *                     videoPath: string, video: object, warnings: string[] }>}
  */
@@ -132,6 +138,7 @@ export async function runExportValidation({
   schema,
   projectDir,
   presetId,
+  mode = 'export',
   createFrameCanvas = createCanvas,
   probe = probeVideo,
 }) {
@@ -177,7 +184,8 @@ export async function runExportValidation({
     throw new StageError('resources', [error.message]);
   }
 
-  // 5. 源视频规格：width / height / SAR / DAR / 旋转元数据分别比对。
+  // 5. 源视频规格：几何（width / height / SAR / DAR / 旋转元数据）两种口径都比对；
+  //    色深只在 export 口径进 issues，preview 口径在 5b 降级为提示（ADR 0022）。
   //    文件缺失或 ffprobe 失败属于数据源缺失（退出码 4），规格不符属于校验失败（退出码 2）。
   const videoPath = path.resolve(projectDir, project.sourceVideo.path);
   let video;
@@ -189,14 +197,18 @@ export async function runExportValidation({
     }
     throw error;
   }
-  const issues = compareVideoSpec(video, preset);
+  const issues = compareVideoSpec(video, preset, mode);
   if (issues.length > 0) {
     throw new StageError('ffprobe', issues);
   }
 
-  // 5b. 不阻断但有信息量的规格事实：帧率重采样、记录值新鲜度。
+  // 5b. 不阻断但有信息量的规格事实：色深（仅 preview）、帧率重采样、记录值新鲜度。
   //     素材替换与帧率重采样都是合法操作，实测值才是出片依据，所以只提示。
   const warnings = [];
+  if (mode === 'preview') {
+    const bitDepthWarning = videoBitDepthWarning(video, preset);
+    if (bitDepthWarning !== null) warnings.push(bitDepthWarning);
+  }
   const targetFps = Number.isFinite(project.output?.fps) ? project.output.fps : 30;
   warnings.push(...videoSpecWarnings(video, targetFps));
   const staleDuration = staleProbedDuration(project, video, videoPath);

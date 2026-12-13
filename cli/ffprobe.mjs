@@ -6,8 +6,9 @@
  * 像素总数相同），所以 width / height / SAR / DAR 分别比较，并检查旋转元数据。
  *
  * 色深与帧率另算两类：
- * - 色深是**硬拒绝**。出片编码固定 8 bit yuv420p，10 bit 源静默降到 8 bit 会出色带，
- *   而这类损坏直到成片才看得见，返工成本极高，所以在导出前就拦住。
+ * - 色深只在**出片口径**硬拒：出片编码固定 8 bit yuv420p，10 bit 源静默降到 8 bit
+ *   会出色带，而这类损坏直到成片才看得见，返工成本极高。抽帧预览不经过成片编码器，
+ *   同一事实降级为提示（ADR 0022）。
  * - 帧率只是**提示**。重采样不改变时长，只是帧号与源不同；它不影响能否出片，
  *   但会影响「第 N 帧对应源视频哪一帧」这类核对，所以要说出来而不是沉默。
  */
@@ -408,16 +409,69 @@ export function verifyFinalVideo({
 }
 
 /**
+ * 色深事实：实际位深与「codec pix_fmt」描述；探测不出时返回 null。
+ * 出片错误与预览提示共用这一份判定，差异只在「拦不拦」（ADR 0022）。
+ *
+ * @param {object} actual
+ * @returns {{ bitDepth: number, formatNote: string } | null}
+ */
+function bitDepthFact(actual) {
+  const bitDepth = Number.isInteger(actual.bitDepth)
+    ? actual.bitDepth
+    : bitDepthOf(actual.pixFmt, actual.bitsPerRawSample);
+  if (bitDepth === null) return null;
+
+  const format = [actual.codecName, actual.pixFmt].filter((part) => typeof part === 'string' && part !== '');
+  return { bitDepth, formatNote: format.length === 0 ? '' : `（${format.join(' ')}）` };
+}
+
+/**
+ * 出片口径的色深错误文本；8 bit 或色深未知时返回 null。
+ *
+ * @param {object} actual
+ * @param {{ id: string }} preset
+ * @returns {string | null}
+ */
+export function videoBitDepthIssue(actual, preset) {
+  const fact = bitDepthFact(actual);
+  if (fact === null || fact.bitDepth <= OUTPUT_BIT_DEPTH) return null;
+  return `源视频色深 ${fact.bitDepth} bit${fact.formatNote}，`
+    + `成片编码为 ${OUTPUT_BIT_DEPTH} bit yuv420p（画布预设 ${preset.id}）：`
+    + `降到 ${OUTPUT_BIT_DEPTH} bit 会在天空、暗部这类渐变上留下色带，`
+    + `请先转成 ${OUTPUT_BIT_DEPTH} bit 素材再出片`;
+}
+
+/**
+ * 预览口径的色深提示：说清实际色深、像素格式与出片前的处理办法。
+ * 预览写的是不经编码器的 PNG，色带不会在这里暴露，所以不阻断。
+ *
+ * @param {object} actual
+ * @param {{ id: string }} [preset]
+ * @returns {string | null}
+ */
+export function videoBitDepthWarning(actual, preset) {
+  const fact = bitDepthFact(actual);
+  if (fact === null || fact.bitDepth <= OUTPUT_BIT_DEPTH) return null;
+  const presetNote = typeof preset?.id === 'string' ? `（画布预设 ${preset.id}）` : '';
+  return `源视频色深 ${fact.bitDepth} bit${fact.formatNote}${presetNote}：`
+    + `出片前需准备 ${OUTPUT_BIT_DEPTH} bit 副本，成片编码为 ${OUTPUT_BIT_DEPTH} bit yuv420p，`
+    + `降到 ${OUTPUT_BIT_DEPTH} bit 会在天空、暗部这类渐变上留下色带`;
+}
+
+/**
  * 源视频规格 × 画布预设 → 不匹配项（空数组表示通过）。
  *
  * 旋转四分之一圈时按互换后的宽高比对；DAR 也按编码方向比较
  * （旋转 90° 的 1920×1080 素材，DAR 仍是编码画面的 16:9）。
+ * 几何（宽高 / SAR / DAR / 旋转）在两种口径下都拒绝；色深只在 `export`
+ * 口径进 issues，`preview` 口径由 `videoBitDepthWarning` 走提示通道。
  *
  * @param {{ width: number, height: number, sar: string, dar: string, rotation: number }} actual
  * @param {{ id: string, width: number, height: number }} preset
+ * @param {'export'|'preview'} [mode] 默认 export，保持既有调用方语义
  * @returns {string[]}
  */
-export function compareVideoSpec(actual, preset) {
+export function compareVideoSpec(actual, preset, mode = 'export') {
   const issues = [];
   const rotated = isQuarterTurn(actual.rotation);
   const effectiveWidth = rotated ? actual.height : actual.width;
@@ -438,18 +492,9 @@ export function compareVideoSpec(actual, preset) {
     issues.push(`源视频 SAR ${actual.sar}，期望 1:1${presetNote}`);
   }
 
-  // 色深必须能在成片编码里无损表示：出片固定 8 bit，10 / 12 / 16 bit 源会被静默降位深。
-  // 未知色深（老素材、探测不出）不据此拒绝——宁可放过，也不误杀能出的片。
-  const bitDepth = Number.isInteger(actual.bitDepth)
-    ? actual.bitDepth
-    : bitDepthOf(actual.pixFmt, actual.bitsPerRawSample);
-  if (bitDepth !== null && bitDepth > OUTPUT_BIT_DEPTH) {
-    const format = [actual.codecName, actual.pixFmt].filter((part) => typeof part === 'string' && part !== '');
-    const formatNote = format.length === 0 ? '' : `（${format.join(' ')}）`;
-    issues.push(
-      `源视频色深 ${bitDepth} bit${formatNote}，成片编码为 ${OUTPUT_BIT_DEPTH} bit yuv420p${presetNote}：`
-        + '降到 8 bit 会在天空、暗部这类渐变上留下色带，请先转成 8 bit 素材再出片',
-    );
+  if (mode === 'export') {
+    const bitDepthIssue = videoBitDepthIssue(actual, preset);
+    if (bitDepthIssue !== null) issues.push(bitDepthIssue);
   }
 
   // DAR 描述编码画面的显示比例；旋转 90° 时编码画面仍是横的。

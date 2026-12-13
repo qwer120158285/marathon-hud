@@ -229,6 +229,8 @@ async function prepareExport({ args, loaded, progress }) {
       schema: loadSchema(),
       projectDir,
       presetId: args.preset,
+      // 抽帧预览只写 PNG、不经过成片编码器：只挡几何，色深走提示（ADR 0022）。
+      mode: args.preview ? 'preview' : 'export',
     });
   } catch (error) {
     if (error instanceof StageError) {
