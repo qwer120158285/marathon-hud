@@ -17,11 +17,18 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { probeVideo } from '../cli/ffprobe.mjs';
-import { preparePlan, PrepareFailure, PREPARE_BASELINE, runPrepare } from '../cli/prepare.mjs';
+import {
+  CANCEL_EXIT_CODE,
+  PREPARE_BASELINE,
+  PrepareFailure,
+  preparePlan,
+  preparePlanReport,
+  runPrepare,
+} from '../cli/prepare.mjs';
 import { createProgressEmitter } from '../cli/progress.mjs';
 import { DERIVED_DIR, PREPARE_ENCODE_ARGS } from '../cli/prepare-plan.mjs';
 import { CLI_PATH, REPO_ROOT } from './helpers/cli.mjs';
-import { projectWithVideo, videoWorkDir } from './helpers/video.mjs';
+import { makeVideo, projectWithVideo, videoWorkDir } from './helpers/video.mjs';
 
 const PROJECT_DIR = '/tmp/marathon-hud-prepare-plan';
 const PROJECT = { sourceVideo: { path: 'assets/DJI_0063_D.MP4' } };
@@ -79,10 +86,17 @@ test('准备计划：已是 8 bit 的源视频无需转码，并给出可读理�
 });
 
 test('准备计划：HLG / PQ 传输或 BT.2020 原色被拒绝并说明不支持 HDR', () => {
+  // ffprobe 的色彩字段写法不统一（`smpte2084` / `smpte-2084` / `SMPTE2084` / `arib_std_b67`），
+  // 判定必须归一化后比较，否则这些变体会被当成 SDR 悄悄转出偏色副本。
   for (const changed of [
     { colorTransfer: 'arib-std-b67' },
+    { colorTransfer: 'arib_std_b67' },
     { colorTransfer: 'smpte2084' },
+    { colorTransfer: 'smpte-2084' },
+    { colorTransfer: 'SMPTE2084' },
     { colorPrimaries: 'bt2020' },
+    { colorPrimaries: 'bt2020nc' },
+    { colorPrimaries: 'BT.2020' },
   ]) {
     const plan = preparePlan({
       project: PROJECT,
@@ -91,9 +105,25 @@ test('准备计划：HLG / PQ 传输或 BT.2020 原色被拒绝并说明不支�
       sourceSizeBytes: 9_100_000_000,
     });
 
-    assert.equal(plan.action, 'reject');
+    assert.equal(plan.action, 'reject', `应拒绝 ${JSON.stringify(changed)}`);
     assert.match(plan.reason, /暂不支持 HDR 素材/);
     assert.match(plan.reason, /不做 tone mapping|未做 tone mapping/);
+  }
+});
+
+test('准备计划：BT.709 SDR 的分隔符变体不被误判为 HDR', () => {
+  for (const changed of [
+    { colorTransfer: 'BT.709', colorPrimaries: 'BT.709' },
+    { colorTransfer: 'bt_709', colorPrimaries: 'bt-709' },
+  ]) {
+    const plan = preparePlan({
+      project: PROJECT,
+      projectDir: PROJECT_DIR,
+      sourceProbe: { ...SDR_10BIT, ...changed },
+      sourceSizeBytes: 9_100_000_000,
+    });
+
+    assert.equal(plan.action, 'transcode', `SDR 不该被拒：${JSON.stringify(changed)}`);
   }
 });
 
@@ -370,6 +400,85 @@ test('SIGTERM 取消：停止子进程、清掉临时文件，既有派生物逐
   );
   assert.equal(signals.listenerCount('SIGTERM'), 0, '取消后监听器必须解绑');
   rmSync(fixture.dir, { recursive: true, force: true });
+});
+
+test('取消与失败的退出码可区分：SIGINT → 130、SIGTERM → 143，编码失败仍是 3', async () => {
+  for (const [signal, expected] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    const fixture = tempProject();
+    const signals = new EventEmitter();
+    const { spawnImpl } = fakeFfmpeg({ mode: 'wait' });
+
+    const pending = runPrepare(baseRunOptions(fixture, { spawnImpl, signals }));
+    await new Promise((resolve) => setImmediate(resolve));
+    signals.emit(signal);
+
+    await assert.rejects(
+      () => pending,
+      (error) => error instanceof PrepareFailure
+        && error.signal === signal
+        && error.exitCode === expected,
+      `${signal} 应映射到退出码 ${expected}`,
+    );
+    assert.equal(CANCEL_EXIT_CODE[signal], expected);
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+
+  const fixture = tempProject();
+  const failing = fakeFfmpeg({ mode: 'fail' });
+  await assert.rejects(
+    () => runPrepare(baseRunOptions(fixture, { spawnImpl: failing.spawnImpl })),
+    (error) => error instanceof PrepareFailure && error.exitCode === 3,
+    '真实转码失败不能借用取消的退出码',
+  );
+  rmSync(fixture.dir, { recursive: true, force: true });
+});
+
+test('--plan 计划报告：动作、路径、估时（秒与字节）与可照抄命令一屏给全', () => {
+  const plan = preparePlan({
+    project: PROJECT,
+    projectDir: PROJECT_DIR,
+    sourceProbe: SDR_10BIT,
+    sourceSizeBytes: 9_100_000_000,
+  });
+  const report = preparePlanReport(plan);
+
+  assert.equal(report.action, 'transcode');
+  assert.equal(report.derivedPath, path.posix.join(DERIVED_DIR, 'DJI_0063_D.8bit.MP4'));
+  assert.equal(report.source, plan.sourcePath);
+  assert.match(report.command, /-pix_fmt yuv420p/);
+  assert.deepEqual(report.estimate.timeMinutes, plan.estimate.timeMinutes);
+  assert.equal(report.estimate.seconds[0], Math.round(plan.estimate.timeMinutes[0] * 60));
+  assert.equal(report.estimate.bytes[1], Math.round(plan.estimate.diskGb[1] * 1e9));
+  assert.ok(report.estimate.seconds[0] > 0 && report.estimate.bytes[0] > 0);
+});
+
+test('--plan 只出计划：已是 8 bit 时退出 0，不写派生物、不改工程', { timeout: 120000 }, () => {
+  const video = makeVideo({ key: 'spec48-plan-8bit', width: 1080, height: 1920, seconds: 1 });
+  const projectPath = projectWithVideo(video, (project) => {
+    project.preset = 'douyin-portrait';
+  });
+  const projectDir = path.dirname(projectPath);
+  const before = readFileSync(projectPath, 'utf8');
+
+  const result = spawnSync(process.execPath, [
+    PREPARE_CLI_PATH, '--project', projectPath, '--plan',
+  ], { cwd: projectDir, encoding: 'utf8' });
+
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.action, 'skip');
+  assert.match(report.reason, /无需转码/);
+  assert.equal(result.stderr, '');
+  assert.equal(existsSync(path.join(projectDir, DERIVED_DIR)), false, '计划阶段不能产出文件');
+  assert.equal(readFileSync(projectPath, 'utf8'), before, '计划阶段不能改工程');
+});
+
+test('--plan 与 --progress 互斥：剧本错误退出 2', () => {
+  const result = spawnSync(process.execPath, [
+    PREPARE_CLI_PATH, '--project', '/nonexistent/project.json', '--plan', '--progress',
+  ], { encoding: 'utf8' });
+
+  assert.equal(result.status, 2, result.stderr);
 });
 
 /** 现场合成约 1 s 的 10 bit SDR + 音轨样本；pix_fmt 由 libx265 10bit 构建产出。 */

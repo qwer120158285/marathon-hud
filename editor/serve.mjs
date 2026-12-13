@@ -44,14 +44,14 @@ import {
   appendActivityEvent,
   applyPreviewActivityToTask,
 } from './preview-activity.mjs';
+import { createProbeCache } from './probe-cache.mjs';
 import { createProgressSnapshot, settleProgress } from './render-progress.mjs';
 import {
-  absorbFailureOutput,
   applyProgressToTask,
-  captureExitFacts,
+  beginTaskSettlement,
   createLineBuffer,
-  settleFailure,
-  snapshotLastProgress,
+  settleTaskFailure,
+  settleTaskSuccess,
   STDERR_TAIL_CHARS,
 } from './supervised-task.mjs';
 import {
@@ -692,12 +692,17 @@ function handleAssetProbe(
  *            sourcePath:string, sourceProbe:object, plan:object,
  *            prepared:object} | {ok:false, status:number, message:string}}
  */
-function resolvePrepareContext(assetRoots, realRoots, root, requestedProject) {
+function resolvePrepareContext(assetRoots, realRoots, root, requestedProject, probeCache) {
   const resolved = resolveProjectPath(root, requestedProject);
   if (!resolved.ok) return resolved;
   if (!existsSync(resolved.absolutePath) || !statSync(resolved.absolutePath).isFile()) {
     return { ok: false, status: 404, message: `文件不存在：${resolved.relativePath}` };
   }
+  // 工程文件一变（保存、CLI 写入 prepared），派生物新鲜度就必须重算，不能复用旧探测。
+  probeCache?.noteProject(resolved.absolutePath);
+  const probe = probeCache === undefined
+    ? probeVideoDetails
+    : (filePath) => probeCache.probe(filePath);
 
   let project;
   try {
@@ -715,7 +720,7 @@ function resolvePrepareContext(assetRoots, realRoots, root, requestedProject) {
   let sourceProbe;
   let sourceSizeBytes;
   try {
-    sourceProbe = probeVideoDetails(video.absolutePath);
+    sourceProbe = probe(video.absolutePath);
     sourceSizeBytes = statSync(video.absolutePath).size;
   } catch (error) {
     return { ok: false, status: 422, message: `源视频探测失败：${error.message}` };
@@ -732,7 +737,7 @@ function resolvePrepareContext(assetRoots, realRoots, root, requestedProject) {
   let composite;
   try {
     composite = resolveCompositingSource({
-      project, projectDir, sourcePath: project.sourceVideo.path, probe: probeVideoDetails,
+      project, projectDir, sourcePath: project.sourceVideo.path, probe,
     });
   } catch (error) {
     return { ok: false, status: 422, message: `派生物新鲜度判定失败：${error.message}` };
@@ -968,13 +973,21 @@ function handleTimelineVideo(
 
 /**
  * 创建 HTTP 服务（不监听端口）。
- * @param {{ root?: string, allowRoots?: string[] }} [options]
+ * @param {{ root?: string, allowRoots?: string[],
+ *           probe?: (filePath: string) => object }} [options]
+ *   `probe` 只为测试注入计数 / 假探测；生产默认真实的 `probeVideoDetails`。
  */
-export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
+export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probeVideoDetails } = {}) {
   const absoluteRoot = path.resolve(root);
   const assetRoots = normalizeRoots(allowRoots === undefined ? [absoluteRoot] : allowRoots);
   const realRoots = uniqueRealRoots(assetRoots);
   const { isInside } = createPathGuard([absoluteRoot]);
+
+  /**
+   * 素材准入的探测缓存：GET /api/prepare 每秒轮询，不能再每次都 spawn ffprobe。
+   * 源视频 / 派生物按 mtime 缓存；project.json 一变就整体失效。
+   */
+  const prepareProbes = createProbeCache({ probe });
 
   /** 服务进程级单例渲染任务；进程重启即清空，结束后的报告保留到下一次启动。 */
   let renderTask = null;
@@ -1055,7 +1068,9 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
   /** GET /api/prepare：任务快照 + 当前素材准入结论（含与 CLI 同源的估时）。 */
   function handleGetPrepare(requestedProject, { sendJson, sendErrors }) {
-    const context = resolvePrepareContext(assetRoots, realRoots, absoluteRoot, requestedProject);
+    const context = resolvePrepareContext(
+      assetRoots, realRoots, absoluteRoot, requestedProject, prepareProbes,
+    );
     if (!context.ok) {
       sendErrors(context.status, requestedProject ?? undefined, [context.message]);
       return;
@@ -1132,23 +1147,17 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       if (settled) return;
       settled = true;
 
-      // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则模块会忽略。
-      lines.flush();
-      captureExitFacts(task, { exitCode, stderr });
-
-      // 与正式渲染同一套骨架：取消进行中只吸收输出、不改状态。预览没有取消入口
-      // （`cancelRequestedAt` 永远不会被设置），这条分支在这里是不可达的，但保留同一形状，
-      // 避免两份 settle 各长一套规则（见 ADR-0009「抽帧预览任务」一节）。
-      if (task.cancelRequestedAt !== undefined) {
-        absorbFailureOutput(task, stderr);
-        return;
-      }
+      // 预览没有 `lastProgress` 字段，也不设 `cancelRequestedAt`（没有取消入口）；
+      // 共用前缀仍会识别取消态，只是为了三份 settle 保持同一形状（ADR-0009）。
+      const { canceled } = beginTaskSettlement(task, {
+        lines, stderr, exitCode, snapshotProgress: false,
+      });
+      if (canceled) return;
 
       if (exitCode === 0) {
         try {
           attachManifest();
-          task.progress = settleProgress(task, 'success').progress;
-          task.status = 'success';
+          settleTaskSuccess(task);
           appendActivityEvent(task, {
             at: task.finishedAt, kind: 'success',
             text: `完成：${task.images.length} 张预览图 · ${task.dir}`,
@@ -1165,7 +1174,9 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         return;
       }
 
-      settleFailure(task, { stderr, fallbackError, exitCode, cliLabel: '预览 CLI' });
+      settleTaskFailure(task, {
+        stderr, fallbackError, exitCode, cliLabel: '预览 CLI',
+      });
       appendActivityEvent(task, {
         at: task.finishedAt, kind: 'failure',
         text: `失败：${String(task.error).split('\n')[0]}`,
@@ -1395,19 +1406,12 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     }
 
     function settle(exitCode, fallbackError, signal = null) {
-      lines.flush();
-      captureExitFacts(task, { exitCode, stderr });
-      snapshotLastProgress(task);
-
+      const { canceled } = beginTaskSettlement(task, { lines, stderr, exitCode });
       // 取消进行中只有取消流程能把终态落定为 canceled：这里只吸收输出与退出事实。
-      if (task.cancelRequestedAt !== undefined) {
-        absorbFailureOutput(task, stderr);
-        return;
-      }
+      if (canceled) return;
 
       if (exitCode === 0) {
-        task.progress = settleProgress(task, 'success').progress;
-        task.status = 'success';
+        settleTaskSuccess(task);
         try {
           const saved = JSON.parse(readFileSync(context.projectPath, 'utf8'));
           task.prepared = saved.sourceVideo?.prepared ?? null;
@@ -1418,7 +1422,9 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         return;
       }
 
-      settleFailure(task, { stderr, fallbackError, exitCode, cliLabel: '转码 CLI' });
+      settleTaskFailure(task, {
+        stderr, fallbackError, exitCode, cliLabel: '转码 CLI',
+      });
       writeRunPhase('failed', { exit: { code: exitCode, signal }, finishedAt: task.finishedAt });
     }
 
@@ -1439,11 +1445,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   }
 
   /**
-   * 取消转码：SIGTERM 整组 → 等 → 必要时 SIGKILL → 确认消失 → 删临时派生物 → canceled。
-   * 任一步没达成都不谎报取消；正常退出赢了竞速时如实报成功。
+   * 取消的进程组部分：SIGTERM 整组 → 等 ≤ 3 s → 仍未消失则 SIGKILL 整组 → 再等 ≤ 2 s。
+   *
+   * 渲染与转码共用这段信号升级顺序（ADR-0009 / Q32）；差异只在调用前的准备
+   * （渲染要先从暂停态 SIGCONT）与调用后的终态字段 / 清理目标，留在各自的函数里。
+   *
+   * @returns {Promise<{ release: object|null, term: object, clearedMs: number|null, forcedKill: boolean }>}
    */
-  async function finishPrepareCancel(run) {
-    const { task, pgid } = run;
+  async function terminateRunGroup({ pgid, beforeTerm = null }) {
+    const release = beforeTerm === null ? null : await beforeTerm();
     const term = signalGroup(pgid, 'SIGTERM');
     let clearedMs = term.alreadyGone === true ? 0 : await waitGroupGone(pgid, CANCEL_TERM_WAIT_MS);
     let forcedKill = false;
@@ -1452,6 +1462,21 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       signalGroup(pgid, 'SIGKILL');
       clearedMs = await waitGroupGone(pgid, CANCEL_KILL_WAIT_MS);
     }
+    return { release, term, clearedMs, forcedKill };
+  }
+
+  /**
+   * 取消转码：SIGTERM 整组 → 等 → 必要时 SIGKILL → 确认消失 → 删临时派生物 → canceled。
+   * 任一步没达成都不谎报取消；正常退出赢了竞速时如实报成功。
+   *
+   * 与渲染的 `finishCancel` 的刻意差异（ADR-0009 要求同类规则只有一份，差异必须写下来）：
+   * - 转码没有暂停能力，因此没有 `releaseForCancel` / `pausedAt` 一类的字段；
+   * - 转码任务快照没有 `lastProgress`，清理目标来自 `run.targetPath` 而不是 `task.out`；
+   * - 错误文案点名「转码 / 派生物」，监管记录字段保持一致。
+   */
+  async function finishPrepareCancel(run) {
+    const { task, pgid } = run;
+    const { term, clearedMs, forcedKill } = await terminateRunGroup({ pgid });
     if (!run.settled) await Promise.race([run.closed, sleep(CANCEL_CLOSE_WAIT_MS)]);
 
     if (task.exitCode === 0) {
@@ -1575,7 +1600,9 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     };
 
     try {
-      const context = resolvePrepareContext(assetRoots, realRoots, absoluteRoot, body.project ?? null);
+      const context = resolvePrepareContext(
+        assetRoots, realRoots, absoluteRoot, body.project ?? null, prepareProbes,
+      );
       if (!context.ok) {
         reject(context.status, body.project, [context.message]);
         return;
@@ -1776,28 +1803,22 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     }
 
     function settle(exitCode, fallbackError, signal = null) {
-      // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则模块会忽略。
-      lines.flush();
-      captureExitFacts(task, { exitCode, stderr });
-      snapshotLastProgress(task);
-
+      const { canceled } = beginTaskSettlement(task, { lines, stderr, exitCode });
       // 取消进行中：终态只能由取消流程在「确认进程组退出 + 清理完成」后落定（ADR-0009 取消一节）。
       // 这里保留退出码、日志与最后进度，但绝不改 status、也不落记录终态。
-      if (task.cancelRequestedAt !== undefined) {
-        absorbFailureOutput(task, stderr);
-        return;
-      }
+      if (canceled) return;
 
       if (exitCode === 0) {
         // 成功：百分比 100 只在这里落定（CLI 已完成成片检查与报告），报告来自 report 事件。
-        task.progress = settleProgress(task, 'success').progress;
-        task.status = 'success';
+        settleTaskSuccess(task);
         writeRunPhase('finished', { exit: { code: 0, signal }, finishedAt: task.finishedAt });
         return;
       }
 
       // 失败：CLI 按协议不发 report 事件，错误全文在 stderr；stdout 是 NDJSON，不能当报告。
-      settleFailure(task, { stderr, fallbackError, exitCode, cliLabel: '渲染 CLI' });
+      settleTaskFailure(task, {
+        stderr, fallbackError, exitCode, cliLabel: '渲染 CLI',
+      });
       writeRunPhase('failed', { exit: { code: exitCode, signal }, finishedAt: task.finishedAt });
     }
 
@@ -1831,16 +1852,11 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
     // 暂停中取消必须先唤醒：停在 T 状态的进程只会把 SIGTERM 挂着，直到恢复才处理
     // （不先 SIGCONT 的话，下面必然白等 3 s 再 SIGKILL，丢掉 CLI 优雅清理的机会）。
-    const release = await renderPause.releaseForCancel(run);
-
-    const term = signalGroup(pgid, 'SIGTERM');
-    let clearedMs = term.alreadyGone === true ? 0 : await waitGroupGone(pgid, CANCEL_TERM_WAIT_MS);
-    let forcedKill = false;
-    if (clearedMs === null) {
-      forcedKill = true;
-      signalGroup(pgid, 'SIGKILL');
-      clearedMs = await waitGroupGone(pgid, CANCEL_KILL_WAIT_MS);
-    }
+    // 信号升级顺序与转码共用 `terminateRunGroup`，渲染只多这一步唤醒。
+    const { release, term, clearedMs, forcedKill } = await terminateRunGroup({
+      pgid,
+      beforeTerm: () => renderPause.releaseForCancel(run),
+    });
 
     // 整组消失后 close 一般紧随其后；给 2 s 兜底，避免状态永远卡在 running。
     if (!run.settled) await Promise.race([run.closed, sleep(CANCEL_CLOSE_WAIT_MS)]);
@@ -2361,14 +2377,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
 /**
  * 启动服务。
- * @param {{ root?: string, allowRoots?: string[], port?: number, host?: string }} [options]
+ * @param {{ root?: string, allowRoots?: string[], port?: number, host?: string,
+ *           probe?: (filePath: string) => object }} [options]
  * @returns {Promise<{ server: import('node:http').Server, port: number, host: string,
  *                     url: string, close: () => Promise<void> }>}
  */
 export async function startEditorServer({
-  root = REPO_ROOT, allowRoots, port = 0, host = '127.0.0.1',
+  root = REPO_ROOT, allowRoots, port = 0, host = '127.0.0.1', probe = probeVideoDetails,
 } = {}) {
-  const server = createEditorServer({ root, allowRoots });
+  const server = createEditorServer({ root, allowRoots, probe });
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);

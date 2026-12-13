@@ -105,7 +105,11 @@ npm run editor          # 默认 http://127.0.0.1:8000/
 - **素材**面板：从「授权根目录」开始浏览视频或 TCX 文件，点选后服务端只读探测规格并把路径与探测值
   写回当前项目，沿用上面的保存流程落盘（探测失败则保留原配置）。默认只授权仓库根；要用仓库之外的
   素材，启动时用可重复的 `--allow-root` 显式声明，目录在启动时解析为真实路径，越权（含符号链接逃逸）
-  一律 403 拒绝。
+  一律 403 拒绝。源视频色深 > 8 bit 时，规格行给出「准备 8 bit 副本」入口：先确认估时（时长 + 磁盘占用，
+  与 `cli/prepare.mjs` 同一份计划），确认后调 `POST /api/prepare` 在后台转码，任务状态与取消走
+  `GET /api/prepare` / `POST /api/prepare/cancel`；转码**不占用**渲染与预览的单例槽，转码期间仍可抽帧预览。
+  完成后规格行显示「已准备 8 bit 副本」与生成时间；源视频换掉导致记录过期时改报「需重新准备」，绝不显示为
+  已准备。转码成功后编辑器先从服务端重载工程再允许保存，避免把 CLI 写入的 `prepared` 记录覆盖掉。
 - **渲染**面板：目标预设从项目的 `targetPresets` 里选，输出路径默认取配置的 `output.path`、可覆盖，
   解析后必须落在仓库目录内（含 `..` 但最终仍在仓库内可接受）。点「开始渲染」后，面板就地变成任务状态区：
   显示当前阶段（准备 / 渲染 / 收尾）、渲染阶段的真实百分比与已用时间，成功后才显示 100%，并保留退出码与
@@ -130,7 +134,9 @@ npm run editor          # 默认 http://127.0.0.1:8000/
   预览不支持暂停，失败也不会覆盖上一次正式渲染的报告与成片。
 
 素材画幅是否匹配仍由渲染 CLI 的 ffprobe 校验链负责；画幅不符时拒绝导出，缩放 / 裁剪 / 填充需在素材
-准备阶段自行完成（见「准备素材」）。
+准备阶段自行完成（见「准备素材」）。校验读的是**合成源**（新鲜的 8 bit 派生物，否则源视频）：
+几何不符（宽高 / SAR / DAR / 旋转）在出片与抽帧预览两种口径下都拒绝；色深只在出片时拒绝
+（错误里附一条可照抄的转码命令），抽帧预览降级为提示；帧率不符在两种口径下都只是提示。
 
 ```bash
 # 自定义端口与监听地址
@@ -251,7 +257,32 @@ node cli/render.mjs --project project.json --preset douyin-portrait --preview --
   禁止 `-ss` 近似 seek。每帧单独一次 FFmpeg，只处理指定帧，不做完整编码。
 - 产物：`out/preview/<UTC 时间戳>/frame-<6 位补零>.png` 与 `manifest.json`
   （每张记录 `frameIndex` 与 `timeSec = frameIndex / fps`）。`--preview-dir` 可覆盖目录，相对项目配置所在目录解析。
-- `--progress` 下预览只发 `stage` / `report`，**不发**逐帧 `progress`：预览图数量不是视频帧进度。
+- `--progress` 下预览发 `stage` / `report` 与 `warning`，**不发**逐帧 `progress`：预览图数量不是视频帧进度。
+  `warning` 是独立事件（不是 `progress` 的变体），只带 `text`，用于色深、帧率这类不阻断的规格提示；
+  编辑器把它投影成预览活动流的一条记录，刷新页面后仍可回放，且不影响帧号与百分比。
+
+### 9. 准备 8 bit 副本（10 bit 素材出片前）
+
+```bash
+node cli/prepare.mjs --project project.json            # 转码，成功后写入 sourceVideo.prepared
+node cli/prepare.mjs --project project.json --plan      # 只打印计划 JSON，不转码、不写文件
+node cli/prepare.mjs --project project.json --progress  # NDJSON：preparing / rendering / finalizing + report
+```
+
+- 成片编码固定 8 bit `yuv420p`（ADR 0020），所以 10 bit 源视频在导出环节被拒。本命令把它转成
+  `out/derived/<源文件名>.8bit.<扩展名>`：`libx264` / `crf 14` / `preset medium` / `-pix_fmt yuv420p`，
+  音频 `-c:a copy`、`-map 0` 保留全部轨道。参数与出片错误里那条可照抄命令同源（`cli/prepare-plan.mjs`）。
+- **派生物不是新的源**：`sourceVideo.path` 永不改动，只多一条 `prepared` 记录（路径、生成时的源时长、
+  派生时长、色深、生成时间、所用命令）。校验时「合成源」= 记录新鲜就用派生物，否则回落源视频：
+  新鲜 = 文件存在 + 可探测 + |记录的源时长 − 实测源时长| ≤ 1 s；过期或缺失只提示、不自动重转。
+- 原子性：先写同目录临时文件，ffprobe 确认 `pix_fmt` 真为 `yuv420p`、时长差 ≤ 1 s、音轨存活后才
+  `rename` 成目标文件并落记录；失败或取消只删本次临时文件，已有的派生物逐字节不变。
+- HLG / PQ 传输或 BT.2020 原色属于 HDR，本命令**拒绝转换**（不做 tone mapping，转出来颜色会发灰），
+  请先在外部完成色彩转换；BT.709 的 10 bit 高精度 SDR 可以安全降位深。已是 8 bit 时直接说明无需转码。
+- 估时来自 ADR 0022 的基线（67k 帧 / 40–70 min / 6–10 GB），按实测时长与文件大小缩放；`--plan` 把它
+  摊平成 JSON（动作、理由、派生物路径、秒数与字节数、可照抄命令），供界面确认弹窗直接使用。
+- 退出码：`0` 成功（含无需转码与 `--plan`）、`2` 配置 / 计划错误、`3` 编码 / 验证 / 落记录失败、
+  `4` 数据源缺失、`130` / `143` 表示被 `SIGINT` / `SIGTERM` 取消（128 + 信号，便于与失败区分）。
 
 ## HUD 能力与编码
 

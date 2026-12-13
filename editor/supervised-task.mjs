@@ -107,6 +107,50 @@ export function absorbFailureOutput(task, stderr) {
 }
 
 /**
+ * 终态落定的公共前缀：收尾缓冲区、写退出事实、（渲染 / 转码）记最后进度副本。
+ *
+ * 取消进行中只吸收输出，绝不改 status——终态只能由取消流程在确认进程组退出、
+ * 清理完成后落定（ADR-0009 取消一节）。三个任务（渲染 / 预览 / 转码）共用这一段，
+ * 各自的差异只留在 `onSuccess` 与记录字段里，避免三份 settle 各长一套规则。
+ *
+ * @param {object} task
+ * @param {{ lines: { flush(): void }, stderr: string, exitCode: number|null,
+ *           snapshotProgress?: boolean }} facts
+ * @returns {{ canceled: boolean, finishedAt: string }}
+ */
+export function beginTaskSettlement(task, {
+  lines, stderr, exitCode, snapshotProgress = true,
+}) {
+  // 进程退出时可能留下没有换行的最后一行；是合法 JSON 就会被应用，否则被忽略。
+  lines.flush();
+  const finishedAt = captureExitFacts(task, { exitCode, stderr });
+  if (snapshotProgress) snapshotLastProgress(task);
+  if (task.cancelRequestedAt !== undefined) {
+    absorbFailureOutput(task, stderr);
+    return { canceled: true, finishedAt };
+  }
+  return { canceled: false, finishedAt };
+}
+
+/**
+ * 成功终态：百分比 100 只在这里落定（CLI 已确认成片 / 派生物就绪）。
+ * 调用方在这之前完成自己要读的产物（预览的 manifest），失败就不要调用。
+ */
+export function settleTaskSuccess(task) {
+  task.progress = settleProgress(task, 'success').progress;
+  task.status = 'success';
+}
+
+/**
+ * 失败终态：`settleFailure` 的窄名别名，让三个 settle 的公共骨架读起来是同一条线。
+ * @param {object} task
+ * @param {{ stderr: string, fallbackError?: string, exitCode: number|null, cliLabel: string }} facts
+ */
+export function settleTaskFailure(task, facts) {
+  settleFailure(task, facts);
+}
+
+/**
  * 失败终态：在 `absorbFailureOutput` 之上补 status 与可诊断的 error。
  *
  * 错误文案优先用调用方给的自述（例如启动失败），其次 stderr 全文，最后才是退出码兜底，

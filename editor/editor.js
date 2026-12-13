@@ -205,6 +205,8 @@ const state = {
   prepareActionErrors: [],
   /** GET /api/prepare 的最新准入结论（估时、派生物新鲜度）与视频探测事实。 */
   prepareSnapshot: null,
+  /** 转码成功后必须先从服务端重载工程（CLI 已写入 prepared），在此之前不允许保存。 */
+  prepareReloadPending: false,
   videoProbe: null,
   /** 大图查看器：当前选中的图片下标；null 表示未打开。 */
   previewViewerIndex: null,
@@ -356,6 +358,7 @@ async function loadProject(projectPath) {
   state.prepareTask = null;
   state.prepareActionErrors = [];
   state.prepareSnapshot = null;
+  state.prepareReloadPending = false;
   state.videoProbe = null;
   state.renderTask = null;
   state.renderActionErrors = [];
@@ -403,6 +406,14 @@ async function loadProject(projectPath) {
  */
 async function saveProject() {
   if (state.project === null) return false;
+
+  // 转码完成后内存副本可能落后于磁盘（CLI 刚写了 prepared）：先重载，重载失败就不保存，
+  // 否则会把 sourceVideo.prepared 这条记录抹掉（#52 评审）。
+  if (state.prepareReloadPending && !(await reloadProjectAfterPrepare())) {
+    state.actionError = '准备完成后无法重新载入工程，已暂缓保存；请稍后重试或重新载入工程';
+    renderValidation();
+    return false;
+  }
 
   const presets = BUILTIN_PRESET_IDS.map(resolvePreset);
   const result = validateCandidate(state.project, presets);
@@ -2067,8 +2078,53 @@ function renderPrepareSlot() {
     || task?.status === 'failure');
 }
 
+/**
+ * 转码成功后从服务端重载工程（#52 评审）。
+ *
+ * CLI 直接写 project.json（含 `prepared`），编辑器的内存副本仍是启动转码前的那份；
+ * 若此时直接保存，PUT 会把新记录抹掉。因此成功后必须先 GET 一次，以服务端副本为准。
+ * 有未保存的本地编辑时不整体替换（那会丢使用者的改动），只并入 `sourceVideo.prepared`。
+ *
+ * @returns {Promise<boolean>} 重载是否成功；失败时保持 pending，保存会再试一次并拒绝落盘。
+ */
+async function reloadProjectAfterPrepare() {
+  if (!state.prepareReloadPending || state.project === null) return true;
+  try {
+    const response = await fetch(projectApiUrl(state.projectPath));
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) {
+      throw new Error((body?.errors ?? [`HTTP ${response.status}`]).join('；'));
+    }
+    const served = body.project;
+    const servedPrepared = served?.sourceVideo?.prepared;
+    if (state.dirty) {
+      state.project = {
+        ...state.project,
+        sourceVideo: servedPrepared === undefined
+          ? state.project.sourceVideo
+          : { ...state.project.sourceVideo, prepared: servedPrepared },
+      };
+    } else {
+      state.project = served;
+      state.preset = resolvePreset(projectPreset(served));
+    }
+    state.prepareReloadPending = false;
+    refresh();
+    renderAssets();
+    return true;
+  } catch (error) {
+    state.prepareActionErrors = [
+      ...state.prepareActionErrors,
+      `准备完成后重新载入工程失败：${error.message}（保存前会重试）`,
+    ];
+    renderAssets();
+    return false;
+  }
+}
+
 /** GET /api/prepare 的响应是界面唯一事实来源：不自己推算估时或派生物状态。 */
 function applyPrepareSnapshot(body) {
+  const wasSuccess = state.prepareTask?.status === 'success';
   state.prepareTask = body.task ?? null;
   state.prepareSnapshot = body.snapshot ?? null;
   if (body.snapshot?.probed && body.snapshot?.spec) {
@@ -2076,11 +2132,15 @@ function applyPrepareSnapshot(body) {
   }
   if (body.snapshot?.prepared?.ready === true && body.snapshot.prepared.record !== null
       && state.project !== null) {
-    // CLI 自己写了 prepared 记录；同步进内存，避免后续保存把记录抹掉。
+    // 先同步一份记录让界面立刻自洽；权威副本仍以转码成功后的 GET /api/project 为准。
     state.project = {
       ...state.project,
       sourceVideo: { ...state.project.sourceVideo, prepared: body.snapshot.prepared.record },
     };
+  }
+  if (body.task?.status === 'success' && !wasSuccess) {
+    state.prepareReloadPending = true;
+    void reloadProjectAfterPrepare();
   }
   if (body.task?.status === 'running') startPreparePolling();
   else stopPreparePolling();

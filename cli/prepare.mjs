@@ -43,6 +43,14 @@ export const PREPARE_BASELINE = Object.freeze({
   diskGb: Object.freeze([6, 10]),
 });
 
+/**
+ * 取消约定退出码：128 + 信号编号。
+ *
+ * 编码 / 验证 / 落记录的失败一律 3；取消单独可辨（SIGINT → 130、SIGTERM → 143），
+ * 不必让调用方去猜 stderr 里的「取消」二字。编辑器仍以自己的取消请求判定 canceled。
+ */
+export const CANCEL_EXIT_CODE = Object.freeze({ SIGINT: 130, SIGTERM: 143 });
+
 /** 转码失败：stage 指明是探测 / 编码 / 验证 / 落记录中的哪一格。 */
 export class PrepareFailure extends Error {
   /**
@@ -69,18 +77,19 @@ function oneDecimal(value) {
  * 色彩字段 → 不支持转码的理由（HLG / PQ / BT.2020 一律拒绝）。
  *
  * BT.709 的 10 bit 高精度 SDR 不在这里：它不做 tone mapping 就能安全降到 8 bit。
- * ffprobe 的写法有 `smpte2084` / `smpte-2084` / `arib-std-b67` / `bt2020` 等变体，
- * 比较前统一大小写与分隔符，不能靠字面量碰运气。
+ * ffprobe 的写法有 `smpte2084` / `smpte-2084` / `SMPTE2084` / `arib_std_b67` / `bt2020` 等变体，
+ * 比较前统一小写并剥掉**全部**非字母数字字符——只把 `_` / 空格换成 `-` 会让 `smpte-2084`
+ * 永远不等于 `smpte2084`，这正是靠字面量碰运气的反例。
  */
 export function unsupportedHdrReason(sourceProbe) {
-  const normalize = (value) => String(value ?? '').trim().toLowerCase().replace(/[_\s]/g, '-');
+  const normalize = (value) => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
   const transfer = normalize(sourceProbe?.colorTransfer);
-  const primaries = normalize(sourceProbe?.colorPrimaries).replace(/-/g, '');
+  const primaries = normalize(sourceProbe?.colorPrimaries);
 
   const parts = [];
   if (transfer === 'smpte2084' || transfer === 'pq') {
     parts.push(`传输特性 ${sourceProbe.colorTransfer}（PQ）`);
-  } else if (transfer === 'arib-std-b67' || transfer === 'hlg') {
+  } else if (transfer === 'aribstdb67' || transfer === 'hlg') {
     parts.push(`传输特性 ${sourceProbe.colorTransfer}（HLG）`);
   }
   if (primaries === 'bt2020' || primaries === 'bt2020nc' || primaries === 'bt2020c') {
@@ -208,6 +217,34 @@ export function preparePlan({
     args,
     tempPath,
     command: formatPrepareCommand(sourcePath, derived),
+  };
+}
+
+/**
+ * `--plan` 的输出：把纯计划的结论摊平成一屏 JSON。
+ *
+ * 规格要求「估算在计划阶段就存在」：`estimate` 同时给秒数与字节数，直接由
+ * `preparePlan` 的分钟 / GB 换算，不另造一套估算。不做文件系统写入、不启动 FFmpeg。
+ *
+ * @param {ReturnType<typeof preparePlan>} plan
+ */
+export function preparePlanReport(plan) {
+  const { estimate } = plan;
+  return {
+    action: plan.action,
+    reason: plan.reason,
+    source: plan.sourcePath,
+    derivedPath: plan.derivedRelativePath,
+    derivedAbsolutePath: plan.derivedPath,
+    estimate: estimate === null
+      ? null
+      : {
+        seconds: [Math.round(estimate.timeMinutes[0] * 60), Math.round(estimate.timeMinutes[1] * 60)],
+        bytes: [Math.round(estimate.diskGb[0] * 1e9), Math.round(estimate.diskGb[1] * 1e9)],
+        timeMinutes: estimate.timeMinutes,
+        diskGb: estimate.diskGb,
+      },
+    command: plan.command,
   };
 }
 
@@ -396,11 +433,14 @@ export async function runPrepare({
     await run.finish();
   } catch (error) {
     const warnings = cleanupTemp({ tempPath, outputPath: plan.derivedPath, discardTempImpl, warnings: [] });
-    const reason = cancelSignal === null
-      ? `转码失败：${error.message}`
-      : `转码被 ${cancelSignal} 取消：${error.message}`;
+    const canceled = cancelSignal !== null;
+    const reason = canceled
+      ? `转码被 ${cancelSignal} 取消：${error.message}`
+      : `转码失败：${error.message}`;
     throw new PrepareFailure('encode', reason, {
-      exitCode: EXIT_FFMPEG_ERROR,
+      exitCode: canceled
+        ? (CANCEL_EXIT_CODE[cancelSignal] ?? EXIT_FFMPEG_ERROR)
+        : EXIT_FFMPEG_ERROR,
       signal: cancelSignal,
       warnings,
       cause: error,
@@ -465,6 +505,27 @@ export function cleanupWarning(error, tempPath) {
   return `清理临时派生物失败（${error.message}）：${tempPath}`;
 }
 
+/**
+ * `--plan` 的执行体：探测 + 纯计划，不建目录、不启动 FFmpeg、不写 project.json。
+ *
+ * 探测失败按数据源缺失（4）上报，计划本身的配置问题由 `preparePlan` 的 PrepareFailure 带出。
+ */
+export function runPlan({ project, projectDir, probe = probeVideo }) {
+  const { sourcePath } = resolveSourcePath(project, projectDir);
+  let sourceProbe;
+  let sourceSizeBytes;
+  try {
+    sourceProbe = probe(sourcePath);
+    sourceSizeBytes = statSync(sourcePath).size;
+  } catch (error) {
+    throw new PrepareFailure('probe', `无法探测源视频：${error.message}`, {
+      exitCode: EXIT_DATA_MISSING,
+      cause: error,
+    });
+  }
+  return preparePlan({ project, projectDir, sourceProbe, sourceSizeBytes });
+}
+
 const USAGE = `用法：node cli/prepare.mjs --project <path/to/project.json> [options]
 
   --project <path>  必填，project.json 路径；源视频从工程的 sourceVideo.path 定位
@@ -474,20 +535,23 @@ const USAGE = `用法：node cli/prepare.mjs --project <path/to/project.json> [o
                     数值进度只来自 FFmpeg 的 -progress，不发伪造的总百分比；失败不发 report。
   --supervised      编辑器服务专用（ADR-0008）：等 stdin 的启动信号后再开始，并监视父进程存活。
                     #52 的进程组取消由服务负责；这里只保留 CLI 自身的 SIGTERM / SIGINT 清理。
+  --plan            只打印 JSON 计划（action / reason / 派生物路径 / 估计秒数与字节数 / 可照抄命令）
+                    并退出 0，不转码、不写文件；与 --progress 互斥（计划不是 NDJSON 事件流）。
   -h, --help        显示本帮助
 
 派生物落在 out/derived/<源文件名>.8bit.<扩展名>，先写同目录临时文件，ffprobe 验证通过后
 原子替换；源视频与素材槽位永不改动。已是 8 bit 时直接说明无需转码；HLG / PQ / BT.2020
 等 HDR 素材拒绝转换，不产出颜色发灰的副本。
 
-退出码：0 成功（含无需转码）；2 配置 / 计划失败；3 FFmpeg、验证或落记录失败；4 数据源缺失。`;
+退出码：0 成功（含无需转码与 --plan）；2 配置 / 计划失败；3 FFmpeg、验证或落记录失败；
+130 / 143 分别表示被 SIGINT / SIGTERM 取消（128 + 信号）；4 数据源缺失。`;
 
-/** 本入口的参数集与渲染入口刻意分开：只有 --project / --progress / --supervised。 */
+/** 本入口的参数集与渲染入口刻意分开：只有 --project / --progress / --supervised / --plan。 */
 function parsePrepareArgs(argv) {
-  const args = { progress: false, supervised: false, help: false };
+  const args = { progress: false, supervised: false, plan: false, help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (token === '--progress' || token === '--supervised') {
+    if (token === '--progress' || token === '--supervised' || token === '--plan') {
       args[token.slice(2)] = true;
     } else if (token === '-h' || token === '--help') {
       args.help = true;
@@ -539,6 +603,20 @@ async function main(argv) {
     loaded = loadProject(args.project);
   } catch (error) {
     return reportFailure(error);
+  }
+
+  if (args.plan) {
+    if (args.progress) {
+      process.stderr.write('错误：--plan 与 --progress 互斥（计划是单份 JSON，不是 NDJSON 事件流）\n');
+      return EXIT_CONFIG_ERROR;
+    }
+    try {
+      const plan = runPlan({ project: loaded.project, projectDir: loaded.dir });
+      process.stdout.write(`${JSON.stringify(preparePlanReport(plan), null, 2)}\n`);
+      return EXIT_SUCCESS;
+    } catch (error) {
+      return reportFailure(error);
+    }
   }
 
   const progress = createProgressEmitter({ enabled: args.progress === true });

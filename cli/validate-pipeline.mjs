@@ -25,6 +25,7 @@ import {
   ProbeError,
   compareVideoSpec,
   probeVideo,
+  videoBitDepthIssue,
   videoBitDepthWarning,
   videoSpecWarnings,
 } from './ffprobe.mjs';
@@ -203,12 +204,19 @@ export function resolveCompositingSource({ project, projectDir, sourcePath, prob
   return { videoPath: preparedPath, videoSource: 'prepared', video: derivedVideo, warnings: [] };
 }
 
-/** 色深错误附一条可照抄的转码命令，参数与派生物计划同源（ADR 0022）。 */
-function appendPrepareCommand(issues, { sourcePath, videoPath, projectDir }) {
-  if (!issues.some((issue) => /色深/.test(issue))) return issues;
+/**
+ * 色深错误附一条可照抄的转码命令，参数与派生物计划同源（ADR 0022）。
+ *
+ * 判定只认 `videoBitDepthIssue` 返回的那一条文本，不按中文错误文本做控制流：
+ * 文案改动不该改变「附不附命令」。命令的 `-i` 永远是**源视频**（按 projectDir 解析），
+ * 不是本次的合成源——合成源可能正是需要被替换的 10 bit 派生物，用它做输入会覆盖自己。
+ */
+function appendPrepareCommand(issues, { sourcePath, projectDir, bitDepthIssue }) {
+  if (bitDepthIssue === null || bitDepthIssue === undefined) return issues;
+  const sourceAbsolutePath = path.resolve(projectDir, sourcePath);
   const outputPath = path.join(projectDir, derivedPath(sourcePath));
-  const command = formatPrepareCommand(videoPath, outputPath);
-  return issues.map((issue) => (/色深/.test(issue)
+  const command = formatPrepareCommand(sourceAbsolutePath, outputPath);
+  return issues.map((issue) => (issue === bitDepthIssue
     ? `${issue}\n生成 8 bit 副本可直接执行：${command}`
     : issue));
 }
@@ -285,9 +293,11 @@ export async function runExportValidation({
   const { videoPath, videoSource, video, warnings: sourceWarnings } = resolveCompositingSource({
     project, projectDir, sourcePath, probe,
   });
+  // 色深问题由同一函数算出并显式传递；命令只附在这一条上，不靠 `/色深/` 匹配散文。
+  const bitDepthIssue = mode === 'export' ? videoBitDepthIssue(video, preset) : null;
   const issues = appendPrepareCommand(
     compareVideoSpec(video, preset, mode),
-    { sourcePath, videoPath, projectDir },
+    { sourcePath, projectDir, bitDepthIssue },
   );
   if (issues.length > 0) {
     throw new StageError('ffprobe', issues);

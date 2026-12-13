@@ -266,8 +266,8 @@ npm run accept:video                          # 两段真实素材的完整链�
 ## 9. 编辑器轻量工作流验收（素材面板与渲染面板）
 
 对应 #12 的浏览器轻量工作流，作为 ADR 0006 修订 1 的逐项核对。证据全部来自进程内启动的本地 HTTP 服务与
-Chrome headless 自动断言；只记录已实现的行为——本版不提供实时预览与素材预处理
-（画幅不符仍由现有 ffprobe 校验链拒绝导出）。渲染面板的阶段与真实进度见 #35 / ADR-0009，
+Chrome headless 自动断言；只记录已实现的行为——本版不提供实时预览，素材准入（10 bit → 8 bit 副本）
+按 ADR 0022 提供显式转码入口（画幅不符仍由现有 ffprobe 校验链拒绝导出）。渲染面板的阶段与真实进度见 #35 / ADR-0009，
 本节的「三态」描述指任务终态，不排除进行中的阶段与百分比进度。
 
 **怎么验证**
@@ -276,7 +276,8 @@ Chrome headless 自动断言；只记录已实现的行为——本版不提供�
 npm run editor        # http://127.0.0.1:8000/ → 素材面板浏览/探测 → 写回 → 渲染面板选预设/定输出 → 出片
 node --test tests/asset-browse.test.mjs tests/asset-probe.test.mjs tests/asset-probe-tcx.test.mjs \
   tests/render-task.test.mjs tests/render-cancel.test.mjs tests/render-supervision.test.mjs \
-  tests/service-reconcile.test.mjs tests/render-watchdog.test.mjs tests/editor-browser.test.mjs
+  tests/service-reconcile.test.mjs tests/render-watchdog.test.mjs tests/editor-browser.test.mjs \
+  tests/prepare-cli.test.mjs tests/prepare-task.test.mjs tests/prepare-slot-browser.test.mjs
 npm test              # 全量回归（本文件其余条目在合并后统一复跑）
 ```
 
@@ -326,6 +327,17 @@ npm test              # 全量回归（本文件其余条目在合并后统一�
 - [x] **输出越界拒绝（`..` 但仍落在仓库内则接受）**：解析后落在仓库外的输出路径返回 403 且不占用单例任务；
   含 `..` 但最终仍在仓库内的写法接受并成功出片。覆盖：`tests/render-task.test.mjs`
   （`POST /api/render 输出落在仓库根外时 403，且不占用单例任务`、`输出路径含 .. 但最终落在仓库内时接受并成功出片`）。
+- [x] **素材准入（10 bit → 8 bit 副本，ADR 0022）**：源视频色深 > 8 bit 时规格行给「准备 8 bit 副本」入口，
+  确认弹窗的估时与 `cli/prepare.mjs --plan` 同一份计划（时长 + 磁盘占用）。`POST /api/prepare` 立即 202，
+  并发第二次 409；`POST /api/prepare/cancel` 幂等取消，`out/derived/` 不留半成品；转码**不占**渲染 / 预览单例槽，
+  转码期间仍可抽帧预览。成功后 `project.json` 写入 `sourceVideo.prepared`，源视频槽位不变，
+  规格行显示「已准备 8 bit 副本」与生成时间；源视频换掉致记录过期时改报「需重新准备」。
+  覆盖：`tests/prepare-task.test.mjs`、`tests/prepare-cli.test.mjs`、`tests/prepare-slot-browser.test.mjs`。
+- [x] **抽帧预览只挡几何，规格提示进活动流**：几何不符（宽高 / SAR / DAR / 旋转）在预览与出片都拒绝；
+  色深在预览降级为提示、在出片仍拒绝（错误附可照抄命令，`-i` 是源视频）；帧率只提示。
+  10 bit 素材预览退出码 0 并产出 PNG + manifest，`warning` 事件进入活动流、刷新后仍可回放，不改帧号与百分比。
+  覆盖：`tests/preview-spec-gate.test.mjs`、`tests/preview-10bit-cli.test.mjs`、`tests/preview-activity.test.mjs`、
+  `tests/compositing-source.test.mjs`。
 
 ---
 

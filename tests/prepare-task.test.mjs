@@ -235,3 +235,34 @@ test('换掉源视频后旧派生物被报为过期，界面不能显示为已�
     assert.notEqual(after.body.snapshot.prepared.status, 'ready');
   });
 });
+
+test('GET /api/prepare 轮询不重复 spawn ffprobe；工程文件一变缓存即失效', async (t) => {
+  const fixture = prepareRoot(t, { seconds: 1, key: 'probe-cache' });
+  let calls = 0;
+  const counting = (filePath) => {
+    calls += 1;
+    return probeVideoDetails(filePath);
+  };
+  const handle = await startEditorServer({
+    root: fixture.dir, allowRoots: [fixture.dir, REPO_ROOT], probe: counting,
+  });
+  t.after(() => handle.shutdown({ termWaitMs: 500, killWaitMs: 500 }));
+
+  const first = await getPrepare(handle);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const afterFirst = calls;
+  assert.ok(afterFirst > 0, '首次快照必须真的探测一次');
+
+  // 编辑器每秒轮询一次；一小时转码会累积数千次，不能每次都 spawn ffprobe。
+  const second = await getPrepare(handle);
+  assert.equal(second.status, 200);
+  assert.equal(calls, afterFirst, '同一文件第二次轮询不能重复探测');
+  assert.deepEqual(second.body.snapshot, first.body.snapshot);
+
+  // 工程文件变化（例如 CLI 刚写入 prepared）→ 派生物新鲜度必须重算。
+  const project = JSON.parse(readFileSync(fixture.projectFile, 'utf8'));
+  writeFileSync(fixture.projectFile, JSON.stringify(project, null, 4));
+  const third = await getPrepare(handle);
+  assert.equal(third.status, 200);
+  assert.ok(calls > afterFirst, '工程文件变更后必须重新探测');
+});

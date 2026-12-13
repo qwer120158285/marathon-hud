@@ -22,7 +22,7 @@ export function derivedPath(sourcePath) {
 }
 
 /**
- * 近无损中间片参数：出片还会按 output.codec/crf 再压一次，这一遍必须足够干净；
+ * 8 bit 副本（派生素材）的参数：出片还会按 output.codec/crf 再压一次，这一遍必须足够干净；
  * 音频直接 copy（HUD 不改音频），`-map 0` 保留全部轨道。
  */
 export const PREPARE_ENCODE_ARGS = Object.freeze([
@@ -38,7 +38,14 @@ function quote(value) {
   return `"${String(value).replace(/(["\\])/g, '\\$1')}"`;
 }
 
-/** 可直接粘贴执行的 ffmpeg 命令（含像素格式与音频保留）。 */
+/**
+ * 可直接粘贴执行的 ffmpeg 命令（含像素格式与音频保留）。
+ *
+ * 命令必须**独立可执行**：`-y` 免去交互确认，前缀 `mkdir -p` 保证派生物目录存在
+ * （CLI 自己会建目录，但照着错误提示手跑的人不该再撞一次「No such file or directory」）。
+ */
 export function formatPrepareCommand(sourcePath, outputPath) {
-  return ['ffmpeg', '-i', quote(sourcePath), ...PREPARE_ENCODE_ARGS, quote(outputPath)].join(' ');
+  const directory = path.dirname(outputPath);
+  const ensureDir = directory === '' || directory === '.' ? '' : `mkdir -p ${quote(directory)} && `;
+  return `${ensureDir}${['ffmpeg', '-y', '-i', quote(sourcePath), ...PREPARE_ENCODE_ARGS, quote(outputPath)].join(' ')}`;
 }

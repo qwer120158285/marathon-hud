@@ -141,7 +141,7 @@
             "durationSec": { "type": "number", "minimum": 0 },
             "bitDepth": { "type": "integer", "minimum": 1 },
             "createdAt": { "type": "string" },
-            "params": { "type": "string", "description": "生成时的编码参数" }
+            "params": { "type": "string", "description": "生成该副本所用的 FFmpeg 命令（可直接复现，与 cli/prepare-plan.mjs 同源）" }
           }
         }
       }

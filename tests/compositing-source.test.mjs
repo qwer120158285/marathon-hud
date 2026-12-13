@@ -123,8 +123,9 @@ test('固定编码参数与可照抄命令包含像素格式与音频保留', ()
     '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-map', '0',
   ]);
 
+  // 命令要能独立粘贴执行：先建目录，再 `-y` 免去覆盖确认。
   const command = formatPrepareCommand('/src/run.mp4', 'out/derived/run.8bit.mp4');
-  assert.match(command, /^ffmpeg /);
+  assert.match(command, /^mkdir -p "out\/derived" && ffmpeg -y /);
   assert.match(command, /-pix_fmt yuv420p/);
   assert.match(command, /-c:a copy/);
   assert.match(command, /"\/src\/run\.mp4"/);
@@ -294,6 +295,10 @@ test('prepared 指向 10 bit 文件仍拒绝出片，错误附可照抄命令', 
         assert.match(text, /ffmpeg/);
         assert.match(text, /-pix_fmt yuv420p/);
         assert.match(text, /-c:a copy/);
+        // 命令必须以**源视频**为输入：合成源此刻正是需要被替换的 10 bit 派生物，
+        // 拿它做 `-i` 会让命令把输出写到自己身上（评审发现的自覆盖）。
+        assert.match(text, new RegExp(`-i "${h.paths.source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+        assert.ok(!text.includes(`-i "${h.paths.derived}"`), '命令的输入不能是派生物自己');
         return true;
       },
     );
