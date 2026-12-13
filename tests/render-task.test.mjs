@@ -321,7 +321,7 @@ test('画幅与画布预设不符：真实 CLI 校验失败，三态为失败并
     assert.notEqual(finished.report.trim(), '', '失败任务必须带回非空 CLI 报告');
     assert.match(
       finished.report,
-      /源视频[^\n]*期望|画幅|SAR|DAR/,
+      /合成源[^\n]*期望|画幅|SAR|DAR/,
       `失败报告应包含画幅不符原因，实际：${JSON.stringify(finished.report)}`,
     );
     assert.ok(finished.finishedAt);

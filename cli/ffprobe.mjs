@@ -81,13 +81,13 @@ export function parseCreationTime(json) {
 export function parseProbeJson(json) {
   const stream = (json.streams ?? []).find((entry) => entry.codec_type === 'video');
   if (stream === undefined) {
-    throw new ProbeError('源视频里没有视频流');
+    throw new ProbeError('合成源里没有视频流');
   }
 
   const width = Number(stream.width);
   const height = Number(stream.height);
   if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
-    throw new ProbeError(`源视频分辨率不可用（${stream.width}×${stream.height}）`);
+    throw new ProbeError(`合成源分辨率不可用（${stream.width}×${stream.height}）`);
   }
 
   const sideDataRotation = (stream.side_data_list ?? [])
@@ -98,7 +98,7 @@ export function parseProbeJson(json) {
 
   const durationSec = Number(stream.duration ?? json.format?.duration);
   if (!Number.isFinite(durationSec) || durationSec <= 0) {
-    throw new ProbeError('源视频没有可用的时长，无法换算出总帧数');
+    throw new ProbeError('合成源没有可用的时长，无法换算出总帧数');
   }
 
   const codecName = typeof stream.codec_name === 'string' ? stream.codec_name : null;
@@ -135,7 +135,7 @@ export function parseProbeJson(json) {
  */
 function readProbeJson(filePath, { ffprobePath = 'ffprobe', countFrames = false } = {}) {
   if (!existsSync(filePath)) {
-    throw new ProbeError(`无法读取源视频：${filePath}（文件不存在）`);
+    throw new ProbeError(`无法读取合成源：${filePath}（文件不存在）`);
   }
 
   const result = spawnSync(ffprobePath, [
@@ -152,7 +152,7 @@ function readProbeJson(filePath, { ffprobePath = 'ffprobe', countFrames = false 
   }
   if (result.status !== 0) {
     const detail = (result.stderr ?? '').trim().split('\n').slice(-1)[0] ?? `退出码 ${result.status}`;
-    throw new ProbeError(`ffprobe 无法解析源视频：${filePath}（${detail}）`);
+    throw new ProbeError(`ffprobe 无法解析合成源：${filePath}（${detail}）`);
   }
 
   try {
@@ -285,7 +285,7 @@ export function videoSpecWarnings(actual, targetFps = 30) {
     ? `（${actual.frameRateText}）`
     : '';
   return [
-    `源视频帧率 ${formatRate(rate)}${exact} ≠ 成片 ${formatRate(targetFps)} fps：`
+    `合成源帧率 ${formatRate(rate)}${exact} ≠ 成片 ${formatRate(targetFps)} fps：`
       + '出片时按帧率比均匀重采样，时长不变、总帧数按成片帧率重算，'
       + '逐帧核对时源帧号与成片帧号不再一一对应',
   ];
@@ -435,7 +435,7 @@ function bitDepthFact(actual) {
 export function videoBitDepthIssue(actual, preset) {
   const fact = bitDepthFact(actual);
   if (fact === null || fact.bitDepth <= OUTPUT_BIT_DEPTH) return null;
-  return `源视频色深 ${fact.bitDepth} bit${fact.formatNote}，`
+  return `合成源色深 ${fact.bitDepth} bit${fact.formatNote}，`
     + `成片编码为 ${OUTPUT_BIT_DEPTH} bit yuv420p（画布预设 ${preset.id}）：`
     + `降到 ${OUTPUT_BIT_DEPTH} bit 会在天空、暗部这类渐变上留下色带，`
     + `请先转成 ${OUTPUT_BIT_DEPTH} bit 素材再出片`;
@@ -453,7 +453,7 @@ export function videoBitDepthWarning(actual, preset) {
   const fact = bitDepthFact(actual);
   if (fact === null || fact.bitDepth <= OUTPUT_BIT_DEPTH) return null;
   const presetNote = typeof preset?.id === 'string' ? `（画布预设 ${preset.id}）` : '';
-  return `源视频色深 ${fact.bitDepth} bit${fact.formatNote}${presetNote}：`
+  return `合成源色深 ${fact.bitDepth} bit${fact.formatNote}${presetNote}：`
     + `出片前需准备 ${OUTPUT_BIT_DEPTH} bit 副本，成片编码为 ${OUTPUT_BIT_DEPTH} bit yuv420p，`
     + `降到 ${OUTPUT_BIT_DEPTH} bit 会在天空、暗部这类渐变上留下色带`;
 }
@@ -481,7 +481,7 @@ export function compareVideoSpec(actual, preset, mode = 'export') {
 
   if (effectiveWidth !== preset.width || effectiveHeight !== preset.height) {
     issues.push(
-      `源视频 ${actual.width}×${actual.height}${rotationNote}，`
+      `合成源 ${actual.width}×${actual.height}${rotationNote}，`
         + `期望 ${preset.width}×${preset.height}${presetNote}`,
     );
   }
@@ -489,7 +489,7 @@ export function compareVideoSpec(actual, preset, mode = 'export') {
   // SAR 0:1 是 ffmpeg 的「未标注」，按方形像素处理；其余必须严格 1:1。
   const sar = parseRatio(actual.sar);
   if (sar !== null && Math.abs(sar - 1) > 0.001) {
-    issues.push(`源视频 SAR ${actual.sar}，期望 1:1${presetNote}`);
+    issues.push(`合成源 SAR ${actual.sar}，期望 1:1${presetNote}`);
   }
 
   if (mode === 'export') {
@@ -505,7 +505,7 @@ export function compareVideoSpec(actual, preset, mode = 'export') {
   if (dar !== null) {
     const expected = rotated ? preset.height / preset.width : preset.width / preset.height;
     if (Math.abs(dar - expected) > 0.01) {
-      issues.push(`源视频 DAR ${actual.dar}，期望 ${expectedDar}${presetNote}`);
+      issues.push(`合成源 DAR ${actual.dar}，期望 ${expectedDar}${presetNote}`);
     }
   }
 

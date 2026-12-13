@@ -1,5 +1,5 @@
 /**
- * 源视频规格校验（ADR 0003「尺寸校验」、SPEC-v1 第 4 节第 4 步）。
+ * 合成源规格校验（ADR 0003「尺寸校验」、SPEC-v1 第 4 节第 4 步）。
  *
  * 期望值来源：
  * - 分辨率、SAR、DAR、旋转的字段形状取自本机 ffprobe 4.4.1 的真实输出；
@@ -71,7 +71,7 @@ test('bitDepthOf：声明值优先，其次按 pix_fmt 名字推断', () => {
 });
 
 // 验收项：10 bit 源硬拒——出片固定 8 bit，静默降位深的色带到成片才看得见。
-test('10 bit 源视频被拒绝，错误文本含色深、像素格式与处理建议', () => {
+test('10 bit 合成源被拒绝，错误文本含色深、像素格式与处理建议', () => {
   const actual = parseProbeJson({
     streams: [{
       codec_type: 'video',
@@ -91,13 +91,13 @@ test('10 bit 源视频被拒绝，错误文本含色深、像素格式与处理�
   const issues = compareVideoSpec(actual, resolvePreset('bilibili-landscape'));
 
   assert.equal(issues.length, 1);
-  assert.match(issues[0], /源视频色深 10 bit（hevc yuv420p10le）/);
+  assert.match(issues[0], /合成源色深 10 bit（hevc yuv420p10le）/);
   assert.match(issues[0], /成片编码为 8 bit yuv420p/);
   assert.match(issues[0], /请先转成 8 bit 素材再出片/);
 });
 
 // 8 bit 源不受影响：色深检查不能误杀绝大多数素材。
-test('8 bit 源视频不触发色深错误', () => {
+test('8 bit 合成源不触发色深错误', () => {
   const actual = parseProbeJson({
     streams: [{
       codec_type: 'video',
@@ -126,7 +126,7 @@ test('色深未知时不报错', () => {
 });
 
 // 帧率不是整数只提示：重采样不改时长，但源帧号与成片帧号不再一一对应。
-test('29.97 源视频对 30 fps 成片给一条帧率提示，措辞含实际比值', () => {
+test('29.97 合成源对 30 fps 成片给一条帧率提示，措辞含实际比值', () => {
   const actual = parseProbeJson({
     streams: [{
       codec_type: 'video',
@@ -144,7 +144,7 @@ test('29.97 源视频对 30 fps 成片给一条帧率提示，措辞含实际比
   const warnings = videoSpecWarnings(actual, 30);
 
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /源视频帧率 29\.97/);
+  assert.match(warnings[0], /合成源帧率 29\.97/);
   assert.match(warnings[0], /（30000\/1001）/);
   assert.match(warnings[0], /时长不变、总帧数按成片帧率重算/);
 });
@@ -165,10 +165,10 @@ test('兼容旧版 tags.rotate', () => {
   assert.equal(parseProbeJson(probe).rotation, -90);
 });
 
-test('没有视频流时报「源视频里没有视频流」', () => {
+test('没有视频流时报「合成源里没有视频流」', () => {
   assert.throws(
     () => parseProbeJson({ streams: [{ codec_type: 'audio' }], format: {} }),
-    /源视频里没有视频流/,
+    /合成源里没有视频流/,
   );
 });
 
@@ -179,7 +179,7 @@ test('3840×1612 对 douyin-portrait 拒绝，并给出实际值与期望值', (
     DOUYIN,
   );
 
-  assert.equal(issues[0], '源视频 3840×1612，期望 1080×1920（画布预设 douyin-portrait）');
+  assert.equal(issues[0], '合成源 3840×1612，期望 1080×1920（画布预设 douyin-portrait）');
   // DAR 由编码宽高推导，尺寸不符时必然连带不符：一并报告，便于一次改完。
   assert.match(issues.join('；'), /DAR 240:101，期望 9:16/);
 });
@@ -192,7 +192,7 @@ test('1920×1080 对 douyin-portrait 拒绝（方向相反）', () => {
   );
 
   assert.equal(issues.length, 2);
-  assert.match(issues[0], /源视频 1920×1080，期望 1080×1920（画布预设 douyin-portrait）/);
+  assert.match(issues[0], /合成源 1920×1080，期望 1080×1920（画布预设 douyin-portrait）/);
   assert.match(issues[1], /DAR 16:9，期望 9:16/);
 });
 
@@ -219,7 +219,7 @@ test('旋转 180° 的 1920×1080 不视为宽高互换', () => {
     DOUYIN,
   );
 
-  assert.match(issues[0], /源视频 1920×1080（旋转 180°），期望 1080×1920/);
+  assert.match(issues[0], /合成源 1920×1080（旋转 180°），期望 1080×1920/);
 });
 
 test('旋转 90° 但互换后仍不匹配时拒绝', () => {
@@ -228,7 +228,7 @@ test('旋转 90° 但互换后仍不匹配时拒绝', () => {
     DOUYIN,
   );
 
-  assert.match(issues[0], /源视频 3840×1612（旋转 90°），期望 1080×1920/);
+  assert.match(issues[0], /合成源 3840×1612（旋转 90°），期望 1080×1920/);
 });
 
 // SAR 单独比较：非方形像素即使宽高正确也拒绝。
@@ -238,7 +238,7 @@ test('SAR 不是 1:1 时拒绝并报告实际 SAR', () => {
     DOUYIN,
   );
 
-  assert.match(issues[0], /源视频 SAR 4:3，期望 1:1（画布预设 douyin-portrait）/);
+  assert.match(issues[0], /合成源 SAR 4:3，期望 1:1（画布预设 douyin-portrait）/);
 });
 
 // DAR 单独比较：宽高正确但显示比例不符时拒绝。
@@ -248,7 +248,7 @@ test('DAR 与预设不符时拒绝并报告期望比例', () => {
     DOUYIN,
   );
 
-  assert.match(issues[0], /源视频 DAR 16:9，期望 9:16（画布预设 douyin-portrait）/);
+  assert.match(issues[0], /合成源 DAR 16:9，期望 9:16（画布预设 douyin-portrait）/);
 });
 
 // ffprobe 对未标注 SAR 的素材给 0:1，按方形像素处理（ffmpeg 的约定），不误杀。
