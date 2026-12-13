@@ -76,7 +76,14 @@ export function parseCreationTime(json) {
  * 兼容旧版 / mov 容器的 `tags.rotate`。旋转角保留原始符号，只在比对时判断是否四分之一圈。
  *
  * @param {{ streams?: object[], format?: object }} json
- * @returns {{ width: number, height: number, sar: string, dar: string, rotation: number, durationSec: number }}
+ * 色彩字段（`colorTransfer` / `colorPrimaries` 等）与音轨数也在这里一并取出：
+ * HDR 准入与派生物的音轨核对都用同一份探测事实，不让调用方再解析一遍 ffprobe 输出。
+ *
+ * @returns {{ width: number, height: number, sar: string, dar: string, rotation: number,
+ *             durationSec: number, codecName: string|null, pixFmt: string|null,
+ *             bitDepth: number|null, frameRateText: string|null, frameRate: number|null,
+ *             colorTransfer: string|null, colorPrimaries: string|null,
+ *             colorSpace: string|null, colorRange: string|null, audioStreamCount: number }}
  */
 export function parseProbeJson(json) {
   const stream = (json.streams ?? []).find((entry) => entry.codec_type === 'video');
@@ -108,6 +115,14 @@ export function parseProbeJson(json) {
     ? stream.avg_frame_rate
     : (typeof stream.r_frame_rate === 'string' ? stream.r_frame_rate : null);
 
+  // 色彩字段与音轨数（ADR 0022）：HDR 准入与派生物的音轨核对都从同一份探测结果取，
+  // 不让 CLI 再解析一遍 ffprobe 的散文输出。`N/A` 与缺失同样按「未标注」处理。
+  const colorField = (value) => (
+    typeof value === 'string' && value.trim() !== '' && value !== 'N/A' ? value : null
+  );
+  const audioStreamCount = (json.streams ?? [])
+    .filter((entry) => entry.codec_type === 'audio').length;
+
   return {
     width,
     height,
@@ -120,6 +135,11 @@ export function parseProbeJson(json) {
     bitDepth: bitDepthOf(pixFmt, stream.bits_per_raw_sample),
     frameRateText,
     frameRate: parseFrameRate(frameRateText ?? ''),
+    colorTransfer: colorField(stream.color_transfer),
+    colorPrimaries: colorField(stream.color_primaries),
+    colorSpace: colorField(stream.color_space),
+    colorRange: colorField(stream.color_range),
+    audioStreamCount,
   };
 }
 
