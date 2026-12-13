@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { runCli, VALID_PROJECT_PATH, brokenProject, readValidProject } from './helpers/cli.mjs';
 import { loadSchema, validateProject } from '../cli/project.mjs';
 
-// 验收项 1：合法 project.json 经 --validate-only 通过，报告覆盖全部目标预设，退出码 0。
-test('合法 project.json 校验通过，报告覆盖两个目标预设', () => {
+// 验收项 1：合法 project.json 经 --validate-only 通过，报告覆盖工程的唯一画布预设，退出码 0。
+test('合法 project.json 校验通过，报告只覆盖工程的唯一画布预设', () => {
   const { code, stdout } = runCli(['--project', VALID_PROJECT_PATH, '--validate-only']);
 
   assert.equal(code, 0);
@@ -13,10 +13,8 @@ test('合法 project.json 校验通过，报告覆盖两个目标预设', () => 
   assert.match(stdout, /1080 × 1920/);
   assert.match(stdout, /27 列 × 48 行/);
   assert.match(stdout, /列 2–24，行 4–41/);
-  assert.match(stdout, /bilibili-landscape/);
-  assert.match(stdout, /1920 × 1080/);
-  assert.match(stdout, /48 列 × 27 行/);
-  assert.match(stdout, /列 2–45，行 2–23/);
+  // ADR 0019：一个工程只有一个画布预设，报告里不应再出现第二个预设段。
+  assert.doesNotMatch(stdout, /bilibili-landscape/);
 });
 
 // 验收项 2：version 不合法 → 退出码 2，错误文本点名 version。
@@ -69,9 +67,9 @@ test('targetPresets 为空时退出码 2 并指出 targetPresets', () => {
 });
 
 // 验收项 2：目标预设未知 → 退出码 2，错误文本列出可用预设。
-test('targetPresets 含未知预设时退出码 2 并列出可用预设', () => {
+test('preset 含未知预设时退出码 2 并列出可用预设', () => {
   const file = brokenProject((project) => {
-    project.targetPresets = ['douyin-portrait', 'youtube-square'];
+    project.preset = 'youtube-square';
   });
 
   const { code, stderr } = runCli(['--project', file, '--validate-only']);
@@ -79,8 +77,22 @@ test('targetPresets 含未知预设时退出码 2 并列出可用预设', () => 
   assert.equal(code, 2);
   assert.match(
     stderr,
-    /targetPresets\[1\] 未知画布预设 "youtube-square"，可用预设：douyin-portrait、bilibili-landscape/,
+    /preset 未知画布预设 "youtube-square"，可用预设：douyin-portrait、bilibili-landscape/,
   );
+});
+
+// ADR 0019：多预设工程不再合法，报错要说清「一个工程一个画布预设」与替代做法。
+test('声明多个画布预设时退出码 2 并指向 ADR 0019', () => {
+  const file = brokenProject((project) => {
+    delete project.preset;
+    project.targetPresets = ['douyin-portrait', 'bilibili-landscape'];
+  });
+
+  const { code, stderr } = runCli(['--project', file, '--validate-only']);
+
+  assert.equal(code, 2);
+  assert.match(stderr, /工程声明了 2 个画布预设（douyin-portrait、bilibili-landscape）/);
+  assert.match(stderr, /ADR 0019/);
 });
 
 // 验收项 2：缺必填字段 → 退出码 2，错误文本指出字段全路径。
@@ -134,16 +146,18 @@ test('targetPresets 重复时退出码 2', () => {
   assert.match(stderr, /targetPresets 不能包含重复项，重复值："douyin-portrait"/);
 });
 
-// ADR 0005：sourcePresetId 是编辑上下文，但仍是画布预设引用，未知值必须拒绝。
-test('layout.sourcePresetId 未知时退出码 2', () => {
+// ADR 0019：画布预设只在根级 preset 声明。layout.sourcePresetId 这个旧字段必须被拒绝，
+// 否则它又会变成第二个能被当成「当前画幅」的来源。
+test('遗留字段 layout.sourcePresetId 被 Schema 拒绝，退出码 2', () => {
   const file = brokenProject((project) => {
-    project.layout.sourcePresetId = 'youtube-square';
+    project.layout.sourcePresetId = 'douyin-portrait';
   });
 
   const { code, stderr } = runCli(['--project', file, '--validate-only']);
 
   assert.equal(code, 2);
-  assert.match(stderr, /layout\.sourcePresetId 未知画布预设 "youtube-square"/);
+  assert.match(stderr, /layout/);
+  assert.match(stderr, /sourcePresetId/);
 });
 
 // Schema 的 additionalProperties: false 是契约的一部分：拼错字段名必须被拒绝，而不是静默忽略。

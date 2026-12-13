@@ -12,15 +12,30 @@ import { readValidProject } from './cli.mjs';
 
 const OUT_BASE = path.join(REPO_ROOT, 'out');
 
-/** 在仓库 `out/` 下建临时工程根（工程必须落在服务根内才能通过路径守卫）。 */
+/**
+ * 在仓库 `out/` 下建临时工程根（工程必须落在服务根内才能通过路径守卫）。
+ *
+ * 清理失败不改变用例结论：`out/` 下的临时工程只是测试卫生问题。
+ * 有些环境会给批量删除加阈值（例如 WorkBuddy 的 node-safe-delete shim 在单个 turn 内
+ * 累计删除超过 50 项时直接拒绝），而一次渲染任务本身就会写下几十个预览帧。
+ * 此时保留目录、打一条诊断说明位置，绝不把「清理被拦」变成「断言失败」——
+ * 断言该失败的地方仍然会失败。
+ */
 export function renderRoot(t, { video = null, outputPath = './out/final.mp4', withSpaces = false } = {}) {
   mkdirSync(OUT_BASE, { recursive: true });
   const root = mkdtempSync(path.join(OUT_BASE, withSpaces ? 'render task ' : 'render-task-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => {
+    try {
+      rmSync(root, { recursive: true, force: true });
+    } catch (error) {
+      t.diagnostic(`临时工程未清理（${error.code ?? error.message}）：${root}`);
+    }
+  });
   mkdirSync(path.join(root, 'out'), { recursive: true });
 
   const project = readValidProject();
-  project.targetPresets = ['douyin-portrait'];
+  // ADR 0019：画布预设只在根级 preset 声明。
+  project.preset = 'douyin-portrait';
   if (video !== null) {
     project.sourceVideo = { path: path.relative(root, video) };
     project.tcx = { path: path.relative(root, path.join(REPO_ROOT, 'activity_662602587.tcx')) };

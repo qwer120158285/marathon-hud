@@ -5,18 +5,26 @@
   "description": "单一项目配置入口。字段职责见 docs/adr/0005-project-config-model.md；字段值为拟定实现规格，决策边界以 ADR 为准。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "targetPresets", "gridVersion", "layout"],
+  "required": ["version", "gridVersion", "layout"],
+  "anyOf": [
+    { "required": ["preset"] },
+    { "required": ["targetPresets"] }
+  ],
   "properties": {
     "version": {
       "const": 1,
       "description": "项目配置结构版本，用于 JSON 迁移；与 gridVersion 相互独立"
+    },
+    "preset": {
+      "$ref": "#/$defs/presetId",
+      "description": "工程唯一的画布预设（ADR 0019）：编辑画布、联合校验与出片共用这一个值"
     },
     "targetPresets": {
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,
       "items": { "$ref": "#/$defs/presetId" },
-      "description": "布局必须通过联合校验的全部目标预设"
+      "description": "已废弃：旧配置的多预设字段。新配置写根级 preset；此字段仅接受恰好一项，多项会被语义校验拒绝（ADR 0019）"
     },
     "gridVersion": {
       "const": 1,
@@ -53,7 +61,7 @@
     },
     "componentId": {
       "type": "string",
-      "enum": ["route", "progress", "metrics", "weather", "time"],
+      "enum": ["route", "progress", "metrics", "weather"],
       "description": "五类产品分类；可选子组件不在此枚举中"
     },
     "anchor": {
@@ -63,12 +71,8 @@
     "layout": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sourcePresetId", "components"],
+      "required": ["components"],
       "properties": {
-        "sourcePresetId": {
-          "$ref": "#/$defs/presetId",
-          "description": "编辑上下文，只是产生布局时所用的预设，不是布局归属"
-        },
         "components": {
           "type": "array",
           "items": { "$ref": "#/$defs/componentLayout" },
@@ -126,6 +130,19 @@
         "overrides": {
           "type": "object",
           "description": "使用者手工修改值，优先于 probed"
+        },
+        "prepared": {
+          "type": "object",
+          "description": "8 bit 派生物记录（ADR 0022）；源视频槽位仍指向原片",
+          "required": ["path", "sourceDurationSec"],
+          "properties": {
+            "path": { "type": "string", "description": "派生物路径，相对 project.json 所在目录" },
+            "sourceDurationSec": { "type": "number", "minimum": 0, "description": "生成时的源视频时长，新鲜度判据" },
+            "durationSec": { "type": "number", "minimum": 0 },
+            "bitDepth": { "type": "integer", "minimum": 1 },
+            "createdAt": { "type": "string" },
+            "params": { "type": "string", "description": "生成该副本所用的 FFmpeg 命令（可直接复现，与 cli/prepare-plan.mjs 同源）" }
+          }
         }
       }
     },
@@ -165,6 +182,11 @@
           }
         },
         "fetchedAt": { "type": "string" },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "description": "取数时所用的工程时区；hourly.time 是按它挑的整点，与 project.timezone 不一致时提示重取（ADR 0017）"
+        },
         "values": {
           "type": "object",
           "properties": {

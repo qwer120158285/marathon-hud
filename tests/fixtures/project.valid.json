@@ -1,12 +1,8 @@
 {
   "version": 1,
-  "targetPresets": [
-    "douyin-portrait",
-    "bilibili-landscape"
-  ],
+  "preset": "douyin-portrait",
   "gridVersion": 1,
   "layout": {
-    "sourcePresetId": "douyin-portrait",
     "components": [
       {
         "id": "progress",

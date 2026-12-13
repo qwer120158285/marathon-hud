@@ -248,7 +248,13 @@ export async function runBrowserGolden({ presetIds = BUILTIN_PRESET_IDS, outDir,
     return reports;
   } finally {
     await close();
-    rmSync(profileDir, { recursive: true, force: true });
+    // 临时 Chrome profile 的清理是尽力而为：受限环境可能按轮次给删除量设阈值，
+    // 清理失败不该把已经比完的基准图判为失败。
+    try {
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // 遗留目录交给系统清理。
+    }
   }
 }
 

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { createPathGuard } from '../editor/path-guard.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 /** 构造两个授权根 + 一个授权外目录，回调结束后清理。 */
 function withRoots(t, run) {
@@ -19,7 +20,7 @@ function withRoots(t, run) {
   const second = path.join(base, 'second');
   const outside = path.join(base, 'outside');
   for (const dir of [first, second, outside]) mkdirSync(dir);
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeQuietly(t, base));
   writeFileSync(path.join(first, 'inside.txt'), 'inside');
   writeFileSync(path.join(second, 'other.txt'), 'other');
   writeFileSync(path.join(outside, 'secret.txt'), 'secret');

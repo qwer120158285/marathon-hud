@@ -5,6 +5,9 @@
  * 使用者的手工覆盖值优先于快照数值；渲染期只读配置，不发起任何请求。
  * 依据 ADR 0005「探测值与使用者配置分开」：覆盖值与快照数值分字段存放（`manualOverride`），
  * 覆盖只允许改数值，不允许改 `requestUrl` / `grid` / `fetchedAt` / `query`。
+ *
+ * 依据 ADR 0017：卡面上的日期、时钟与已用时间不是快照的一部分，它们在 shared/time.js；
+ * 这里只剩「冻结的天气数值」这一件事。
  */
 
 /** 配置未写 `timezone` 时的解释时区（docs/SPEC-v1.md）。 */
@@ -121,32 +124,3 @@ export function mergeWeatherValues(snapshot) {
   return { values, overridden };
 }
 
-/**
- * 墙钟（GLOSSARY）：把活动的 UTC 开始时刻换算成配置时区下的本地时间。
- *
- * 用 `Intl.DateTimeFormat` 而不是自己算时区偏移：两端（浏览器 / Node）都有 ECMA-402，
- * 且不需要打包时区数据。`hour12: false` + `en-GB` 保证得到 `HH:MM` 而不是 AM/PM。
- *
- * @param {string|undefined} startTimeUtc 活动开始时刻（ISO 8601，UTC）
- * @param {string} [timezone] 配置时区
- * @returns {string|null} `HH:MM`；开始时刻缺失或不可解析时返回 null
- */
-export function formatWallClock(startTimeUtc, timezone = DEFAULT_TIMEZONE) {
-  if (typeof startTimeUtc !== 'string') return null;
-  const timeMs = Date.parse(startTimeUtc);
-  if (!Number.isFinite(timeMs)) return null;
-
-  let formatter;
-  try {
-    formatter = new Intl.DateTimeFormat('en-GB', {
-      timeZone: timezone,
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-  } catch {
-    throw new Error(`timezone 不是合法时区：${JSON.stringify(timezone)}（例如 Asia/Shanghai）`);
-  }
-
-  return formatter.format(new Date(timeMs));
-}

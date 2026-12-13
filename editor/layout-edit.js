@@ -7,7 +7,8 @@
  * 按缩放比换成预设像素，然后调用这里的函数。
  *
  * 依据 ADR 0002：布局存「四角锚点 + 整数格位」，Resize 按整数格；
- * 依据 ADR 0005：`layout.sourcePresetId` 只是编辑上下文，切换预设不改组件格位。
+ * 依据 ADR 0019：工程只有一个画布预设，这里没有任何「切换画幅」的入口——
+ * 换画幅是换工程文件，不是切换编辑上下文。
  */
 import {
   jointValidate,
@@ -15,7 +16,8 @@ import {
   safeAreaOverflow,
   snapRectToGrid,
 } from '../shared/layout.js';
-import { BUILTIN_PRESET_IDS, isBuiltinPreset } from '../shared/presets.js';
+import { projectPreset } from '../shared/presets.js';
+import { requiredRowSpan } from '../shared/subcomponents.js';
 
 /**
  * 拖动：把指针位移平移到原始像素矩形上。
@@ -119,6 +121,32 @@ export function changeLayer(components, id, delta) {
 }
 
 /**
+ * 开关某个子组件；改变父组件高度的子组件（如海拔剖面）顺带把 rowSpan 撑到最小行数。
+ *
+ * 撑高只保证「装得下」，不做越界回滚——越界与重叠由联合校验照常提示，
+ * 界面不替使用者改回原值（否则勾选会静默失效，比报错更难查）。
+ *
+ * @param {object[]} components
+ * @param {string} id 父组件 id
+ * @param {string} subcomponentId
+ * @param {boolean} enabled
+ * @param {object} preset 已解析的画布预设（求最小行数要用它的 scale 与格边长）
+ */
+export function setSubcomponent(components, id, subcomponentId, enabled, preset) {
+  return components.map((component) => {
+    if (component.id !== id) return component;
+
+    const subcomponents = { ...component.subcomponents, [subcomponentId]: enabled };
+    const minRowSpan = enabled ? requiredRowSpan(id, subcomponentId, preset) : undefined;
+    const rowSpan = minRowSpan !== undefined && component.rowSpan < minRowSpan
+      ? minRowSpan
+      : component.rowSpan;
+
+    return { ...component, subcomponents, rowSpan };
+  });
+}
+
+/**
  * 临时隐藏 / 显示组件（对应 Schema 的 `visible`，即 configEnabled）。
  *
  * @param {object[]} components
@@ -129,23 +157,6 @@ export function setVisible(components, id, visible) {
   return components.map((component) => (
     component.id === id ? { ...component, visible } : component
   ));
-}
-
-/**
- * 切换编辑预设：只改 `layout.sourcePresetId`，组件格位与跨格数原样保留。
- *
- * 这是 ADR 0002 A 方案的关键：同一份布局在不同预设下按「锚点 + col + row」重新解释，
- * `colSpan` / `rowSpan` 不随画布方向变化；因此这里绝不做像素换算。
- *
- * @param {object} project
- * @param {string} presetId
- * @returns {object} 新 project（不改入参）
- */
-export function switchSourcePreset(project, presetId) {
-  if (!isBuiltinPreset(presetId)) {
-    throw new Error(`未知画布预设 ${JSON.stringify(presetId)}，可用预设：${BUILTIN_PRESET_IDS.join('、')}`);
-  }
-  return { ...project, layout: { ...project.layout, sourcePresetId: presetId } };
 }
 
 /**
@@ -173,9 +184,9 @@ export function layoutRects(components, preset) {
 }
 
 /**
- * 保存前联合校验：用同一份候选布局对所有目标预设同时校验。
+ * 保存前联合校验：用同一份候选布局在该工程的画布预设上校验。
  *
- * 目标预设取项目根级 `targetPresets[]`，不是编辑预设（ADR 0005）。
+ * 画布预设取工程根级那一处声明（ADR 0019），与当前编辑画布是同一个值。
  *
  * @param {object} project
  * @param {object[]} presets 已解析的画布预设快照
@@ -184,7 +195,7 @@ export function layoutRects(components, preset) {
 export function validateCandidate(project, presets) {
   return jointValidate({
     layout: project.layout,
-    targetPresets: project.targetPresets,
+    targetPresets: [projectPreset(project)],
     presets,
   });
 }

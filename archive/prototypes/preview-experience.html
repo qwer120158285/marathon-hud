@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>抽帧预览 · 交互原型（三种风格）</title>
+<style>
+/* ------------------------------------------------------------------ 原型导航 */
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif; }
+
+.switcher {
+  position: fixed; inset: 0 0 auto 0; height: 46px; z-index: 100;
+  display: flex; align-items: center; gap: 8px; padding: 0 14px;
+  background: #05080d; border-bottom: 1px solid #1d2735; color: #93a3ba; font-size: 12px;
+}
+.switcher b { color: #e7eef8; font-weight: 600; margin-right: 4px; }
+.switcher button {
+  font: inherit; cursor: pointer; padding: 5px 12px; border-radius: 999px;
+  color: #9fb0c7; background: #111a27; border: 1px solid #243149;
+}
+.switcher button.active { color: #06121f; background: #6ec8ff; border-color: #6ec8ff; font-weight: 600; }
+.switcher .hint { margin-left: auto; color: #63738b; }
+
+.proto { position: absolute; inset: 46px 0 0; display: none; overflow: hidden; }
+.proto.active { display: block; }
+
+/* ------------------------------------------------------------------ 通用小部件 */
+.topbar {
+  height: 58px; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 18px; border-bottom: 1px solid var(--line); background: var(--panel-2);
+}
+.topbar h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .02em; color: var(--text); }
+.topbar .hint { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
+.chips { display: flex; gap: 8px; }
+.chip { padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--muted); font-size: 11px; }
+.chip b { color: var(--text); font-weight: 500; }
+button.act {
+  font: inherit; font-size: 12px; cursor: pointer; border-radius: 7px; padding: 6px 12px;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line);
+}
+button.act.primary { color: #fff; background: #1d4e89; border-color: #2b6cb0; }
+button.act.primary:hover { background: #2360a6; }
+button.act:disabled { opacity: .45; cursor: not-allowed; }
+input.num { width: 58px; font: inherit; font-size: 12px; padding: 5px 8px; border-radius: 7px; color: var(--text); background: var(--panel); border: 1px solid var(--line); }
+h2.panel-title { margin: 0 0 10px; font-size: 12px; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+h3.mini-title { margin: 0 0 8px; font-size: 12px; color: var(--text); font-weight: 600; }
+
+/* 分段进度条 */
+.segbar { display: flex; gap: 5px; width: 100%; }
+.seg {
+  position: relative; height: 22px; border-radius: 5px; overflow: hidden;
+  background: var(--track); border: 1px solid var(--line); display: flex; align-items: center; justify-content: center;
+  font-size: 10px; color: var(--muted); letter-spacing: .04em;
+}
+.seg.prep, .seg.fin { flex: 0 0 22%; }
+.seg.render { flex: 1; }
+.seg .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--accent); opacity: .85; transition: width .35s ease; }
+.seg.done .fill { width: 100% !important; background: var(--ok); opacity: .55; }
+.seg.active .fill {
+  width: 100% !important; opacity: .5;
+  background-image: repeating-linear-gradient(115deg, var(--accent) 0 8px, transparent 8px 16px);
+  background-size: 200% 100%; animation: stride 1s linear infinite;
+}
+@keyframes stride { from { background-position: 0 0; } to { background-position: 32px 0; } }
+.seg span { position: relative; z-index: 1; text-shadow: 0 1px 2px rgba(0,0,0,.5); }
+
+/* 活动流（瀑布播报） */
+.feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0; }
+.feed li {
+  display: grid; grid-template-columns: 10px 46px 1fr; gap: 7px; align-items: start;
+  padding: 5px 0; font-size: 11px; border-bottom: 1px dashed var(--line); color: var(--muted);
+  animation: feedIn .28s ease both;
+}
+@keyframes feedIn { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: none; } }
+.feed .dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 4px; background: var(--muted); }
+.feed li.k-stage .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(110,200,255,.15); }
+.feed li.k-frame .dot { background: var(--ok); }
+.feed li.k-error .dot { background: var(--error); }
+.feed li.k-success .dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(47,190,120,.18); }
+.feed time { font-variant-numeric: tabular-nums; color: var(--muted); opacity: .8; font-size: 10px; }
+.feed b { color: var(--text); font-weight: 500; }
+.feed li.k-error b { color: var(--error); }
+
+/* 缩略图 */
+.thumbs { display: grid; gap: 7px; }
+.thumbs button { padding: 0; border: 0; background: none; cursor: zoom-in; text-align: left; display: block; }
+.thumbs figure { margin: 0; }
+.thumbs img { display: block; width: 100%; border-radius: 6px; border: 1px solid var(--line); background: #000; }
+.thumbs figcaption { display: flex; justify-content: space-between; gap: 4px; margin-top: 3px; font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.thumbs button.appear { animation: thumbIn .35s ease both; }
+@keyframes thumbIn { from { opacity: 0; transform: translateY(8px) scale(.96); } to { opacity: 1; transform: none; } }
+
+/* ------------------------------------------------------------------ 风格 A */
+#proto-a {
+  --bg: #0a0e15; --panel: #121926; --panel-2: #0f1622; --line: #243043;
+  --text: #e7eef8; --muted: #8d9bb0; --accent: #6ec8ff; --ok: #4fd18b; --error: #ff6b6b; --track: #0b1119;
+  background: var(--bg); color: var(--text);
+}
+#proto-a .workspace { display: flex; height: calc(100% - 58px); }
+#proto-a .sidebar { width: 372px; flex: 0 0 372px; overflow: auto; padding: 12px; background: var(--panel-2); border-right: 1px solid var(--line); }
+#proto-a .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 11px; margin-bottom: 10px; }
+#proto-a .stage { flex: 1; display: grid; place-items: center; background: #070b11; }
+#proto-a .mock-canvas { width: 270px; aspect-ratio: 9/16; border: 1px solid #263345; border-radius: 4px; background: #000; }
+#proto-a .mock-canvas img { width: 100%; height: 100%; display: block; border-radius: 4px; }
+#proto-a .preview-zone { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 9px; }
+#proto-a .control-row { display: flex; gap: 7px; align-items: center; margin: 7px 0; }
+#proto-a .now-line { font-size: 11px; color: var(--accent); margin: 7px 0 4px; min-height: 17px; }
+#proto-a .feed-wrap { max-height: 132px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; background: var(--track); margin-bottom: 8px; }
+#proto-a .thumbs { grid-template-columns: repeat(3, 1fr); }
+#proto-a .state-pill { font-size: 10px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+#proto-a .state-pill.running { color: var(--accent); border-color: rgba(110,200,255,.45); }
+#proto-a .state-pill.success { color: var(--ok); border-color: rgba(79,209,139,.45); }
+
+/* ------------------------------------------------------------------ 风格 B */
+#proto-b {
+  --bg: #06090f; --panel: #0e1622; --panel-2: #0a111b; --line: #1d2a3b;
+  --text: #eaf3ff; --muted: #7d90ab; --accent: #61d0ff; --ok: #52e0a0; --error: #ff7b7b; --track: #0b1420;
+  background: radial-gradient(1200px 600px at 70% -10%, #10243a 0%, var(--bg) 60%); color: var(--text);
+}
+#proto-b .topbar { background: rgba(8,14,23,.78); backdrop-filter: blur(10px); border-bottom-color: #1b293a; }
+#proto-b .workspace { display: flex; height: calc(100% - 58px); }
+#proto-b .sidebar { width: 268px; flex: 0 0 268px; padding: 13px; border-right: 1px solid var(--line); background: rgba(9,15,24,.75); }
+#proto-b .card { background: linear-gradient(180deg, rgba(18,28,42,.9), rgba(12,20,31,.9)); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 11px; box-shadow: 0 12px 30px rgba(0,0,0,.25); }
+#proto-b .stage { flex: 1; position: relative; overflow: hidden; display: grid; place-items: center; }
+#proto-b .ghost-canvas { width: 220px; aspect-ratio: 9/16; opacity: .22; filter: grayscale(.5); border-radius: 5px; }
+#proto-b .ghost-canvas img { width: 100%; display: block; }
+#proto-b .mission {
+  position: absolute; inset: 16px 18px; border-radius: 16px; padding: 14px 16px;
+  background: linear-gradient(145deg, rgba(14,25,40,.94), rgba(8,14,23,.88));
+  border: 1px solid rgba(97,208,255,.24); box-shadow: 0 24px 70px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.04);
+  backdrop-filter: blur(16px); display: flex; flex-direction: column; gap: 10px;
+}
+#proto-b .mission::before { content: ""; position: absolute; inset: -1px; border-radius: 16px; pointer-events: none; background: radial-gradient(400px 180px at 12% 0%, rgba(97,208,255,.1), transparent 70%); }
+#proto-b .mission-head { display: flex; align-items: center; gap: 10px; font-size: 12px; letter-spacing: .04em; }
+#proto-b .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px rgba(97,208,255,.14); animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; box-shadow: 0 0 0 8px rgba(97,208,255,.05); } }
+#proto-b .timer { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11px; }
+#proto-b .mission-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(240px, .85fr); gap: 14px; }
+#proto-b .big-shot { position: relative; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: #000; display: grid; place-items: center; }
+#proto-b .big-shot img { height: 100%; max-width: 100%; display: block; }
+#proto-b .big-shot .stamp { position: absolute; left: 10px; bottom: 10px; padding: 4px 9px; border-radius: 6px; background: rgba(4,9,15,.7); font-size: 11px; color: #dbecff; backdrop-filter: blur(6px); }
+#proto-b .telemetry { display: flex; flex-direction: column; gap: 9px; min-height: 0; }
+#proto-b .radial-row { display: flex; align-items: center; gap: 12px; }
+@property --p { syntax: '<number>'; inherits: false; initial-value: 0; }
+#proto-b .ring { --p: 0; position: relative; width: 76px; height: 76px; flex: 0 0 76px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--accent) calc(var(--p) * 1%), #16243a 0); transition: --p .4s ease; }
+#proto-b .ring::after { content: ""; position: absolute; inset: 8px; border-radius: 50%; background: #0b1420; }
+#proto-b .ring span { position: relative; z-index: 1; font-size: 15px; font-weight: 700; }
+#proto-b .now-big { font-size: 16px; font-weight: 600; letter-spacing: .01em; }
+#proto-b .now-sub { font-size: 11px; color: var(--muted); }
+#proto-b .stream { flex: 1; min-height: 0; overflow: auto; border-top: 1px solid var(--line); padding-top: 7px; }
+#proto-b .stream .feed li { grid-template-columns: 10px 44px 1fr; border-bottom-color: rgba(255,255,255,.05); }
+#proto-b .strip { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 4px; min-height: 72px; }
+#proto-b .strip button { flex: 0 0 54px; }
+#proto-b .strip img { height: 54px; width: 54px; object-fit: cover; }
+#proto-b .strip figcaption { font-size: 8px; }
+
+/* ------------------------------------------------------------------ 风格 C */
+#proto-c {
+  --bg: #f3f6fa; --panel: #ffffff; --panel-2: #f8fafc; --line: #dce3ed;
+  --text: #182230; --muted: #6b7a8d; --accent: #2f7de1; --ok: #1f9d6b; --error: #d9485f; --track: #eef2f7;
+  background: var(--bg); color: var(--text); color-scheme: light;
+}
+#proto-c .topbar { background: #fff; border-bottom-color: var(--line); }
+#proto-c .topbar h1 { color: #182230; }
+#proto-c .workspace { display: flex; height: calc(100% - 58px); }
+#proto-c .sidebar { width: 330px; flex: 0 0 330px; overflow: auto; padding: 14px; border-right: 1px solid var(--line); background: var(--panel-2); }
+#proto-c .card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 13px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(20,40,70,.04); }
+#proto-c .stage { flex: 1; display: grid; place-items: center; background: #e9eef5; }
+#proto-c .mock-canvas { width: 268px; aspect-ratio: 9/16; border-radius: 8px; box-shadow: 0 18px 50px rgba(24,40,70,.18); overflow: hidden; }
+#proto-c .mock-canvas img { width: 100%; display: block; }
+#proto-c .rail { width: 300px; flex: 0 0 300px; padding: 14px; overflow: auto; border-left: 1px solid var(--line); background: #fff; }
+#proto-c .rail h3 { margin: 0 0 10px; font-size: 13px; }
+#proto-c .thumbs { grid-template-columns: repeat(2, 1fr); gap: 11px; }
+#proto-c .thumbs img { border-color: var(--line); }
+#proto-c .feed li { grid-template-columns: 10px 44px 1fr; border-bottom-color: #edf1f6; }
+#proto-c .feed time { color: #8492a5; }
+#proto-c .banner { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; padding: 9px 11px; border-radius: 9px; background: #eef5ff; border: 1px solid #d5e6ff; color: #1f5fa8; font-size: 11px; }
+#proto-c .banner.running { animation: breathe 1.8s ease-in-out infinite; }
+@keyframes breathe { 50% { background: #e3efff; } }
+
+/* ------------------------------------------------------------------ 模态大图 */
+#modal { position: fixed; inset: 0; z-index: 200; display: none; background: rgba(3,7,12,.86); backdrop-filter: blur(8px); place-items: center; padding: 24px; }
+#modal.open { display: grid; }
+#modal .viewer { position: relative; display: flex; gap: 18px; align-items: stretch; max-width: 100%; max-height: 100%; }
+#modal .viewer img { max-height: calc(100vh - 110px); max-width: 62vw; display: block; border-radius: 10px; border: 1px solid #2b3a50; background: #000; }
+#modal .meta { width: 260px; color: #dbe7f5; background: #0d1521; border: 1px solid #233449; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+#modal .meta h3 { margin: 0; font-size: 14px; }
+#modal .kv { display: flex; justify-content: space-between; font-size: 12px; padding: 5px 0; border-bottom: 1px solid #1d2a3b; }
+#modal .kv span { color: #8294ab; }
+#modal .nav { margin-top: auto; display: flex; gap: 7px; }
+#modal .nav button { flex: 1; }
+#modal .close { position: absolute; right: -12px; top: -12px; width: 30px; height: 30px; border-radius: 50%; cursor: pointer; border: 1px solid #33455e; background: #162234; color: #cfe0f2; font-size: 16px; line-height: 1; }
+</style>
+</head>
+<body>
+
+<div class="switcher">
+  <b>抽帧预览 · 交互原型</b>
+  <button data-proto="a" class="active">A 侧栏原生</button>
+  <button data-proto="b">B 驾驶舱浮层</button>
+  <button data-proto="c">C 明亮工作台</button>
+  <span class="hint">点「开始抽帧」看进度 / 播报 / 逐张出图；点缩略图放大（← → 切换，Esc 关闭）</span>
+</div>
+
+<!-- ============================== 风格 A ============================== -->
+<section id="proto-a" class="proto active">
+  <header class="topbar">
+    <div><h1>马拉松 HUD 编辑器</h1><p class="hint">沿用现有深色侧栏 · 抽帧结果留在渲染面板</p></div>
+    <div class="chips"><span class="chip">编辑预设 <b>竖屏 1080×1920</b></span><span class="chip">目标预设 <b>竖屏 / 横屏</b></span></div>
+  </header>
+  <main class="workspace">
+    <aside class="sidebar">
+      <div class="panel">
+        <h2 class="panel-title">项目配置</h2>
+        <div style="display:flex;gap:7px"><input class="num" style="flex:1;width:auto" value="project.json" readonly><button class="act">载入</button><button class="act primary">保存</button></div>
+      </div>
+      <div class="panel">
+        <h2 class="panel-title">渲染</h2>
+        <div style="display:flex;gap:7px;align-items:center;margin-bottom:8px"><span class="hint">目标预设</span><input class="num" style="flex:1;width:auto" value="竖屏 1080×1920" readonly></div>
+        <div style="display:flex;justify-content:space-between;align-items:center"><span class="hint">尚未渲染</span><button class="act">开始渲染</button></div>
+
+        <div class="preview-zone">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <h3 class="mini-title" style="margin:0">抽帧预览</h3>
+            <span class="state-pill" id="pill-a">尚未预览</span>
+          </div>
+          <div class="control-row">
+            <span class="hint">张数</span><input class="num" id="count-a" type="number" value="7" min="1">
+            <button class="act primary" id="start-a">开始抽帧</button>
+          </div>
+          <div class="segbar" data-segbar>
+            <div class="seg prep" data-seg="prep"><i class="fill"></i><span>准备</span></div>
+            <div class="seg render" data-seg="render"><i class="fill"></i><span>抽帧 0/7</span></div>
+            <div class="seg fin" data-seg="fin"><i class="fill"></i><span>收尾</span></div>
+          </div>
+          <div class="now-line" data-now></div>
+          <div class="feed-wrap"><ul class="feed" data-feed></ul></div>
+          <div class="thumbs" data-grid></div>
+        </div>
+      </div>
+    </aside>
+    <section class="stage"><div class="mock-canvas"><img alt="画布" data-mock></div></section>
+  </main>
+</section>
+
+<!-- ============================== 风格 B ============================== -->
+<section id="proto-b" class="proto">
+  <header class="topbar">
+    <div><h1>马拉松 HUD 编辑器</h1><p class="hint">驾驶舱浮层 · 抽帧时舞台变为作业监视器</p></div>
+    <div class="chips"><span class="chip">工程 <b>已保存</b></span><span class="chip">预设 <b>竖屏 1080×1920</b></span></div>
+  </header>
+  <main class="workspace">
+    <aside class="sidebar">
+      <div class="card">
+        <h3 class="mini-title">抽帧预览</h3>
+        <div style="display:flex;gap:7px;align-items:center;margin:8px 0 12px"><span class="hint" style="flex:1">张数</span><input class="num" id="count-b" type="number" value="7" min="1"></div>
+        <button class="act primary" id="start-b" style="width:100%">开始抽帧</button>
+        <div class="segbar" data-segbar style="margin-top:12px">
+          <div class="seg prep" data-seg="prep"><i class="fill"></i><span>准备</span></div>
+          <div class="seg render" data-seg="render"><i class="fill"></i><span>抽帧 0/7</span></div>
+          <div class="seg fin" data-seg="fin"><i class="fill"></i><span>收尾</span></div>
+        </div>
+      </div>
+      <div class="card"><h3 class="mini-title">本次结果</h3><p class="hint" data-result-b>等待抽帧…</p></div>
+    </aside>
+    <section class="stage">
+      <div class="ghost-canvas"><img alt="画布" data-mock></div>
+      <div class="mission">
+        <div class="mission-head"><i class="live-dot"></i><span>抽帧预览 · 作业监视器</span><span class="timer" data-timer>00:00</span></div>
+        <div class="mission-body">
+          <div class="big-shot"><img alt="当前帧" data-bigshot><span class="stamp" data-stamp>等待第一张…</span></div>
+          <div class="telemetry">
+            <div class="radial-row">
+              <div class="ring" data-ring><span data-pct>0%</span></div>
+              <div><div class="now-big" data-now>待命</div><div class="now-sub" data-nowsub>点击左侧「开始抽帧」</div></div>
+            </div>
+            <div class="stream"><ul class="feed" data-feed></ul></div>
+          </div>
+        </div>
+        <div class="strip" data-grid></div>
+      </div>
+    </section>
+  </main>
+</section>
+
+<!-- ============================== 风格 C ============================== -->
+<section id="proto-c" class="proto">
+  <header class="topbar">
+    <div><h1>马拉松 HUD 编辑器</h1><p class="hint">明亮工作台 · 画布与抽帧结果同屏对照</p></div>
+    <div class="chips"><span class="chip">工程 <b>已保存</b></span><span class="chip">预设 <b>竖屏 1080×1920</b></span></div>
+  </header>
+  <main class="workspace">
+    <aside class="sidebar">
+      <div class="card">
+        <h3 class="mini-title">抽帧预览</h3>
+        <div class="banner" data-banner>抽帧只读已保存配置，数量不写入工程</div>
+        <div style="display:flex;gap:7px;align-items:center;margin-bottom:10px"><span class="hint" style="flex:1">抽帧数量</span><input class="num" id="count-c" type="number" value="7" min="1"><button class="act primary" id="start-c">开始抽帧</button></div>
+        <div class="segbar" data-segbar>
+          <div class="seg prep" data-seg="prep"><i class="fill"></i><span>准备</span></div>
+          <div class="seg render" data-seg="render"><i class="fill"></i><span>抽帧 0/7</span></div>
+          <div class="seg fin" data-seg="fin"><i class="fill"></i><span>收尾</span></div>
+        </div>
+        <div class="now-line" data-now style="color:var(--accent)"></div>
+      </div>
+      <div class="card">
+        <h3 class="mini-title">作业播报 <span class="hint" style="font-weight:400">预览活动流</span></h3>
+        <ul class="feed" data-feed></ul>
+      </div>
+    </aside>
+    <section class="stage"><div class="mock-canvas"><img alt="画布" data-mock></div></section>
+    <aside class="rail"><h3>抽帧结果</h3><div class="thumbs" data-grid></div></aside>
+  </main>
+</section>
+
+<!-- ============================== 模态 ============================== -->
+<div id="modal">
+  <div class="viewer">
+    <button class="close" id="modal-close" title="关闭">×</button>
+    <img id="modal-img" alt="抽帧预览大图">
+    <div class="meta">
+      <h3>抽帧预览</h3>
+      <div class="kv"><span>帧号</span><b id="m-frame">—</b></div>
+      <div class="kv"><span>时间点</span><b id="m-time">—</b></div>
+      <div class="kv"><span>第几张</span><b id="m-index">—</b></div>
+      <div class="kv"><span>预设</span><b>竖屏 1080×1920</b></div>
+      <div class="kv"><span>产物</span><b style="font-size:10px">out/preview/…/frame-*.png</b></div>
+      <div class="nav"><button class="act" id="m-prev">← 上一张</button><button class="act" id="m-next">下一张 →</button></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const FPS = 30;
+  const TOTAL_FRAMES = 5400;
+  const FRAME_SEQUENCE = [0, 900, 1800, 2700, 3600, 4500, 5399, 1200, 2400, 4200, 600, 4800, 3000];
+
+  const state = {
+    phase: 'idle',            // idle | preparing | rendering | finalizing | success | failure
+    images: [],               // { index, total, frameIndex, timeSec, thumb, large }
+    events: [],               // { at, kind, html }
+    timer: 0,
+    startedAt: 0,
+    tickHandle: null,
+    stepHandle: null,
+    selected: 0,
+  };
+
+  const clockStart = new Date(2026, 10, 28, 20, 22, 15);
+  const fmtClock = (d) => d.toTimeString().slice(0, 8);
+  const fmtTimer = (ms) => {
+    const s = Math.floor(ms / 1000);
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  };
+
+  // ------------------------------------------------------------ 假预览图生成
+  const imageCache = new Map();
+  function makeFrame(frameIndex, timeSec, total, large) {
+    const key = `${frameIndex}-${large}`;
+    if (imageCache.has(key)) return imageCache.get(key);
+    const W = large ? 720 : 360, H = large ? 1280 : 640, S = large ? 2 : 1;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    const t = frameIndex / (TOTAL_FRAMES - 1);
+
+    const bg = x.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#10283a'); bg.addColorStop(.55, '#123a4a'); bg.addColorStop(1, '#0a1b27');
+    x.fillStyle = bg; x.fillRect(0, 0, W, H);
+
+    // 远处山脊
+    x.fillStyle = 'rgba(20,52,62,.85)';
+    x.beginPath(); x.moveTo(0, H * .58);
+    for (let i = 0; i <= 10; i++) {
+      const px = (i / 10) * W;
+      const py = H * (.54 + .06 * Math.sin(i * 1.3 + frameIndex * .002));
+      x.lineTo(px, py);
+    }
+    x.lineTo(W, H); x.lineTo(0, H); x.fill();
+
+    // 路面
+    x.fillStyle = '#1a2b35';
+    x.beginPath(); x.moveTo(W * .18, H); x.lineTo(W * .45, H * .62); x.lineTo(W * .62, H * .62); x.lineTo(W * .98, H); x.closePath(); x.fill();
+
+    // 路线轨迹（已跑部分高亮）
+    const route = [];
+    for (let i = 0; i <= 60; i++) {
+      const p = i / 60;
+      route.push([W * (.12 + .76 * p), H * (.74 - .30 * Math.sin(p * Math.PI * .85) - .06 * Math.sin(p * 9))]);
+    }
+    x.strokeStyle = 'rgba(120,160,180,.45)'; x.lineWidth = 5 * S;
+    x.beginPath(); route.forEach(([px, py], i) => i ? x.lineTo(px, py) : x.moveTo(px, py)); x.stroke();
+    x.strokeStyle = '#5ce0b0'; x.lineWidth = 6 * S; x.lineCap = 'round';
+    x.beginPath(); route.slice(0, Math.max(2, Math.floor(t * route.length))).forEach(([px, py], i) => i ? x.lineTo(px, py) : x.moveTo(px, py)); x.stroke();
+    const [mx, my] = route[Math.min(route.length - 1, Math.floor(t * route.length))];
+    x.fillStyle = '#eafff6'; x.beginPath(); x.arc(mx, my, 8 * S, 0, Math.PI * 2); x.fill();
+    x.strokeStyle = 'rgba(92,224,176,.5)'; x.lineWidth = 3 * S; x.beginPath(); x.arc(mx, my, 14 * S, 0, Math.PI * 2); x.stroke();
+
+    // 顶部标题
+    x.fillStyle = 'rgba(6,14,22,.62)'; x.fillRect(0, 0, W, 78 * S);
+    x.fillStyle = '#dff1ff'; x.font = `600 ${large ? 26 : 13}px sans-serif`;
+    x.fillText('城市马拉松 2026', 18 * S, 30 * S);
+    x.fillStyle = '#8fb6cc'; x.font = `${large ? 18 : 9}px sans-serif`;
+    x.fillText(`HUD 帧 · 抽帧预览`, 18 * S, 56 * S);
+    x.textAlign = 'right'; x.fillStyle = '#dff1ff'; x.font = `700 ${large ? 30 : 15}px sans-serif`;
+    x.fillText(`${(t * 42.195).toFixed(2)} km`, W - 18 * S, 42 * S); x.textAlign = 'left';
+
+    // 底部指标卡
+    const cardY = H - 118 * S, cardW = (W - 44 * S) / 3;
+    const metrics = [
+      ['配速', `${(5.2 + t * .5).toFixed(2)} /km`],
+      ['心率', `${Math.round(142 + t * 18)} bpm`],
+      ['海拔', `${Math.round(28 + t * 60)} m`],
+    ];
+    metrics.forEach(([label, value], i) => {
+      const px = 14 * S + i * (cardW + 8 * S);
+      x.fillStyle = 'rgba(8,18,28,.72)'; x.fillRect(px, cardY, cardW, 82 * S);
+      x.strokeStyle = 'rgba(110,200,255,.35)'; x.lineWidth = 1 * S; x.strokeRect(px, cardY, cardW, 82 * S);
+      x.fillStyle = '#8fb6cc'; x.font = `${large ? 17 : 9}px sans-serif`; x.fillText(label, px + 10 * S, cardY + 24 * S);
+      x.fillStyle = '#eaf7ff'; x.font = `700 ${large ? 22 : 11}px sans-serif`; x.fillText(value, px + 10 * S, cardY + 56 * S);
+    });
+    x.fillStyle = '#9fb6c8'; x.font = `${large ? 16 : 8}px monospace`;
+    x.fillText(`FRAME ${String(frameIndex).padStart(6, '0')}  ·  ${timeSec.toFixed(3)} s`, 16 * S, H - 14 * S);
+
+    const uri = c.toDataURL('image/png');
+    imageCache.set(key, uri);
+    return uri;
+  }
+
+  // ------------------------------------------------------------ 渲染到三个风格
+  const protos = {
+    a: document.querySelector('#proto-a'),
+    b: document.querySelector('#proto-b'),
+    c: document.querySelector('#proto-c'),
+  };
+
+  function feedHtml(ev, compact) {
+    return `<li class="k-${ev.kind}"><i class="dot"></i><time>${fmtClock(ev.at)}</time><span>${ev.html}</span></li>`;
+  }
+
+  function renderAll() {
+    const total = state.images.length ? state.images[0].total : Number(document.querySelector('#count-a').value) || 7;
+    const done = state.images.length;
+    const pct = total ? Math.round(done / total * 100) : 0;
+
+    Object.entries(protos).forEach(([id, root]) => {
+      // 分段进度条
+      root.querySelectorAll('[data-segbar] .seg').forEach((seg) => {
+        const name = seg.dataset.seg;
+        seg.classList.remove('active', 'done');
+        if (state.phase === 'preparing' && name === 'prep') seg.classList.add('active');
+        if (state.phase === 'rendering' && name === 'render') seg.classList.add('active');
+        if (state.phase === 'finalizing' && name === 'fin') seg.classList.add('active');
+        if (state.phase === 'success' || state.phase === 'failure') seg.classList.add('done');
+        if (name === 'prep' && ['rendering', 'finalizing', 'success', 'failure'].includes(state.phase)) seg.classList.add('done');
+        if (name === 'render' && ['finalizing', 'success', 'failure'].includes(state.phase)) seg.classList.add('done');
+        if (name === 'render') {
+          seg.querySelector('.fill').style.width = `${pct}%`;
+          seg.querySelector('span').textContent = `抽帧 ${done}/${total}`;
+        }
+      });
+
+      // 当前动作
+      const nowMap = {
+        idle: '待命', preparing: '准备中：校验工程与预设', rendering: `正在抽帧：第 ${Math.min(done + 1, total)}/${total} 张`,
+        finalizing: '收尾中：写入 manifest', success: `完成：${done} 张预览图`, failure: '失败：已停止',
+      };
+      const now = nowMap[state.phase];
+      root.querySelectorAll('[data-now]').forEach((el) => { el.textContent = now; });
+
+      // 活动流
+      root.querySelectorAll('[data-feed]').forEach((el) => { el.innerHTML = state.events.slice(-100).map((e) => feedHtml(e)).join(''); });
+      elScroll(root);
+
+      // 缩略图
+      root.querySelectorAll('[data-grid]').forEach((grid) => {
+        grid.innerHTML = '';
+        state.images.forEach((img, i) => {
+          const btn = document.createElement('button');
+          btn.className = 'appear';
+          btn.dataset.index = String(i);
+          btn.innerHTML = `<figure><img src="${img.thumb}" alt="第 ${img.index}/${img.total} 张：帧 ${img.frameIndex}"><figcaption><span>${img.index}/${img.total}</span><span>${img.timeSec.toFixed(2)}s</span></figcaption></figure>`;
+          btn.addEventListener('click', () => openModal(i));
+          grid.appendChild(btn);
+        });
+      });
+
+      // 风格 B 专用
+      const big = root.querySelector('[data-bigshot]');
+      if (big) {
+        const cur = state.images[Math.max(0, state.images.length - 1)];
+        big.src = cur ? cur.large : makeFrame(0, 0, total, true);
+        root.querySelector('[data-stamp]').textContent = cur ? `帧 ${cur.frameIndex} · ${cur.timeSec.toFixed(3)} s` : '等待第一张…';
+        const ring = root.querySelector('[data-ring]');
+        ring.style.setProperty('--p', String(pct));
+        root.querySelector('[data-pct]').textContent = `${pct}%`;
+        root.querySelector('[data-nowsub]').textContent = state.phase === 'rendering' ? `已完成 ${done} / ${total} 张，逐张落盘` : '服务端任务快照为准';
+        root.querySelector('[data-timer]').textContent = fmtTimer(state.timer);
+        root.querySelector('[data-result-b]').textContent = state.phase === 'success' ? `${done} 张 · out/preview/20261128T202215Z/` : (state.images.length ? `${done} 张已出图…` : '等待抽帧…');
+      }
+
+      // 风格 A / C 状态
+      const pill = root.querySelector('#pill-a');
+      if (pill) { pill.textContent = { idle: '尚未预览', preparing: '准备中', rendering: '抽帧中', finalizing: '收尾中', success: '成功', failure: '失败' }[state.phase]; pill.className = `state-pill ${state.phase === 'rendering' || state.phase === 'preparing' || state.phase === 'finalizing' ? 'running' : state.phase === 'success' ? 'success' : ''}`; }
+      const banner = root.querySelector('[data-banner]');
+      if (banner) {
+        banner.classList.toggle('running', ['preparing', 'rendering', 'finalizing'].includes(state.phase));
+        banner.textContent = ['preparing', 'rendering', 'finalizing'].includes(state.phase) ? nowMap[state.phase] : '抽帧只读已保存配置，数量不写入工程';
+      }
+    });
+
+    document.querySelectorAll('[data-mock]').forEach((el) => { if (!el.src) el.src = makeFrame(2600, 86.667, 7, false); });
+    document.querySelectorAll('#start-a,#start-b,#start-c').forEach((btn) => { btn.disabled = ['preparing', 'rendering', 'finalizing'].includes(state.phase); });
+  }
+
+  function elScroll(root) {
+    root.querySelectorAll('.feed-wrap,.stream').forEach((el) => { el.scrollTop = el.scrollHeight; });
+  }
+
+  function addEvent(kind, html) {
+    const at = new Date(clockStart.getTime() + (Date.now() - state.startedAt));
+    state.events.push({ at, kind, html });
+    if (state.events.length > 100) state.events.shift();
+    renderAll();
+  }
+
+  // ------------------------------------------------------------ 模拟状态机
+  function reset() {
+    clearInterval(state.tickHandle); clearTimeout(state.stepHandle);
+    state.phase = 'idle'; state.images = []; state.events = []; state.timer = 0; state.startedAt = Date.now(); state.selected = 0;
+    renderAll();
+  }
+
+  function start() {
+    reset();
+    state.phase = 'preparing'; state.startedAt = Date.now();
+    state.tickHandle = setInterval(() => { state.timer = Date.now() - state.startedAt; renderAll(); }, 500);
+    renderAll();
+
+    state.stepHandle = setTimeout(() => {
+      addEvent('stage', '<b>开始抽帧预览</b> · 预设 竖屏 1080×1920 · 数量 7');
+      addEvent('stage', '<b>准备</b>：校验工程与预设、探测源视频帧率');
+      state.phase = 'rendering'; renderAll();
+      addEvent('stage', '<b>抽帧</b>：按帧号逐张合成（select=eq(n,…)）');
+
+      const frames = FRAME_SEQUENCE.slice(0, 7);
+      let k = 0;
+      const next = () => {
+        if (k >= frames.length) {
+          state.phase = 'finalizing'; renderAll();
+          addEvent('stage', '<b>收尾</b>：写入 manifest.json 与产物目录');
+          state.stepHandle = setTimeout(() => {
+            clearInterval(state.tickHandle);
+            state.phase = 'success'; renderAll();
+            addEvent('success', `<b>完成</b>：${frames.length} 张预览图 · out/preview/20261128T202215Z/`);
+          }, 600);
+          return;
+        }
+        const frameIndex = frames[k];
+        const timeSec = frameIndex / FPS;
+        state.images.push({
+          index: k + 1, total: frames.length, frameIndex, timeSec,
+          thumb: makeFrame(frameIndex, timeSec, frames.length, false),
+          large: makeFrame(frameIndex, timeSec, frames.length, true),
+        });
+        renderAll();
+        addEvent('frame', `<b>第 ${k + 1}/${frames.length} 张完成</b> · 帧 ${frameIndex} · ${timeSec.toFixed(3)} s`);
+        k++;
+        state.stepHandle = setTimeout(next, 780);
+      };
+      state.stepHandle = setTimeout(next, 420);
+    }, 850);
+  }
+
+  // ------------------------------------------------------------ 模态
+  const modal = document.querySelector('#modal');
+  function openModal(i) {
+    state.selected = i;
+    const img = state.images[i];
+    if (!img) return;
+    document.querySelector('#modal-img').src = img.large;
+    document.querySelector('#m-frame').textContent = String(img.frameIndex);
+    document.querySelector('#m-time').textContent = `${img.timeSec.toFixed(3)} s`;
+    document.querySelector('#m-index').textContent = `${img.index} / ${img.total}`;
+    modal.classList.add('open');
+  }
+  function closeModal() { modal.classList.remove('open'); }
+  function stepModal(delta) {
+    if (!state.images.length) return;
+    const next = (state.selected + delta + state.images.length) % state.images.length;
+    openModal(next);
+  }
+
+  // ------------------------------------------------------------ 绑定
+  document.querySelectorAll('.switcher button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.switcher button').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      Object.entries(protos).forEach(([id, root]) => root.classList.toggle('active', id === btn.dataset.proto));
+    });
+  });
+  ['a', 'b', 'c'].forEach((id) => document.querySelector(`#start-${id}`).addEventListener('click', start));
+  document.querySelector('#modal-close').addEventListener('click', closeModal);
+  document.querySelector('#m-prev').addEventListener('click', () => stepModal(-1));
+  document.querySelector('#m-next').addEventListener('click', () => stepModal(1));
+  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+  document.addEventListener('keydown', (e) => {
+    if (!modal.classList.contains('open')) return;
+    if (e.key === 'Escape') closeModal();
+    if (e.key === 'ArrowLeft') stepModal(-1);
+    if (e.key === 'ArrowRight') stepModal(1);
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

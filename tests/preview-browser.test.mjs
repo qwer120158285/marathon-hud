@@ -11,6 +11,7 @@ import { REPO_ROOT } from '../editor/serve.mjs';
 import { readValidProject } from './helpers/cli.mjs';
 import { chrome, evaluate, waitFor, withEditorPage } from './helpers/editor-page.mjs';
 import { makeVideo } from './helpers/video.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 test(
   '未保存改动时预览按钮禁用；保存后预览成功并出现 3 张缩略图',
@@ -21,7 +22,7 @@ test(
     });
     mkdirSync(path.join(REPO_ROOT, 'out'), { recursive: true });
     const root = mkdtempSync(path.join(REPO_ROOT, 'out', 'preview-browser-'));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
+    t.after(() => removeQuietly(t, root));
 
     const project = readValidProject();
     project.targetPresets = ['douyin-portrait'];
@@ -97,6 +98,15 @@ test(
             src: a.querySelector('img')?.getAttribute('src') ?? null,
             alt: a.querySelector('img')?.getAttribute('alt') ?? null,
           })),
+          activity: [...document.querySelectorAll('#preview-feed li')].map((li) => ({
+            kind: [...li.classList].find((c) => c.startsWith('k-')),
+            text: li.querySelector('.text')?.textContent ?? '',
+          })),
+          segments: [...document.querySelectorAll('#preview-segbar .seg')].map((seg) => ({
+            stage: seg.dataset.previewStage,
+            label: seg.querySelector('span').textContent,
+            done: seg.classList.contains('done'),
+          })),
           consoleErrors: document.body.dataset.consoleErrors,
         }))()`,
         (value) => /成功/.test(value?.status ?? '') && (value?.links?.length ?? 0) === 3,
@@ -109,7 +119,60 @@ test(
         assert.equal(link.src, link.href);
         assert.match(link.alt, /第 \d+ 帧预览/);
       }
+      // 分段进度条：抽帧段显示真实张数，三段都完成。
+      assert.deepEqual(snapshot.segments.map((seg) => seg.stage), ['preparing', 'rendering', 'finalizing']);
+      assert.match(snapshot.segments[1].label, /抽帧 3\/3/);
+      assert.ok(snapshot.segments.every((seg) => seg.done), '成功时三段都应标记完成');
+      // 活动流：开始 / 三阶段 / 三张完成 / 成功，共 8 条。
+      assert.equal(snapshot.activity.length, 8, JSON.stringify(snapshot.activity));
+      assert.equal(snapshot.activity[0].kind, 'k-start');
+      assert.equal(snapshot.activity.filter((item) => item.kind === 'k-frame').length, 3);
+      assert.equal(snapshot.activity.at(-1).kind, 'k-success');
+      assert.match(snapshot.activity.find((item) => item.kind === 'k-frame').text, /第 1\/3 张完成/);
       assert.equal(snapshot.consoleErrors, '0');
+
+      // 点缩略图在页内打开大图查看器，不跳新标签；左右键切换、Esc 关闭。
+      await evaluate(cdp, sessionId, `(() => {
+        document.querySelector('#preview-grid a').click();
+        return true;
+      })()`);
+      const viewer = await waitFor(
+        cdp,
+        sessionId,
+        `(() => ({
+          hidden: document.getElementById('preview-viewer').hidden,
+          frame: document.getElementById('viewer-frame').textContent,
+          index: document.getElementById('viewer-index').textContent,
+          src: document.getElementById('viewer-image').getAttribute('src'),
+        }))()`,
+        (value) => value?.hidden === false && /帧 0/.test(value?.frame ?? ''),
+        '点缩略图打开页内大图',
+      );
+      assert.equal(viewer.index, '1 / 3');
+      assert.match(viewer.src, /^\/api\/preview\/image\?path=/);
+
+      await evaluate(cdp, sessionId, `(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        return true;
+      })()`);
+      await waitFor(
+        cdp,
+        sessionId,
+        'document.getElementById("viewer-index").textContent',
+        (value) => value === '2 / 3',
+        '右方向键切到第二张',
+      );
+      await evaluate(cdp, sessionId, `(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        return true;
+      })()`);
+      await waitFor(
+        cdp,
+        sessionId,
+        'document.getElementById("preview-viewer").hidden',
+        (value) => value === true,
+        'Esc 关闭查看器',
+      );
     });
   },
 );

@@ -46,7 +46,7 @@ import { awaitStartSignal, startParentWatchdog } from './supervision.mjs';
 import { createHudRenderer } from '../core/hud-core.mjs';
 import { formatFadeSummary } from '../shared/fade.js';
 import { motionAtFrame } from '../data/interpolate.mjs';
-import { resolvePreset } from '../shared/presets.js';
+import { projectPreset, resolvePreset } from '../shared/presets.js';
 import { jointValidate } from '../shared/layout.js';
 import { formatNumber } from '../shared/format.js';
 
@@ -68,12 +68,16 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
                      首帧与尾帧必选，中间按视频时间均匀分布；总帧数不足时不重复。
   --preview-dir <path>  预览产物目录，相对 project.json 所在目录解析；
                      默认 out/preview/<UTC 时间戳>/。产物为 frame-<6 位补零>.png 与 manifest.json。
-                     预览发 --progress 时只发 stage / report，不发逐帧 progress（预览图不是视频帧进度）。
+                     预览发 --progress 时发 stage / warning / preview-frame / report：预览图数量与视频帧号
+                     是两回事，逐张完成用独立的 preview-frame 事件，不发逐帧 progress；规格提示
+                     用独立的 warning 事件，不带帧号与百分比。
   --progress         stdout 改发纯 NDJSON 进度事件（每行一个 JSON，普通日志仍走 stderr）：
                      {"version":1,"type":"stage","stage":"preparing"|"rendering"|"finalizing","at":<ms>}
                      {"version":1,"type":"progress","frame":<0 起>,"totalFrames":<n>}
+                     {"version":1,"type":"preview-frame","index":<1 起>,"total":<n>,"frameIndex":<视频帧号>,"timeSec":<秒>}（仅 --preview）
+                     {"version":1,"type":"warning","text":"<规格提示原文>"}（仅 --preview）
                      {"version":1,"type":"report","text":"<最终文本报告原文>"}
-                     阶段边界：preparing 含 Schema / 联合校验 / 源视频探测 / 字体与静态层；
+                     阶段边界：preparing 含 Schema / 联合校验 / 合成源探测 / 字体与静态层；
                      rendering 是帧循环；finalizing 含合成器退出、输出检查、原子替换与报告落定
                      （report 事件一定晚于成片替换）。
                      --dry-run 三个阶段的 stage / progress / report 照发；--validate-only 与
@@ -109,7 +113,7 @@ function formatRatio(value, fallback) {
   return value === '0:1' || value === 'N/A' ? `未标注（${fallback}）` : value;
 }
 
-/** 源视频规格一行：宽高、SAR、DAR、旋转、时长；报告与 `--dry-run` 共用。 */
+/** 合成源规格一行：宽高、SAR、DAR、旋转、时长；报告与 `--dry-run` 共用。 */
 function formatVideoSpec(video) {
   return `视频规格      ${video.width}×${video.height}，`
     + `SAR ${formatRatio(video.sar, '按 1:1 处理')}，`
@@ -151,7 +155,7 @@ function formatDryRunReport({
     '',
     title,
     `  画布尺寸      ${preset.width} × ${preset.height}`,
-    `  源视频        ${videoPath}`,
+    `  合成源        ${videoPath}`,
     `  ${formatVideoSpec(video)}`,
     `  帧率          ${formatNumber(fps)} fps（固定），对齐偏移 ${formatNumber(alignmentOffsetMs)} ms`,
     `  淡入淡出      ${fadeSummary}`,
@@ -177,7 +181,7 @@ function formatRenderReport({
     '',
     title,
     `  画布尺寸      ${preset.width} × ${preset.height}`,
-    `  源视频        ${videoPath}`,
+    `  合成源        ${videoPath}`,
     `  ${formatVideoSpec(video)}`,
     `  帧率          ${formatNumber(fps)} fps（固定），对齐偏移 ${formatNumber(alignmentOffsetMs)} ms`,
     `  淡入淡出      ${fadeSummary}`,
@@ -186,7 +190,7 @@ function formatRenderReport({
     `  宽高          ${preset.width} × ${preset.height}`,
     `  帧率          ${formatNumber(fps)} fps`,
     `  帧数          ${totalFrames}（= round(${formatNumber(video.durationSec)} × ${formatNumber(fps)})）`,
-    `  合成          overlay 0:0，源视频构图未被 scale / crop / pad 改动`,
+    `  合成          overlay 0:0，合成源构图未被 scale / crop / pad 改动`,
     `  RGBA 管道     ${stats.frames} 帧，${stats.bytesWritten} 字节`
       + `（= ${stats.bytesPerFrame} × ${stats.frames}）`,
   ].join('\n');
@@ -227,6 +231,8 @@ async function prepareExport({ args, loaded, progress }) {
       schema: loadSchema(),
       projectDir,
       presetId: args.preset,
+      // 抽帧预览只写 PNG、不经过成片编码器：只挡几何，色深走提示（ADR 0022）。
+      mode: args.preview ? 'preview' : 'export',
     });
   } catch (error) {
     if (error instanceof StageError) {
@@ -252,7 +258,7 @@ async function prepareExport({ args, loaded, progress }) {
   const totalFrames = Math.round(validation.video.durationSec * fps);
   if (totalFrames <= 0) {
     process.stderr.write(
-      `错误：[ffprobe] 源视频时长 ${validation.video.durationSec} s × fps ${fps} 得到 0 帧，无法出片\n`,
+      `错误：[ffprobe] 合成源时长 ${validation.video.durationSec} s × fps ${fps} 得到 0 帧，无法出片\n`,
     );
     return { exitCode: EXIT_CONFIG_ERROR };
   }
@@ -311,7 +317,7 @@ function formatPreviewReport({
     '',
     title,
     `  画布尺寸      ${preset.width} × ${preset.height}`,
-    `  源视频        ${videoPath}`,
+    `  合成源        ${videoPath}`,
     `  ${formatVideoSpec(video)}`,
     `  帧率          ${formatNumber(fps)} fps（固定），对齐偏移 ${formatNumber(alignmentOffsetMs)} ms`,
     `  淡入淡出      ${fadeSummary}`,
@@ -335,6 +341,12 @@ async function previewFrames({ args, loaded, progress }) {
     projectPath, validation, preset, fps, alignmentOffsetMs, totalFrames, renderer, fadeSummary,
   } = prepared;
 
+  // 校验结论（含 10 bit 的「出片前需准备 8 bit 副本」）也给预览活动流一份机器可读事件。
+  // 只读 validation.warnings：这些提示已经在 prepareExport 里写过 stderr，那里保留给人读的原文。
+  for (const warning of validation.warnings ?? []) {
+    progress.warning(warning);
+  }
+
   const frames = selectPreviewFrames({
     totalFrames,
     count: args.previewFrames ?? DEFAULT_PREVIEW_FRAMES,
@@ -344,8 +356,8 @@ async function previewFrames({ args, loaded, progress }) {
     requested: args.previewDir,
   });
 
-  // 预览也按三阶段报事件；但没有逐帧 progress——预览图数量与视频帧号不是一回事，
-  // 发 progress 会让服务端把「第 3 张预览图」误读成「视频第 3 帧」。
+  // 预览按三阶段报事件，逐张完成用独立的 preview-frame 事件（ADR-0013）：
+  // 张数与视频帧号是两回事，绝不能塞进 progress 让服务端误读成「视频第 3 帧」。
   progress.stage('rendering');
 
   let entries;
@@ -359,8 +371,11 @@ async function previewFrames({ args, loaded, progress }) {
       frames,
       dir: previewDir,
       onFrame: (frame, done, total) => {
+        progress.previewFrame({ index: done, total, frameIndex: frame, timeSec: frame / fps });
         process.stderr.write(`预览：${done}/${total}（帧号 ${frame}）\n`);
       },
+      // 临时文件清理失败只提示，不改变退出码：产物已经落盘，这条只是卫生问题。
+      onWarning: (message) => process.stderr.write(`提示：${message}\n`),
     });
   } catch (error) {
     for (const message of String(error.message).split('\n')) {
@@ -669,7 +684,7 @@ function inspectOnly({ args, loaded, progress }) {
   let presetIds;
   try {
     presetIds = planPresets({
-      targetPresets: project.targetPresets,
+      targetPresets: [projectPreset(project)],
       presetId: args.preset,
       mode: 'validate',
     });
@@ -721,6 +736,38 @@ function inspectOnly({ args, loaded, progress }) {
     return EXIT_SUCCESS;
   }
 
+  // 渲染期预检：越界之外还有一类「校验放行、渲染放不下」——进度卡、指标卡、天气卡的内容高度
+  // 只有绘制时才算得出来。这里按每个目标预设把静态层真绘一次，让 --validate-only 与出片同一口径。
+  const preflightErrors = [];
+  const preflightFps = project.output?.fps ?? 30;
+  const preflightOffsetMs = project.alignmentOffsetMs ?? 0;
+  for (const preset of presetSnapshot) {
+    try {
+      createHudRenderer({
+        preset,
+        components: project.layout.components,
+        motion: data.motion,
+        activity: data.activity,
+        weatherSnapshot: project.weatherSnapshot,
+        timezone: project.timezone,
+        fps: preflightFps,
+        alignmentOffsetMs: preflightOffsetMs,
+        fade: project.fade ?? null,
+        createCanvas,
+      });
+    } catch (error) {
+      preflightErrors.push(`预设 ${preset.id}：${error.message}`);
+    }
+  }
+
+  if (preflightErrors.length > 0) {
+    for (const message of preflightErrors) process.stderr.write(`错误：${message}\n`);
+    process.stderr.write(
+      `渲染期预检失败：${preflightErrors.length} 处，这份布局出不了片\n`,
+    );
+    return EXIT_CONFIG_ERROR;
+  }
+
   const lines = [
     `校验通过：${projectPath}`,
     '',
@@ -730,7 +777,6 @@ function inspectOnly({ args, loaded, progress }) {
     '',
     formatDataSourceReport(data),
   ];
-
   // 重叠只提示不阻止：提示与错误分开输出，且不影响退出码。
   if (joint.warnings.length > 0) {
     lines.push(

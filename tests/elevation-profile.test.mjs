@@ -437,7 +437,7 @@ test('已完成海拔段：0% 不画，50% 截断到当前距离，100% 覆盖�
 // rowSpan 高度错误
 // ---------------------------------------------------------------------------
 
-test('rowSpan 不足时沿用既有高度错误，提示增大 rowSpan，不自动压缩曲线', () => {
+test('rowSpan 不足时抛海拔剖面高度错误，提示增大 rowSpan', () => {
   const activity = elevationActivity([
     { distanceM: 0, altitudeM: 0 },
     { distanceM: 500, altitudeM: 50 },
@@ -447,9 +447,26 @@ test('rowSpan 不足时沿用既有高度错误，提示增大 rowSpan，不自�
 
   assert.throws(
     () => prepare(component, { activity }),
-    (error) => /容不下进度卡/.test(error.message) && /请增大 rowSpan/.test(error.message),
+    (error) => /容不下海拔剖面/.test(error.message) && /请增大 rowSpan/.test(error.message),
   );
   assert.doesNotThrow(() => prepare(progressWithProfile(), { activity }));
+});
+
+test('剖面高度按剩余空间自适应：3 行得 33 px，4 行以上封顶 56 px', () => {
+  const activity = elevationActivity([
+    { distanceM: 0, altitudeM: 0 },
+    { distanceM: 500, altitudeM: 50 },
+    { distanceM: 1000, altitudeM: 100 },
+  ]);
+
+  // 格位 40 px：3 行 = 120 px，固定部分 77 + 间距 10，剖面正好 33。
+  const threeRows = prepare({ ...progressWithProfile(), rowSpan: 3 }, { activity });
+  assert.equal(threeRows.item.progress.elevation.plot.height, 33);
+
+  // 4 行 = 160 px 有富余，但曲线上限仍是主题里的 56，面板不会被拉满。
+  const fourRows = prepare({ ...progressWithProfile(), rowSpan: 4 }, { activity });
+  assert.equal(fourRows.item.progress.elevation.plot.height, 56);
+  assert.equal(fourRows.item.panel.height, 77 + 10 + 56);
 });
 
 // ---------------------------------------------------------------------------

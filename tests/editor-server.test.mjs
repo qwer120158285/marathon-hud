@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import { validateProject, loadSchema } from '../cli/project.mjs';
 import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url));
 const VALID_PROJECT = readFileSync(path.join(FIXTURES, 'project.valid.json'), 'utf8');
@@ -28,7 +29,7 @@ async function withServer(t, options, run) {
 function tempRoot(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'hud-editor-'));
   writeFileSync(path.join(root, 'project.json'), VALID_PROJECT);
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeQuietly(t, root));
   return root;
 }
 
@@ -61,8 +62,9 @@ test('GET /api/project 读取仓库根的示例配置', async (t) => {
     assert.equal(body.ok, true);
     assert.equal(body.path, 'project.json');
     assert.equal(body.project.version, 1);
-    assert.equal(body.project.layout.components.length, 5);
-    assert.deepEqual(body.project.targetPresets, ['douyin-portrait', 'bilibili-landscape']);
+    assert.equal(body.project.layout.components.length, 4);
+    // ADR 0019：根级只声明一个画布预设。
+    assert.equal(body.project.preset, 'bilibili-landscape');
   });
 });
 
@@ -117,8 +119,8 @@ test('PUT 合法配置落盘，并且能被 CLI 的 Schema 校验通过', async 
   });
 });
 
-// 保存布局时要同时检查全部目标预设（母票「只要有一个越界就拒绝保存」）：
-// 竖屏合法、横屏越界的候选布局必须 422，并且错误文本带预设 / 组件 / 越界量。
+// 保存布局时按工程画布预设校验（ADR 0019）：
+// 越界的候选布局必须 422，并且错误文本带预设 / 组件 / 越界量。
 test('PUT 横屏越界的配置返回 422、点名预设与越界量，且不覆盖磁盘文件', async (t) => {
   const root = tempRoot(t);
   const overflow = readFileSync(
@@ -193,5 +195,16 @@ test('GET 不存在的项目返回 404', async (t) => {
     assert.equal(response.status, 404);
     assert.equal(body.ok, false);
     assert.match(body.errors[0], /文件不存在/);
+  });
+});
+
+test('GET /api/prepare 对越界工程路径给出明确拒绝，而不是当成未知接口', async (t) => {
+  await withServer(t, { root: REPO_ROOT }, async (server) => {
+    const response = await fetch(`${server.url}/api/prepare?project=..%2Fpackage.json`);
+    const body = await response.json();
+
+    assert.equal(response.status, 400);
+    assert.equal(body.ok, false);
+    assert.ok(body.errors.some((error) => /项目路径/.test(error)), JSON.stringify(body.errors));
   });
 });

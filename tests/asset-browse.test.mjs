@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { parseAllowRoots, startEditorServer } from '../editor/serve.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url));
 const VALID_PROJECT = readFileSync(path.join(FIXTURES, 'project.valid.json'), 'utf8');
@@ -32,8 +33,8 @@ function browseFixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'hud-asset-root-'));
   const outside = mkdtempSync(path.join(tmpdir(), 'hud-asset-out-'));
   t.after(() => {
-    rmSync(root, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
+    removeQuietly(t, root);
+    removeQuietly(t, outside);
   });
 
   writeFileSync(path.join(root, 'project.json'), VALID_PROJECT);

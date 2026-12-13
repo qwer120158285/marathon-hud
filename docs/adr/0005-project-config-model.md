@@ -1,8 +1,12 @@
 ---
-status: accepted
+status: superseded
+superseded-by: ADR 0019
 ---
 
 # 单一项目配置 project.json
+
+> **已被 ADR 0019 部分取代**：根级 `targetPresets[]` 与 `layout.sourcePresetId` 两个预设字段合为一个 `preset`。
+> 「一个工程只维护一份配置入口」这一结论仍然有效。
 
 一个项目只维护一份 `project.json` 作为配置入口，不再有互相独立的布局配置文件。编辑时所用预设与布局最终适配哪些预设是两个不同维度，用 `layout.sourcePresetId` 与根级 `targetPresets[]` 分开表达，避免共用一个字段造成语义冲突。
 
@@ -65,6 +69,8 @@ status: accepted
 
 1. **路径统一使用项目相对路径。** 视频、TCX、字体资源尽量相对于 `project.json` 所在目录引用，方便整个项目迁移。
 2. **媒体元数据与使用者配置分开。** `sourceVideo` 可保存路径、宽高、SAR、时长等探测结果，但应区分自动探测值与使用者修改值。
+   ADR 0022 在此之上追加**可选的** `sourceVideo.prepared`（8 bit 派生物记录）：源视频槽位永远指向原片，
+   派生物单独记一条；`probed` 的既有契约不变，缺 `prepared` 的旧工程照常读写。
 3. **配置版本与网格版本独立。** `version` 负责 JSON 结构迁移，`gridVersion` 负责格位计算规则迁移，不能混为一谈。
 
 ## 决策

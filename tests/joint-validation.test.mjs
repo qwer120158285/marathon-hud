@@ -22,7 +22,7 @@ function component(overrides) {
 }
 
 function layoutOf(components) {
-  return { sourcePresetId: 'douyin-portrait', components };
+  return { components };
 }
 
 // 期望值来源：ADR 0002「已知约束」——A 方案下横屏安全区只有 880 px 高，上下贴边组件容易挤到一起；

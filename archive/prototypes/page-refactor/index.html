@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>页面重构原型 · 马拉松 HUD</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<header class="switcher">
+  <div class="sw-left">
+    <strong>页面重构原型</strong>
+    <span class="sw-note" id="datasource">载入中…</span>
+  </div>
+  <div class="sw-group">
+    <span class="sw-label">页面骨架</span>
+    <div class="sw-seg" id="switch-skeleton"></div>
+  </div>
+  <div class="sw-group">
+    <span class="sw-label">素材选择器</span>
+    <div class="sw-seg" id="switch-picker"></div>
+  </div>
+  <a class="sw-link" href="/docs/prototypes/timeline-calibration.html">独立时间轴页 ↗</a>
+</header>
+
+<main id="app"></main>
+
+<div id="toast" class="toast" hidden></div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>

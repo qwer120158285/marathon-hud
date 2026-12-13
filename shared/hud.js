@@ -7,8 +7,8 @@
  * 结构：
  * - `prepareStatic` 预绘一次静态层（底板、标签、单位、完整路线、进度轨道与刻度）到离屏位图，并返回绘制计划；
  * - `drawFrame` 每帧只做一次 `drawImage` 合成 + 只画会变的部分（数值、路线高亮与箭头、进度填充）；
- * - `DRAWERS` 按组件 id 分派；weather 是纯静态覆盖（整场不变，`dynamic` 恒为空），
- *   time 的两个读数每帧由当前快照的 `tMs` 与活动起始 UTC 现算。
+ * - `DRAWERS` 按组件 id 分派；weather 的上半部是逐帧推进的日期、时钟与已用时间（ADR 0017），
+ *   下半部的天气数值整场不变。
  */
 import {
   isBottomAnchor,
@@ -17,12 +17,12 @@ import {
 import { COLORS, FONT_FAMILY, resolveTheme } from './theme.js';
 import {
   DEFAULT_TIMEZONE,
-  formatWallClock,
   mergeWeatherValues,
   weatherPhrase,
 } from './weather.js';
 import { shouldRender } from './policy.js';
-import { formatElapsedHms, wallClockAt } from './time.js';
+import { PROFILE_MIN_HEIGHT } from './subcomponents.js';
+import { formatElapsedHms, wallClockAt, wallDateAt } from './time.js';
 
 /** 数字等宽检测：只有阿拉伯数字按固定步进，冒号 / 小数点仍用字形自身宽度。 */
 function isDigit(char) {
@@ -721,10 +721,25 @@ function planProgress(ctx, { preset, component, metrics, activity }) {
     metrics?.availability?.altitude === true,
   );
   const elevationSamples = elevationOn ? collectElevationSamples(activity?.samples) : null;
-  const profileHeight = elevationSamples === null ? 0 : style.profileGap + style.profileHeight;
+
+  // 卡片固定部分（与剖面无关）：标签行、数值行、间距、进度条。
+  const fixedHeight = style.paddingY * 2 + valueLine + style.barGap + style.barHeight;
+  // 剖面吃剩下的高度，上限是主题里的设计高度（56 px）：3 行得 33、4 行得 56。
+  const profileAvailable = rect.height - fixedHeight - style.profileGap;
+  const profileHeight = elevationSamples === null
+    ? 0
+    : style.profileGap + Math.min(style.profileHeight, profileAvailable);
+
+  if (elevationSamples !== null && profileAvailable < PROFILE_MIN_HEIGHT) {
+    throw new Error(
+      `组件 ${component.id} 的矩形高 ${rect.height} px 容不下海拔剖面`
+        + `（剖面至少需要 ${PROFILE_MIN_HEIGHT} px，当前只剩 ${Math.max(0, profileAvailable)} px），`
+        + '请增大 rowSpan',
+    );
+  }
 
   // 标签、数值、总量、单位排在同一行（行高按数值字号算），下面接进度条（与可选海拔剖面）。
-  const panelHeight = style.paddingY * 2 + valueLine + style.barGap + style.barHeight + profileHeight;
+  const panelHeight = fixedHeight + profileHeight;
 
   if (panelHeight > rect.height) {
     throw new Error(
@@ -754,7 +769,8 @@ function planProgress(ctx, { preset, component, metrics, activity }) {
       x: bar.x,
       y: bar.y + bar.height + style.profileGap,
       width: bar.width,
-      height: style.profileHeight,
+      // 曲线铺满剖面框：框高取「剩余高度」与设计高度中较小的那个。
+      height: Math.min(style.profileHeight, profileAvailable),
     },
     style,
   );
@@ -918,53 +934,88 @@ function formatPrecipitation(mm) {
 }
 
 /**
- * 天气组件：静态覆盖卡片（GLOSSARY「天气快照」「静态覆盖」「墙钟」）。
+ * 天气组件：上半部是会走的时间，下半部是冻结的天气快照（ADR 0017）。
  *
- * 全部内容整场活动不变，因此只进静态层：`dynamic` 恒为空数组，
- * `drawFrame` 只合成一次离屏位图，不重排文字、不描路径。
+ * 卡面四行：日期 + 时钟（17 px，分列左右）、温度（46 px）、`ELAPSED` + 已用时间（34 px）、
+ * 详情（短语 · 湿度 · 降水，15 px）。三行时间从当前快照现算、进动态层；温度与详情整场不变、
+ * 留在静态层。日期与时钟按「起始 UTC + 当前 `tMs` → 工程时区」计算，已用时间直接取 `tMs`，
+ * 两者都不使用渲染机器的当前时间。
  *
- * 显示规则（ADR 0004：`shouldRender = configEnabled && dataAvailable`）：
- * - 组件不可见、没有快照、或快照里一个可用数值都没有 → 整块不画（不画 0、不画占位）；
- * - 缺某个数值就少那一段：只有温度时没有湿度 / 降水那段，天气码不是整数时省略短语；
- * - 天气短语用英文（见 shared/weather.js）：全部分支只走随项目打包的 Inter；
- * - 墙钟取 `activity.startTimeUtc` 按配置时区换算，与视频当前时刻无关。
+ * 门控（ADR 0017 第 5 条：逐行）：
+ * - 缺起始时刻 → 只不画日期与时钟；缺 `tMs` → 只不画已用时间；
+ * - 天气段缺哪个少哪个：只有温度时详情行没有湿度 / 降水，天气码不是整数时省略短语；
+ * - 四段都画不出来才整块不画（ADR 0004 的组件级门控在这里下沉到行）。
+ *
+ * ⚠️ 时间行的「有没有」必须看**数据能力**（起始时刻可解析、快照带 `tMs`），不能看参考帧的取值：
+ * 静态层只在参考帧预绘一次（`createHudRenderer` 取第 0 帧），而第 0 帧可能早于活动首点
+ * （`alignmentOffsetMs` 不为 0，视频先于开表），此时 `tMs` 为负、三个时间值都是 null。
+ * 若按取值决定行，整张卡会被永久规划成「没有时间」的矮卡，逐帧再怎么算也没有位置画数字——
+ * 校准页与正式成片都会退化成旧卡。取值是否可用只在 `drawFrame` 里逐帧判断（null 就不画）。
  */
-function planWeather(ctx, { preset, component, activity, weatherSnapshot, timezone }) {
-  const merged = mergeWeatherValues(weatherSnapshot);
-  if (!shouldRender(component.visible === true, merged !== null)) return null;
+function planWeather(ctx, { preset, component, metrics, activity, weatherSnapshot, timezone }) {
+  const tz = timezone ?? DEFAULT_TIMEZONE;
+  const startTimeUtc = activity?.startTimeUtc;
+  const tMs = metrics?.tMs;
 
-  const values = merged.values;
-  const phrase = weatherPhrase(values.weatherCode);
-  const wallClock = formatWallClock(activity?.startTimeUtc, timezone ?? DEFAULT_TIMEZONE);
+  const date = wallDateAt(startTimeUtc, tMs, tz);
+  const clock = wallClockAt(startTimeUtc, tMs, tz);
+  const elapsed = formatElapsedHms(tMs);
+
+  // 能力判断：只要有起始时刻且时间轴给了 `tMs`，日期 / 时钟 / 已用时间这三个位置就永远预留，
+  // 具体某一帧算不出值（例如参考帧早于首点）由 drawFrame 跳过一次落笔。
+  const hasTMs = typeof tMs === 'number' && Number.isFinite(tMs);
+  const hasStartTime = typeof startTimeUtc === 'string' && Number.isFinite(Date.parse(startTimeUtc));
+
+  const merged = mergeWeatherValues(weatherSnapshot);
+  const values = merged?.values ?? {};
   const temperature = formatTemperature(values.temperatureC);
-  const detailParts = [formatHumidity(values.humidityPct), formatPrecipitation(values.precipitationMm)]
-    .filter((part) => part !== null);
+  const phrase = weatherPhrase(values.weatherCode);
+  // 短语与湿度、降水同排：46 px 的温度行容不下「22 °C DRIZZLE」之后再接时间（ADR 0017 第 2 条）。
+  const detailParts = [
+    phrase,
+    formatHumidity(values.humidityPct),
+    formatPrecipitation(values.precipitationMm),
+  ].filter((part) => part !== null);
   const detail = detailParts.length === 0 ? null : detailParts.join(' · ');
 
-  // 只有标签和墙钟时不成卡片：没有天气内容就不占位。
-  if (temperature === null && phrase === null && detail === null) return null;
+  const hasTimeRow = hasTMs && hasStartTime;
+  const hasElapsedRow = hasTMs;
+  const hasValueRow = temperature !== null;
+  const hasDetailRow = detail !== null;
+
+  const dataAvailable = hasTimeRow || hasElapsedRow || hasValueRow || hasDetailRow;
+  if (!shouldRender(component.visible === true, dataAvailable)) return null;
 
   const theme = resolveTheme(preset);
   const style = theme.weather;
   const rect = resolveComponentRect(component, preset);
   const labelLine = Math.round(style.label.size * style.label.lineHeight);
   const valueLine = Math.round(style.value.size * style.value.lineHeight);
+  const timeLine = Math.round(style.time.size * style.time.lineHeight);
   const detailLine = Math.round(style.unit.size * style.unit.lineHeight);
-  const hasValueRow = temperature !== null || phrase !== null;
 
   // 从上往下累加行高，面板高度随可用内容收缩（与数据卡一致，最后一行不留间距）。
   // 这里只算相对面板顶部的偏移，确定面板位置后再加到基线上。
   let offset = style.paddingY;
-  const labelOffset = offset + Math.round(style.label.size * style.ascentRatio);
-  offset += labelLine;
+  let timeOffset = null;
+  if (hasTimeRow) {
+    timeOffset = offset + Math.round(style.label.size * style.ascentRatio);
+    offset += labelLine;
+  }
   let valueOffset = null;
   if (hasValueRow) {
     offset += style.labelToValueGap;
     valueOffset = offset + Math.round(style.value.size * style.ascentRatio);
     offset += valueLine;
   }
+  let elapsedOffset = null;
+  if (hasElapsedRow) {
+    offset += style.timeRowGap;
+    elapsedOffset = offset + Math.round(style.time.size * style.ascentRatio);
+    offset += timeLine;
+  }
   let detailOffset = null;
-  if (detail !== null) {
+  if (hasDetailRow) {
     offset += style.valueToDetailGap;
     detailOffset = offset + Math.round(style.unit.size * style.ascentRatio);
     offset += detailLine;
@@ -986,150 +1037,86 @@ function planWeather(ctx, { preset, component, activity, weatherSnapshot, timezo
   };
 
   const textX = panel.x + style.paddingX;
-  const labelBaseline = panel.y + labelOffset;
-  const valueBaseline = valueOffset === null ? null : panel.y + valueOffset;
-  const detailBaseline = detailOffset === null ? null : panel.y + detailOffset;
+  const rightX = panel.x + panel.width - style.paddingX;
+  const baselineOf = (relative) => (relative === null ? null : panel.y + relative);
   const labelFont = fontString(style.label);
   const valueFont = fontString(style.value);
+  const timeFont = fontString(style.time);
   const unitFont = fontString(style.unit);
-  const staticTexts = [
-    { text: 'WEATHER', font: labelFont, color: COLORS.label, x: textX, baseline: labelBaseline },
-  ];
+  const staticTexts = [];
+  const dynamic = [];
 
-  // 墙钟右对齐：对齐位置在预绘时按标签字体量好，每帧不再测量。
-  // 位置取整：两端 measureText 的小数位可能差一点点，取整后文字落在同一像素相位上。
-  if (wallClock !== null) {
+  if (hasTimeRow) {
+    const baseline = baselineOf(timeOffset);
+    // 时钟右对齐：按参考串 `00:00:00` 预量宽度。数字走等宽步进，任何取值都同宽，
+    // 所以跳秒时整串数字不左右跳，也不必每帧测量。
     ctx.font = labelFont;
-    const clockWidth = Math.round(ctx.measureText(wallClock).width);
-    staticTexts.push({
-      text: wallClock,
+    const labelTabular = tabularMetrics(ctx, [':', '-']);
+    const clockWidth = measureTabularText(ctx, '00:00:00', labelTabular);
+    dynamic.push({
+      rowId: 'date',
+      compute: (frame) => wallDateAt(startTimeUtc, frame?.tMs, tz),
       font: labelFont,
       color: COLORS.label,
-      x: panel.x + panel.width - style.paddingX - clockWidth,
-      baseline: labelBaseline,
+      x: textX,
+      baseline,
+      value: date,
+      tabular: labelTabular,
+    });
+    dynamic.push({
+      rowId: 'clock',
+      compute: (frame) => wallClockAt(startTimeUtc, frame?.tMs, tz),
+      font: labelFont,
+      color: COLORS.label,
+      x: rightX - clockWidth,
+      baseline,
+      value: clock,
+      tabular: labelTabular,
     });
   }
 
   if (hasValueRow) {
-    // 与数据卡一致：主数值用 value 字号，单位与短语用 unit 字号跟在后面。
-    // 没有温度时退化为短语本身（用 value 字号），不重复画两遍。
-    // 短语是英文，与其余标签同一套 Inter，不再有第二套字体分支。
-    const primary = temperature ?? phrase;
-    staticTexts.push({ text: primary, font: valueFont, color: COLORS.value, x: textX, baseline: valueBaseline });
-
-    if (temperature !== null) {
-      ctx.font = valueFont;
-      let cursorX = textX + Math.round(ctx.measureText(primary).width) + style.unitGap;
-      ctx.font = unitFont;
-      const unitText = '°C';
-      staticTexts.push({ text: unitText, font: unitFont, color: COLORS.label, x: cursorX, baseline: valueBaseline });
-      cursorX += Math.round(ctx.measureText(unitText).width) + style.phraseGap;
-      if (phrase !== null) {
-        staticTexts.push({
-          text: phrase,
-          font: unitFont,
-          color: COLORS.label,
-          x: cursorX,
-          baseline: valueBaseline,
-        });
-      }
-    }
-  }
-
-  if (detail !== null) {
-    staticTexts.push({ text: detail, font: unitFont, color: COLORS.label, x: textX, baseline: detailBaseline });
-  }
-
-  return {
-    componentId: component.id,
-    rect,
-    panel: { ...panel, radius: theme.radius, strokeWidth: theme.strokeWidth },
-    staticTexts,
-    // 天气与墙钟都是静态覆盖：没有任何逐帧内容。
-    dynamic: [],
-    weather: {
-      values,
-      phrase,
-      wallClock,
-      overridden: merged.overridden,
-    },
-  };
-}
-
-/**
- * 时间组件：同一块显示墙钟与已用时间（GLOSSARY「墙钟」）。
- *
- * 两个时间都从同一份运动指标快照派生：墙钟 = `activity.startTimeUtc + metrics.tMs`
- * 再按工程时区格式化，已用时间 = `metrics.tMs`；绝不使用渲染机器的当前时间。
- * 缺可靠起始时间或相对时间时整块不画（数据可用性门控）。
- */
-function planTime(ctx, { preset, component, metrics, activity, timezone }) {
-  const tz = timezone ?? DEFAULT_TIMEZONE;
-  const startTimeUtc = activity?.startTimeUtc;
-  // 标签与取值一一对应；两个时间同源，行的顺序即绘制顺序。
-  const rows = [
-    { rowId: 'wallClock', label: 'CLOCK', compute: (frame) => wallClockAt(startTimeUtc, frame?.tMs, tz) },
-    { rowId: 'elapsed', label: 'ELAPSED', compute: (frame) => formatElapsedHms(frame?.tMs) },
-  ];
-
-  // 数据可用性门控：起始 UTC 与相对时间都能算出取值才画（连底板一起），
-  // 绝不退回渲染机器的当前时间，也不把缺值画成 00:00:00。
-  const values = rows.map((row) => row.compute(metrics));
-  if (!shouldRender(component.visible === true, values.every((value) => value !== null))) return null;
-
-  const theme = resolveTheme(preset);
-  const style = theme.time;
-  const rect = resolveComponentRect(component, preset);
-  const valueLine = Math.round(style.value.size * style.value.lineHeight);
-
-  const panelHeight = style.paddingY * 2 + rows.length * valueLine + (rows.length - 1) * style.rowGap;
-
-  if (panelHeight > rect.height) {
-    throw new Error(
-      `组件 ${component.id} 的矩形高 ${rect.height} px 容不下时间卡`
-        + `（需要 ${panelHeight} px），请增大 rowSpan`,
-    );
-  }
-
-  const panel = {
-    x: rect.x,
-    y: isBottomAnchor(component.anchor) ? rect.y + rect.height - panelHeight : rect.y,
-    width: rect.width,
-    height: panelHeight,
-  };
-
-  const labelFont = fontString(style.label);
-  const valueFont = fontString(style.value);
-
-  // 两个标签长短不同，取值统一排在最长标签之后：两行数字左对齐，读数不跳动。
-  ctx.font = labelFont;
-  const labelWidth = Math.max(...rows.map((row) => measureTabularText(ctx, row.label)));
-  const valueX = panel.x + style.paddingX + labelWidth + style.labelValueGap;
-
-  ctx.font = valueFont;
-  const valueTabular = tabularMetrics(ctx);
-  const textX = panel.x + style.paddingX;
-
-  const staticTexts = [];
-  const dynamic = [];
-
-  rows.forEach((row, index) => {
-    const rowTop = panel.y + style.paddingY + index * (valueLine + style.rowGap);
-    const baseline = rowTop + Math.round(style.value.size * style.ascentRatio);
-
-    staticTexts.push({ text: row.label, font: labelFont, color: COLORS.label, x: textX, baseline });
-    dynamic.push({
-      rowId: row.rowId,
-      compute: row.compute,
-      font: valueFont,
-      color: COLORS.value,
-      x: valueX,
+    const baseline = baselineOf(valueOffset);
+    ctx.font = valueFont;
+    const temperatureWidth = Math.round(ctx.measureText(temperature).width);
+    staticTexts.push({ text: temperature, font: valueFont, color: COLORS.value, x: textX, baseline });
+    staticTexts.push({
+      text: '°C',
+      font: unitFont,
+      color: COLORS.label,
+      x: textX + temperatureWidth + style.unitGap,
       baseline,
-      // 规划期的取值只用于排版与关键区域，逐帧由 compute 从当前快照现算。
-      value: values[index],
-      tabular: valueTabular,
     });
-  });
+  }
+
+  if (hasElapsedRow) {
+    const baseline = baselineOf(elapsedOffset);
+    const elapsedLabel = 'ELAPSED';
+    ctx.font = unitFont;
+    const labelWidth = Math.round(ctx.measureText(elapsedLabel).width);
+    staticTexts.push({ text: elapsedLabel, font: unitFont, color: COLORS.label, x: textX, baseline });
+    ctx.font = timeFont;
+    dynamic.push({
+      rowId: 'elapsed',
+      compute: (frame) => formatElapsedHms(frame?.tMs),
+      font: timeFont,
+      color: COLORS.value,
+      x: textX + labelWidth + style.labelValueGap,
+      baseline,
+      value: elapsed,
+      tabular: tabularMetrics(ctx),
+    });
+  }
+
+  if (hasDetailRow) {
+    staticTexts.push({
+      text: detail,
+      font: unitFont,
+      color: COLORS.label,
+      x: textX,
+      baseline: baselineOf(detailOffset),
+    });
+  }
 
   return {
     componentId: component.id,
@@ -1137,6 +1124,14 @@ function planTime(ctx, { preset, component, metrics, activity, timezone }) {
     panel: { ...panel, radius: theme.radius, strokeWidth: theme.strokeWidth },
     staticTexts,
     dynamic,
+    weather: {
+      values,
+      phrase,
+      date,
+      wallClock: clock,
+      elapsed,
+      overridden: merged?.overridden ?? [],
+    },
   };
 }
 
@@ -1149,7 +1144,6 @@ const DRAWERS = {
   route: planRoute,
   progress: planProgress,
   weather: planWeather,
-  time: planTime,
 };
 
 /** 绘制顺序：`zIndex` 小的先画（ADR 0005：层级由布局显式给出）。 */

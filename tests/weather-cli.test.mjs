@@ -55,9 +55,9 @@ function runWeatherCliAsync(args) {
 function projectFixture(overrides = {}) {
   return {
     version: 1,
-    targetPresets: ['douyin-portrait'],
+    preset: 'douyin-portrait',
     gridVersion: 1,
-    layout: { sourcePresetId: 'douyin-portrait', components: [] },
+    layout: { components: [] },
     tcx: { path: TCX_PATH },
     timezone: 'Asia/Shanghai',
     ...overrides,
@@ -112,9 +112,9 @@ test('project.json 不存在时退出码 2；tcx 未配置时退出码 4', () =>
 
   const noTcx = writeTempProject({
     version: 1,
-    targetPresets: ['douyin-portrait'],
+    preset: 'douyin-portrait',
     gridVersion: 1,
-    layout: { sourcePresetId: 'douyin-portrait', components: [] },
+    layout: { components: [] },
   });
   const result = runWeatherCli(['--project', noTcx]);
   assert.equal(result.code, 4);

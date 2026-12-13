@@ -15,12 +15,13 @@ import { REPO_ROOT } from '../editor/serve.mjs';
 import { readValidProject } from './helpers/cli.mjs';
 import { chrome, evaluate, waitFor, withEditorPage } from './helpers/editor-page.mjs';
 import { makeVideo } from './helpers/video.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 test(
-  '渲染面板：目标预设来自项目，启动后先显示渲染中再显示成功、退出码与 CLI 报告',
+  '渲染面板：出片预设来自工程的唯一画布预设，启动后先显示渲染中再显示成功、退出码与 CLI 报告',
   { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false, timeout: 120000 },
   async (t) => {
-    // 5 s 竖屏视频 + 同时含横屏目标预设：真实出片留出观察运行中三态与进度的窗口。
+    // 5 s 竖屏视频：真实出片留出观察运行中三态与进度的窗口（ADR 0019：工程只有一个画布预设）。
     // 1 s 素材只有 30 帧，渲染阶段常常短于面板 1 s 的轮询间隔，会让「渲染中」整段被跳过
     // （并行跑测试时尤其明显）；5 s 素材把渲染阶段拉到 2 s 以上，采样才有稳定余量。
     const video = makeVideo({
@@ -33,21 +34,22 @@ test(
     const finalVideo = path.join(renderOutDir, 'final.mp4');
     const target = path.join(outDir, `editor-render-${process.pid}.json`);
     const project = readValidProject();
-    project.targetPresets = ['douyin-portrait', 'bilibili-landscape'];
     project.sourceVideo = { path: path.relative(outDir, video) };
     project.tcx = { path: path.relative(outDir, path.join(REPO_ROOT, 'activity_662602587.tcx')) };
     project.output = { ...project.output, path: './editor-render-out/final.mp4' };
     writeFileSync(target, JSON.stringify(project, null, 2));
     t.after(() => {
-      rmSync(target, { force: true });
-      rmSync(finalVideo, { force: true });
+      removeQuietly(t, target);
+      removeQuietly(t, finalVideo);
     });
     const relative = path.relative(REPO_ROOT, target);
 
     await withEditorPage(t, async ({ cdp, sessionId }) => {
       const panel = await evaluate(cdp, sessionId, `(() => ({
         exists: !!document.getElementById('render-panel'),
-        hasPreset: !!document.getElementById('render-preset'),
+        // ADR 0019：出片预设只读展示，没有可切换的下拉。
+        hasPresetName: !!document.getElementById('render-preset-name'),
+        hasPresetSelect: !!document.getElementById('render-preset'),
         hasOut: !!document.getElementById('render-out'),
         hasStart: !!document.getElementById('render-start'),
         hasStatus: !!document.getElementById('render-status'),
@@ -59,7 +61,8 @@ test(
       }))()`);
       assert.deepEqual(panel, {
         exists: true,
-        hasPreset: true,
+        hasPresetName: true,
+        hasPresetSelect: false,
         hasOut: true,
         hasStart: true,
         hasStatus: true,
@@ -82,9 +85,10 @@ test(
         '渲染面板载入临时项目',
       );
 
-      const presets = await evaluate(cdp, sessionId,
-        `[...document.getElementById('render-preset').options].map((option) => option.value)`);
-      assert.deepEqual(presets, ['douyin-portrait', 'bilibili-landscape']);
+      // ADR 0019：出片预设只读，显示的就是工程的画布预设。
+      const presetName = await evaluate(cdp, sessionId,
+        `document.getElementById('render-preset-name').textContent`);
+      assert.match(presetName, /douyin-portrait/);
       const outDefault = await evaluate(cdp, sessionId,
         `document.getElementById('render-out').value`);
       assert.match(outDefault, /final\.mp4$/);
@@ -100,7 +104,6 @@ test(
       })()`);
 
       await evaluate(cdp, sessionId, `(() => {
-        document.getElementById('render-preset').value = 'douyin-portrait';
         document.getElementById('render-out').value = './editor-render-out/final.mp4';
         document.getElementById('render-start').click();
         return true;
@@ -206,8 +209,8 @@ test(
     project.output = { ...project.output, path: './editor-reload-out/final.mp4' };
     writeFileSync(target, JSON.stringify(project, null, 2));
     t.after(() => {
-      rmSync(target, { force: true });
-      rmSync(finalVideo, { force: true });
+      removeQuietly(t, target);
+      removeQuietly(t, finalVideo);
     });
     const relative = path.relative(REPO_ROOT, target);
 
@@ -226,7 +229,6 @@ test(
       );
 
       await evaluate(cdp, sessionId, `(() => {
-        document.getElementById('render-preset').value = 'douyin-portrait';
         document.getElementById('render-out').value = './editor-reload-out/final.mp4';
         document.getElementById('render-start').click();
         return true;

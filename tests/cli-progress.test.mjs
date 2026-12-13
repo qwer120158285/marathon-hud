@@ -148,7 +148,8 @@ test('--validate-only 传 --progress：只有 preparing 与 report，没有帧�
   assert.deepEqual(events.map((event) => event.type), ['stage', 'report']);
   assert.equal(events[0].stage, 'preparing');
   assert.match(events[1].text, /校验通过：/);
-  assert.match(events[1].text, /联合校验通过：douyin-portrait、bilibili-landscape/);
+  // ADR 0019：校验对象是工程唯一的画布预设。
+  assert.match(events[1].text, /联合校验通过：douyin-portrait（4 个组件）/);
 });
 
 // 完整出片：finalizing 覆盖合成器退出与报告落定，报告文本与不传 --progress 时逐字一致。

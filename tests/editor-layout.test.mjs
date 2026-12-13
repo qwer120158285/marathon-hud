@@ -2,7 +2,7 @@
  * 编辑器纯逻辑层的行为测试（不启浏览器、不碰 DOM、不测鼠标手势）。
  *
  * 测的是「像素矩形 → 格位吸附 → 安全区校验 → 候选布局」这条链的结果，
- * 以及预设切换、层级/显隐、保存前联合校验与序列化。
+ * 以及层级/显隐、保存前联合校验与序列化（ADR 0019：没有预设切换这回事）。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,7 +22,6 @@ import {
   resizeRect,
   serializeProject,
   setVisible,
-  switchSourcePreset,
   translateRect,
   validateCandidate,
 } from '../editor/layout-edit.js';
@@ -111,27 +110,7 @@ test('向下拖出安全区时拒绝提交，组件保持原位并报出下边�
   );
 });
 
-// 验收项：横竖屏切换按锚点重新映射位置，colSpan / rowSpan 不变（ADR 0002 A 方案）。
-test('切换编辑预设只改上下文，组件按锚点 + 格位在新预设下重新解释', () => {
-  const project = readFixture('project.valid.json');
-  const switched = switchSourcePreset(project, 'bilibili-landscape');
-
-  assert.equal(switched.layout.sourcePresetId, 'bilibili-landscape');
-  assert.deepEqual(switched.layout.components, project.layout.components);
-  assert.deepEqual(switched.targetPresets, project.targetPresets);
-
-  const metrics = layoutRects(switched.layout.components, LANDSCAPE)
-    .find(({ component }) => component.id === 'metrics');
-  assert.deepEqual(metrics.rect, { x: 80, y: 520, width: 240, height: 320 });
-  assert.equal(metrics.component.colSpan, 6);
-  assert.equal(metrics.component.rowSpan, 8);
-
-  const weather = layoutRects(switched.layout.components, LANDSCAPE)
-    .find(({ component }) => component.id === 'weather');
-  assert.deepEqual(weather.rect, { x: 1560, y: 640, width: 280, height: 200 });
-});
-
-// 验收项：保存触发全部目标预设联合校验；任一预设失败就拒绝，并列出预设、组件与越界量。
+// 验收项：保存按工程画布预设联合校验；越界即拒绝，并列出预设、组件与越界量（ADR 0019）。
 test('竖屏合法、横屏越界时拒绝保存，错误点名预设、组件与越界量', () => {
   const project = readFixture('project.landscape-overflow.json');
 
@@ -145,7 +124,7 @@ test('竖屏合法、横屏越界时拒绝保存，错误点名预设、组件�
   assert.doesNotMatch(result.errors[0].message, /douyin-portrait/);
 });
 
-test('全部目标预设通过时允许保存，层叠只作为提示返回', () => {
+test('画布预设通过时允许保存，层叠只作为提示返回', () => {
   const project = readFixture('project.stacking.json');
 
   const result = validateCandidate(project, ALL_PRESETS);

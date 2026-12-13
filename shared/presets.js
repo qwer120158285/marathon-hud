@@ -35,6 +35,33 @@ export function isBuiltinPreset(id) {
   return Object.hasOwn(BUILTIN_PRESETS, id);
 }
 
+/** 工程声明了多个画布预设时的统一错误文本（ADR 0019）。 */
+export function multiplePresetMessage(ids) {
+  return `工程声明了 ${ids.length} 个画布预设（${ids.join('、')}）：`
+    + '一个工程只允许一个画布预设（ADR 0019），画幅不同的成片请各用一份工程。';
+}
+
+/**
+ * 读取工程唯一的画布预设标识（ADR 0019）。
+ *
+ * 新配置写在根级 `preset`；旧配置的 `targetPresets` 只接受恰好一项，多项一律报错——
+ * 「一份布局兼容多个画幅」在工具不改构图的约束下换不来任何出片能力，只换来两个必须同步的字段。
+ *
+ * @param {{ preset?: string, targetPresets?: string[] }} project
+ * @returns {string}
+ */
+export function projectPreset(project) {
+  const single = project?.preset;
+  if (typeof single === 'string' && single.trim() !== '') return single.trim();
+
+  const legacy = project?.targetPresets;
+  if (Array.isArray(legacy)) {
+    if (legacy.length === 1) return legacy[0];
+    if (legacy.length > 1) throw new Error(multiplePresetMessage(legacy));
+  }
+  throw new Error('工程没有声明画布预设：请在 project.json 根级写 "preset": "<预设标识>"');
+}
+
 /**
  * 解析内置画布预设。
  * @param {string} id 画布预设标识

@@ -14,6 +14,7 @@ import { REPO_ROOT } from '../editor/serve.mjs';
 import { readValidProject } from './helpers/cli.mjs';
 import { chrome, delay, evaluate, waitFor, withEditorPage } from './helpers/editor-page.mjs';
 import { makeVideo } from './helpers/video.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 /** 页面侧长等待：并行跑全量时出片可能被拖慢，15 s 的默认窗口不够。 */
 async function waitText(cdp, sessionId, expression, predicate, label, timeoutMs = 90000) {
@@ -48,8 +49,8 @@ test(
     project.output = { ...project.output, path: './editor-pause-out/final.mp4' };
     writeFileSync(target, JSON.stringify(project, null, 2));
     t.after(() => {
-      rmSync(target, { force: true });
-      rmSync(finalVideo, { force: true });
+      removeQuietly(t, target);
+      removeQuietly(t, finalVideo);
     });
     const relative = path.relative(REPO_ROOT, target);
 
@@ -70,7 +71,6 @@ test(
         );
 
         await evaluate(cdp, sessionId, `(() => {
-          document.getElementById('render-preset').value = 'douyin-portrait';
           document.getElementById('render-out').value = './editor-pause-out/final.mp4';
           document.getElementById('render-start').click();
           return true;

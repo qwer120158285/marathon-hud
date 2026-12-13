@@ -9,12 +9,13 @@ const OVERFLOW_PATH = path.join(FIXTURES, 'project.landscape-overflow.json');
 const STACKING_PATH = path.join(FIXTURES, 'project.stacking.json');
 
 // 验收项：`--validate-only` 在 Schema 校验通过后跑联合校验；通过时退出码 0。
-test('合法布局通过联合校验，报告覆盖全部目标预设', () => {
+test('合法布局通过联合校验，报告覆盖工程唯一的画布预设', () => {
   const { code, stdout, stderr } = runCli(['--project', VALID_PROJECT_PATH, '--validate-only']);
 
   assert.equal(code, 0);
   assert.equal(stderr, '');
-  assert.match(stdout, /联合校验通过：douyin-portrait、bilibili-landscape（4 个组件）/);
+  // ADR 0019：一个工程一个画布预设，报告只列这一张。
+  assert.match(stdout, /联合校验通过：douyin-portrait（4 个组件）/);
 });
 
 // 验收项：ticket 必测失败用例——真实 fixture「竖屏通过、横屏越界」必须被拒绝，
