@@ -51,7 +51,38 @@ test('解析 ffprobe 输出：宽高、SAR、DAR、时长、旋转、编码与�
     bitDepth: null,
     frameRateText: null,
     frameRate: null,
+    colorTransfer: null,
+    colorPrimaries: null,
+    colorSpace: null,
+    colorRange: null,
+    audioStreamCount: 0,
   });
+});
+
+test('解析色彩字段与音轨数：HDR 判定所需字段来自同一份 ffprobe 输出', () => {
+  const actual = parseProbeJson({
+    streams: [
+      {
+        codec_type: 'video',
+        width: 1920,
+        height: 1080,
+        pix_fmt: 'yuv420p10le',
+        duration: '1.000000',
+        color_transfer: 'smpte2084',
+        color_primaries: 'bt2020',
+        color_space: 'bt2020nc',
+        color_range: 'tv',
+      },
+      { codec_type: 'audio', codec_name: 'aac' },
+    ],
+    format: { duration: '1.000000' },
+  });
+
+  assert.equal(actual.colorTransfer, 'smpte2084');
+  assert.equal(actual.colorPrimaries, 'bt2020');
+  assert.equal(actual.colorSpace, 'bt2020nc');
+  assert.equal(actual.colorRange, 'tv');
+  assert.equal(actual.audioStreamCount, 1);
 });
 
 // 色深解析：bits_per_raw_sample 最可信，缺失时才从 pix_fmt 名字推断。
