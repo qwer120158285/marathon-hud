@@ -75,7 +75,7 @@ const USAGE = `用法：node cli/render.mjs --project <path/to/project.json> [op
                      {"version":1,"type":"progress","frame":<0 起>,"totalFrames":<n>}
                      {"version":1,"type":"preview-frame","index":<1 起>,"total":<n>,"frameIndex":<视频帧号>,"timeSec":<秒>}（仅 --preview）
                      {"version":1,"type":"report","text":"<最终文本报告原文>"}
-                     阶段边界：preparing 含 Schema / 联合校验 / 源视频探测 / 字体与静态层；
+                     阶段边界：preparing 含 Schema / 联合校验 / 合成源探测 / 字体与静态层；
                      rendering 是帧循环；finalizing 含合成器退出、输出检查、原子替换与报告落定
                      （report 事件一定晚于成片替换）。
                      --dry-run 三个阶段的 stage / progress / report 照发；--validate-only 与
@@ -111,7 +111,7 @@ function formatRatio(value, fallback) {
   return value === '0:1' || value === 'N/A' ? `未标注（${fallback}）` : value;
 }
 
-/** 源视频规格一行：宽高、SAR、DAR、旋转、时长；报告与 `--dry-run` 共用。 */
+/** 合成源规格一行：宽高、SAR、DAR、旋转、时长；报告与 `--dry-run` 共用。 */
 function formatVideoSpec(video) {
   return `视频规格      ${video.width}×${video.height}，`
     + `SAR ${formatRatio(video.sar, '按 1:1 处理')}，`
@@ -153,7 +153,7 @@ function formatDryRunReport({
     '',
     title,
     `  画布尺寸      ${preset.width} × ${preset.height}`,
-    `  源视频        ${videoPath}`,
+    `  合成源        ${videoPath}`,
     `  ${formatVideoSpec(video)}`,
     `  帧率          ${formatNumber(fps)} fps（固定），对齐偏移 ${formatNumber(alignmentOffsetMs)} ms`,
     `  淡入淡出      ${fadeSummary}`,
@@ -179,7 +179,7 @@ function formatRenderReport({
     '',
     title,
     `  画布尺寸      ${preset.width} × ${preset.height}`,
-    `  源视频        ${videoPath}`,
+    `  合成源        ${videoPath}`,
     `  ${formatVideoSpec(video)}`,
     `  帧率          ${formatNumber(fps)} fps（固定），对齐偏移 ${formatNumber(alignmentOffsetMs)} ms`,
     `  淡入淡出      ${fadeSummary}`,
@@ -188,7 +188,7 @@ function formatRenderReport({
     `  宽高          ${preset.width} × ${preset.height}`,
     `  帧率          ${formatNumber(fps)} fps`,
     `  帧数          ${totalFrames}（= round(${formatNumber(video.durationSec)} × ${formatNumber(fps)})）`,
-    `  合成          overlay 0:0，源视频构图未被 scale / crop / pad 改动`,
+    `  合成          overlay 0:0，合成源构图未被 scale / crop / pad 改动`,
     `  RGBA 管道     ${stats.frames} 帧，${stats.bytesWritten} 字节`
       + `（= ${stats.bytesPerFrame} × ${stats.frames}）`,
   ].join('\n');
@@ -256,7 +256,7 @@ async function prepareExport({ args, loaded, progress }) {
   const totalFrames = Math.round(validation.video.durationSec * fps);
   if (totalFrames <= 0) {
     process.stderr.write(
-      `错误：[ffprobe] 源视频时长 ${validation.video.durationSec} s × fps ${fps} 得到 0 帧，无法出片\n`,
+      `错误：[ffprobe] 合成源时长 ${validation.video.durationSec} s × fps ${fps} 得到 0 帧，无法出片\n`,
     );
     return { exitCode: EXIT_CONFIG_ERROR };
   }
@@ -315,7 +315,7 @@ function formatPreviewReport({
     '',
     title,
     `  画布尺寸      ${preset.width} × ${preset.height}`,
-    `  源视频        ${videoPath}`,
+    `  合成源        ${videoPath}`,
     `  ${formatVideoSpec(video)}`,
     `  帧率          ${formatNumber(fps)} fps（固定），对齐偏移 ${formatNumber(alignmentOffsetMs)} ms`,
     `  淡入淡出      ${fadeSummary}`,

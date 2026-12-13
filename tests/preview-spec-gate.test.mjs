@@ -75,7 +75,7 @@ test('10 bit 探测结果：preview 口径通过并给出色深提示，export �
       assert.ok(error instanceof StageError);
       assert.equal(error.stageId, 'ffprobe');
       const message = error.messages.join('；');
-      assert.match(message, /源视频色深 10 bit（hevc yuv420p10le）/);
+      assert.match(message, /合成源色深 10 bit（hevc yuv420p10le）/);
       assert.match(message, /成片编码为 8 bit yuv420p/);
       assert.match(message, /请先转成 8 bit 素材再出片/);
       return true;

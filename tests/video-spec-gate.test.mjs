@@ -55,7 +55,7 @@ async function validate(project, probeResult) {
 }
 
 // 验收项：10 bit 源在导出前被拦住，错误文本点名色深、像素格式与处理办法。
-test('10 bit 源视频在 ffprobe 环节被拒绝', async () => {
+test('10 bit 合成源在 ffprobe 环节被拒绝', async () => {
   const probe = { ...PROBE_8BIT, codecName: 'hevc', pixFmt: 'yuv420p10le', bitDepth: 10 };
 
   await assert.rejects(
@@ -64,7 +64,7 @@ test('10 bit 源视频在 ffprobe 环节被拒绝', async () => {
       assert.ok(error instanceof StageError);
       assert.equal(error.stageId, 'ffprobe');
       const text = error.messages.join('；');
-      assert.match(text, /源视频色深 10 bit（hevc yuv420p10le）/);
+      assert.match(text, /合成源色深 10 bit（hevc yuv420p10le）/);
       assert.match(text, /请先转成 8 bit 素材再出片/);
       return true;
     },
@@ -72,14 +72,14 @@ test('10 bit 源视频在 ffprobe 环节被拒绝', async () => {
 });
 
 // 8 bit 源照常通过：这条闸门不能误杀绝大多数素材。
-test('8 bit 源视频通过校验，且没有帧率提示', async () => {
+test('8 bit 合成源通过校验，且没有帧率提示', async () => {
   const result = await validate(projectOf(), PROBE_8BIT);
 
   assert.equal(result.warnings.length, 0);
 });
 
 // 帧率不一致只提示、不阻断：它不影响能否出片，但影响逐帧核对。
-test('29.97 源视频通过校验，并带一条帧率重采样提示', async () => {
+test('29.97 合成源通过校验，并带一条帧率重采样提示', async () => {
   const probe = { ...PROBE_8BIT, frameRateText: '30000/1001', frameRate: 30000 / 1001 };
 
   const result = await validate(projectOf(), probe);

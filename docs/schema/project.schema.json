@@ -130,6 +130,19 @@
         "overrides": {
           "type": "object",
           "description": "使用者手工修改值，优先于 probed"
+        },
+        "prepared": {
+          "type": "object",
+          "description": "8 bit 派生物记录（ADR 0022）；源视频槽位仍指向原片",
+          "required": ["path", "sourceDurationSec"],
+          "properties": {
+            "path": { "type": "string", "description": "派生物路径，相对 project.json 所在目录" },
+            "sourceDurationSec": { "type": "number", "minimum": 0, "description": "生成时的源视频时长，新鲜度判据" },
+            "durationSec": { "type": "number", "minimum": 0 },
+            "bitDepth": { "type": "integer", "minimum": 1 },
+            "createdAt": { "type": "string" },
+            "params": { "type": "string", "description": "生成时的编码参数" }
+          }
         }
       }
     },

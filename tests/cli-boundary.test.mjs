@@ -41,7 +41,7 @@ test('工程声明多个画布预设时退出码 2，报错指向 ADR 0019', () 
 
 // #6 起 --dry-run 有真实行为（校验 + 出帧）；完整渲染仍由后续 ticket 提供。
 // 这里只验「不再报 --dry-run 未实现」，校验细节见 tests/export-validation.test.mjs。
-test('--dry-run 不再报未实现：源视频缺失时按数据源缺失退出码 4', () => {
+test('--dry-run 不再报未实现：合成源缺失时按数据源缺失退出码 4', () => {
   const { code, stderr } = runCli([
     '--project', VALID_PROJECT_PATH,
     '--preset', 'douyin-portrait',
@@ -50,7 +50,7 @@ test('--dry-run 不再报未实现：源视频缺失时按数据源缺失退出�
 
   assert.equal(code, 4);
   assert.doesNotMatch(stderr, /本版本尚未实现出片流程/);
-  assert.match(stderr, /\[ffprobe\] 无法读取源视频/);
+  assert.match(stderr, /\[ffprobe\] 无法读取合成源/);
 });
 
 test('--preset 不在 targetPresets 内时退出码 2', () => {

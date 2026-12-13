@@ -74,7 +74,10 @@ test('10 bit 素材抽帧预览成功、写出 PNG 与 manifest，并给出色�
   ], { cwd: projectDir, encoding: 'utf8' });
 
   assert.equal(render.status, 2, render.stderr);
-  assert.match(render.stderr, /源视频色深 10 bit（hevc yuv420p10le）/);
+  assert.match(render.stderr, /合成源色深 10 bit（hevc yuv420p10le）/);
   assert.match(render.stderr, /请先转成 8 bit 素材再出片/);
+  assert.match(render.stderr, /ffmpeg/);
+  assert.match(render.stderr, /-pix_fmt yuv420p/);
+  assert.match(render.stderr, /-c:a copy/);
   assert.equal(existsSync(path.join(projectDir, 'out/final.mp4')), false);
 });

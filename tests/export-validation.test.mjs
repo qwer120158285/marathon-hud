@@ -130,7 +130,7 @@ test('--dry-run 的 --preset 不在 targetPresets 内时退出码 2', () => {
 });
 
 // 验收项：3840×1612 对 1080×1920 必须拒绝，错误文本含实际值与期望值，退出码 2。
-test('--dry-run 拒绝 3840×1612 源视频，错误可定位到 ffprobe 环节', () => {
+test('--dry-run 拒绝 3840×1612 合成源，错误可定位到 ffprobe 环节', () => {
   const file = projectWithVideo(makeVideo({ key: 'wide-3840x1612', width: 3840, height: 1612 }));
 
   const { code, stdout, stderr } = runCli([
@@ -140,7 +140,7 @@ test('--dry-run 拒绝 3840×1612 源视频，错误可定位到 ffprobe 环节'
   ]);
 
   assert.equal(code, 2);
-  assert.match(stderr, /\[ffprobe\] 源视频 3840×1612，期望 1080×1920（画布预设 douyin-portrait）/);
+  assert.match(stderr, /\[ffprobe\] 合成源 3840×1612，期望 1080×1920（画布预设 douyin-portrait）/);
   assert.doesNotMatch(stdout, /帧循环完成/);
 });
 
@@ -155,7 +155,7 @@ test('--dry-run 拒绝 1920×1080 对抖音竖屏（方向相反）', () => {
   ]);
 
   assert.equal(code, 2);
-  assert.match(stderr, /\[ffprobe\] 源视频 1920×1080，期望 1080×1920（画布预设 douyin-portrait）/);
+  assert.match(stderr, /\[ffprobe\] 合成源 1920×1080，期望 1080×1920（画布预设 douyin-portrait）/);
 });
 
 // ADR 0003：手机素材的旋转标记不能只依赖容器报告的宽高——横拍竖看应允许。
@@ -177,8 +177,8 @@ test('--dry-run 接受旋转 90° 的 1920×1080 素材（互换后匹配）', (
   assert.match(stdout, /旋转 90°/);
 });
 
-// 源视频不存在属于「数据源缺失」，退出码 4（与 tcx 缺失同口径）。
-test('--dry-run 遇到缺失源视频时退出码 4，错误可定位到 ffprobe 环节', () => {
+// 合成源不存在属于「数据源缺失」，退出码 4（与 tcx 缺失同口径）。
+test('--dry-run 遇到缺失合成源时退出码 4，错误可定位到 ffprobe 环节', () => {
   const file = projectWithVideo(makeVideo({ key: 'portrait', width: 1080, height: 1920 }), (project) => {
     project.sourceVideo = { path: './missing.mp4' };
   });
@@ -190,10 +190,10 @@ test('--dry-run 遇到缺失源视频时退出码 4，错误可定位到 ffprobe
   ]);
 
   assert.equal(code, 4);
-  assert.match(stderr, /\[ffprobe\] 无法读取源视频：.*missing\.mp4（文件不存在）/);
+  assert.match(stderr, /\[ffprobe\] 无法读取合成源：.*missing\.mp4（文件不存在）/);
 });
 
-test('--dry-run 遇到无法解析的源视频时退出码 4', () => {
+test('--dry-run 遇到无法解析的合成源时退出码 4', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'marathon-hud-badvideo-'));
   writeFileSync(path.join(dir, 'broken.mp4'), 'not a video');
   const project = readValidProject();
@@ -209,7 +209,7 @@ test('--dry-run 遇到无法解析的源视频时退出码 4', () => {
   ]);
 
   assert.equal(code, 4);
-  assert.match(stderr, /\[ffprobe\] ffprobe 无法解析源视频：.*broken\.mp4/);
+  assert.match(stderr, /\[ffprobe\] ffprobe 无法解析合成源：.*broken\.mp4/);
 });
 
 // 校验失败必须发生在编码之前：联合校验在 ffprobe 之前，前一步失败就不再探测视频。
@@ -239,7 +239,7 @@ test('校验顺序：联合校验失败时停在 [joint]，不进入 [ffprobe]',
 });
 
 // 验收项：--validate-only 不加载媒体、不启动 ffprobe。
-test('--validate-only 不探测源视频：视频不存在也照样通过', () => {
+test('--validate-only 不探测合成源：视频不存在也照样通过', () => {
   const file = projectWithVideo(makeVideo({ key: 'portrait', width: 1080, height: 1920 }), (project) => {
     project.sourceVideo = { path: './missing.mp4' };
   });
