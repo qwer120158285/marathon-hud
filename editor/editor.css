@@ -580,7 +580,12 @@ button.ghost:hover { border-color: var(--line); color: var(--text); }
   text-align: left;
 }
 .slot-spec { margin: 0; font-size: 11px; }
+/* 素材准入状态：与规格行同源的提示，但单独一行，成功 / 失败用颜色区分。 */
+.slot-prepare { margin: 4px 0 0; font-size: 11px; }
+.slot-prepare.ready { color: #9bd8b4; }
+.slot-prepare.bad { color: #ff9c9c; }
 .slot-actions { display: flex; gap: 6px; }
+.slot-actions #slot-video-prepare { color: #ffd28a; border-color: rgba(255, 183, 77, 0.45); }
 
 /* 面包屑导航：目录层级用路径段表达，取代一个纯文本输入框。 */
 .browse { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
