@@ -197,3 +197,14 @@ test('GET 不存在的项目返回 404', async (t) => {
     assert.match(body.errors[0], /文件不存在/);
   });
 });
+
+test('GET /api/prepare 对越界工程路径给出明确拒绝，而不是当成未知接口', async (t) => {
+  await withServer(t, { root: REPO_ROOT }, async (server) => {
+    const response = await fetch(`${server.url}/api/prepare?project=..%2Fpackage.json`);
+    const body = await response.json();
+
+    assert.equal(response.status, 400);
+    assert.equal(body.ok, false);
+    assert.ok(body.errors.some((error) => /项目路径/.test(error)), JSON.stringify(body.errors));
+  });
+});

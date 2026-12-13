@@ -132,6 +132,9 @@ const ui = {
   slotTcxState: document.getElementById('slot-tcx-state'),
   slotVideoPath: document.getElementById('slot-video-path'),
   slotTcxPath: document.getElementById('slot-tcx-path'),
+  slotVideoPrepare: document.getElementById('slot-video-prepare'),
+  slotVideoPrepareCancel: document.getElementById('slot-video-prepare-cancel'),
+  slotVideoPrepareStatus: document.getElementById('slot-video-prepare-status'),
   slotVideoChoose: document.getElementById('slot-video-choose'),
   slotTcxChoose: document.getElementById('slot-tcx-choose'),
   stageNav: document.getElementById('stage-nav'),
@@ -195,6 +198,14 @@ const state = {
   previewPollingTimer: null,
   previewPollingInFlight: false,
   previewActionErrors: [],
+  /** 8 bit 派生物准备任务（#52）：独立单例，与渲染 / 预览状态互不覆盖。 */
+  prepareTask: null,
+  preparePollingTimer: null,
+  preparePollingInFlight: false,
+  prepareActionErrors: [],
+  /** GET /api/prepare 的最新准入结论（估时、派生物新鲜度）与视频探测事实。 */
+  prepareSnapshot: null,
+  videoProbe: null,
   /** 大图查看器：当前选中的图片下标；null 表示未打开。 */
   previewViewerIndex: null,
   /** 淡入淡出输入被拒的原因（与 Schema 同口径的 UI 兜底）；保存成功后清空。 */
@@ -341,6 +352,11 @@ async function loadSample() {
 async function loadProject(projectPath) {
   stopRenderPolling();
   stopPreviewPolling();
+  stopPreparePolling();
+  state.prepareTask = null;
+  state.prepareActionErrors = [];
+  state.prepareSnapshot = null;
+  state.videoProbe = null;
   state.renderTask = null;
   state.renderActionErrors = [];
   state.renderOutTouched = false;
@@ -378,6 +394,7 @@ async function loadProject(projectPath) {
   // 任务状态以服务端为准：刷新页面或重载项目后都要重新查一次，不能停在「尚未启动」。
   await syncRenderTaskFromServer();
   await syncPreviewTaskFromServer();
+  await syncPrepareTaskFromServer();
 }
 
 /**
@@ -1524,6 +1541,137 @@ function startPreviewPolling() {
   }, 1000);
 }
 
+// ---------------------------------------------------------------------------
+// 素材准入（#52）：GET 拿同源估时 / 新鲜度，确认后才 POST，轮询独立任务槽
+// ---------------------------------------------------------------------------
+
+function stopPreparePolling() {
+  if (state.preparePollingTimer !== null) {
+    clearInterval(state.preparePollingTimer);
+    state.preparePollingTimer = null;
+  }
+  state.preparePollingInFlight = false;
+}
+
+async function syncPrepareTaskFromServer() {
+  try {
+    const response = await fetch(
+      `/api/prepare?project=${encodeURIComponent(state.projectPath)}`,
+    );
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) {
+      state.prepareActionErrors = body?.errors ?? [`查询准备任务失败（HTTP ${response.status}）`];
+      renderAssets();
+      return;
+    }
+    state.prepareActionErrors = [];
+    applyPrepareSnapshot(body);
+  } catch (error) {
+    state.prepareActionErrors = [`查询准备任务失败：${error.message}`];
+    renderAssets();
+  }
+}
+
+function startPreparePolling() {
+  stopPreparePolling();
+  state.preparePollingTimer = setInterval(async () => {
+    if (state.quitting || state.preparePollingInFlight) return;
+    state.preparePollingInFlight = true;
+    try {
+      const response = await fetch(
+        `/api/prepare?project=${encodeURIComponent(state.projectPath)}`,
+      );
+      const body = await response.json().catch(() => null);
+      if (body?.ok === true) applyPrepareSnapshot(body);
+    } catch (error) {
+      state.prepareActionErrors = [`查询准备任务失败：${error.message}`];
+      renderAssets();
+    } finally {
+      state.preparePollingInFlight = false;
+    }
+  }, 1000);
+}
+
+/** 点击入口：先取服务端估时，弹窗确认后才启动；未确认绝不 POST。 */
+async function startPrepare() {
+  if (state.project === null || state.prepareTask?.status === 'running') return;
+  state.prepareActionErrors = [];
+  ui.slotVideoPrepare.disabled = true;
+  try {
+    const response = await fetch(
+      `/api/prepare?project=${encodeURIComponent(state.projectPath)}`,
+    );
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) {
+      state.prepareActionErrors = body?.errors ?? [`无法制定转码计划（HTTP ${response.status}）`];
+      renderAssets();
+      return;
+    }
+    applyPrepareSnapshot(body);
+    const snapshot = body.snapshot;
+    if (snapshot?.prepared?.ready === true) return;
+    if (snapshot?.action !== 'transcode' || snapshot.estimate === null) {
+      state.prepareActionErrors = [snapshot?.reason ?? '当前素材不需要或不适合转码'];
+      renderAssets();
+      return;
+    }
+    const { timeMinutes, diskGb } = snapshot.estimate;
+    const message = [
+      '准备 8 bit 副本？',
+      `源视频：${snapshot.source}`,
+      `预计用时：${timeMinutes[0]}–${timeMinutes[1]} 分钟（ADR 0022 实测基线）`,
+      `预计磁盘占用：${diskGb[0]}–${diskGb[1]} GB`,
+      '转码在后台进行，期间仍可抽帧预览；源视频与素材槽位不会被修改。',
+    ].join('\n');
+    if (!window.confirm(message)) return;
+
+    const started = await fetch('/api/prepare', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ project: state.projectPath }),
+    });
+    const startedBody = await started.json().catch(() => null);
+    if (started.status === 202 && startedBody?.ok === true) {
+      state.prepareTask = startedBody.task;
+      renderAssets();
+      startPreparePolling();
+      return;
+    }
+    if (startedBody?.task !== undefined) state.prepareTask = startedBody.task;
+    state.prepareActionErrors = startedBody?.errors ?? [`启动失败（HTTP ${started.status}）`];
+    renderAssets();
+  } catch (error) {
+    state.prepareActionErrors = [`准备请求失败：${error.message}`];
+    renderAssets();
+  } finally {
+    ui.slotVideoPrepare.disabled = false;
+  }
+}
+
+/** 取消只发请求、不乐观改状态：终态以服务端快照为准。 */
+async function cancelPrepareTask() {
+  if (state.project === null) return;
+  ui.slotVideoPrepareCancel.disabled = true;
+  state.prepareActionErrors = [];
+  try {
+    const response = await fetch('/api/prepare/cancel', { method: 'POST' });
+    const body = await response.json().catch(() => null);
+    if (response.ok && body?.ok === true) {
+      state.prepareTask = body.task;
+      renderAssets();
+      if (body.task?.status === 'running') startPreparePolling();
+      return;
+    }
+    state.prepareActionErrors = body?.errors ?? [`取消失败（HTTP ${response.status}）`];
+    renderAssets();
+  } catch (error) {
+    state.prepareActionErrors = [`取消失败：${error.message}`];
+    renderAssets();
+  } finally {
+    ui.slotVideoPrepareCancel.disabled = false;
+  }
+}
+
 /** 触发预览：数量只随本次请求发送，不写进 project.json。 */
 async function startPreview() {
   if (state.project === null) return;
@@ -1866,6 +2014,79 @@ function groupedRows(entries) {
   return rows;
 }
 
+/** 规格行文本：有探测事实时按派生物新鲜度重算，否则保留探测时缓存的那一行。 */
+function videoSpecText() {
+  if (state.videoProbe === null) return state.assetProbeSpec;
+  return describeVideoSpec(
+    state.videoProbe.probed,
+    state.videoProbe.spec,
+    { prepared: state.prepareSnapshot?.prepared ?? null },
+  );
+}
+
+/** 就绪 / 过期 / 进行中的人类可读状态；错误只取第一行，不把整段 stderr 塞进槽位。 */
+function prepareStatusText() {
+  const task = state.prepareTask;
+  const prepared = state.prepareSnapshot?.prepared ?? null;
+  if (task !== null) {
+    if (task.status === 'running') {
+      return `准备 8 bit 副本：进行中（${RENDER_STAGE_LABELS[task.stage] ?? '处理中'}）`;
+    }
+    if (task.status === 'success') return '准备 8 bit 副本：已完成';
+    if (task.status === 'canceled') return '准备 8 bit 副本：已取消，未留下半成品';
+    return `准备失败：${String(task.error ?? '').split('\n')[0] || '未知原因'}`;
+  }
+  if (prepared?.status === 'ready') {
+    return `已准备 8 bit 副本 · 生成于 ${formatPreparedAt(prepared.record?.createdAt)}`;
+  }
+  if (prepared?.status === 'stale') {
+    return `旧副本已过期：${String(prepared.reason ?? '源视频已变化').split('\n')[0]}；请重新准备`;
+  }
+  if (Number.isInteger(state.videoProbe?.spec?.bitDepth)
+      && state.videoProbe.spec.bitDepth > 8) {
+    return '10 bit 素材：出片前需准备 8 bit 副本（不会自动转码）';
+  }
+  return '';
+}
+
+/** 槽位旁的准入入口与状态：按钮只在「确实需要转码且没有任务在跑」时出现。 */
+function renderPrepareSlot() {
+  if (ui.slotVideoPrepare === undefined || ui.slotVideoPrepare === null) return;
+  const task = state.prepareTask;
+  const prepared = state.prepareSnapshot?.prepared ?? null;
+  const bitDepth = state.videoProbe?.spec?.bitDepth ?? state.prepareSnapshot?.spec?.bitDepth;
+  const needsPrepare = Number.isInteger(bitDepth) && bitDepth > 8 && prepared?.ready !== true;
+
+  ui.slotVideoPrepare.hidden = !needsPrepare || task?.status === 'running';
+  ui.slotVideoPrepareCancel.hidden = task?.status !== 'running';
+  const parts = [prepareStatusText(), ...state.prepareActionErrors];
+  ui.slotVideoPrepareStatus.textContent = parts.filter(Boolean).join('；');
+  ui.slotVideoPrepareStatus.hidden = parts.every((part) => !part);
+  ui.slotVideoPrepareStatus.classList.toggle('ready', prepared?.ready === true);
+  ui.slotVideoPrepareStatus.classList.toggle('bad', state.prepareActionErrors.length > 0
+    || task?.status === 'failure');
+}
+
+/** GET /api/prepare 的响应是界面唯一事实来源：不自己推算估时或派生物状态。 */
+function applyPrepareSnapshot(body) {
+  state.prepareTask = body.task ?? null;
+  state.prepareSnapshot = body.snapshot ?? null;
+  if (body.snapshot?.probed && body.snapshot?.spec) {
+    state.videoProbe = { probed: body.snapshot.probed, spec: body.snapshot.spec };
+  }
+  if (body.snapshot?.prepared?.ready === true && body.snapshot.prepared.record !== null
+      && state.project !== null) {
+    // CLI 自己写了 prepared 记录；同步进内存，避免后续保存把记录抹掉。
+    state.project = {
+      ...state.project,
+      sourceVideo: { ...state.project.sourceVideo, prepared: body.snapshot.prepared.record },
+    };
+  }
+  if (body.task?.status === 'running') startPreparePolling();
+  else stopPreparePolling();
+  renderAssets();
+}
+
 /** 素材面板的失败只在面板内展示：不弹 toast，也不冒泡成未捕获异常。 */
 function renderAssets() {
   renderSlot('video');
@@ -1879,9 +2100,10 @@ function renderAssets() {
   // 这两行视觉上隐藏，供屏幕阅读器播报；槽位卡片负责给人看。
   ui.assetSourceVideo.textContent = `当前源视频：${state.project?.sourceVideo?.path ?? '—'}`;
   ui.assetSourceTcx.textContent = `当前运动记录文件（TCX）：${state.project?.tcx?.path ?? '—'}`;
-  ui.assetProbeSpec.textContent = state.assetProbeSpec;
+  ui.assetProbeSpec.textContent = videoSpecText();
   ui.assetProbeTcxSpec.textContent = state.assetProbeTcxSpec;
   ui.assetBrowseAll.hidden = state.assetSlot === null;
+  renderPrepareSlot();
 
   // 越权 / 请求失败：列表必须彻底清空，否则残留旧条目会让人以为浏览成功了。
   if (state.assetErrors.length > 0) {
@@ -2058,19 +2280,28 @@ function frameRateLabel(text) {
   return Number.isInteger(value) ? String(value) : value.toFixed(2);
 }
 
+/** 派生物生成时刻：只做展示格式化，解析不了就原样输出，不谎报一个时间。 */
+function formatPreparedAt(value) {
+  if (typeof value !== 'string' || value === '') return '时间未知';
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? new Date(at).toLocaleString('zh-CN', { hour12: false }) : value;
+}
+
 /**
  * 源视频规格的一行摘要：画幅 / 像素比 / 时长 + 编码 / 色深 / 帧率，并把两类会影响出片的
- * 事实直接标出来（ADR 0020）：
- * - 色深 > 8 bit 会被导出前校验拒绝，这里提前说「需先转码」；
+ * 事实直接标出来（ADR 0020 / ADR 0022）：
+ * - 色深 > 8 bit 未准备副本时提示转码入口；派生物新鲜时改说「已准备」+ 生成时刻；
+ *   派生物过期时提示重转，绝不冒充「已准备」；
  * - 帧率与工程 `output.fps` 不同会被重采样，这里提前说「出片按 N fps 重采样」。
  *
  * @param {{ width: number, height: number, sar: string, dar: string,
  *           rotation: number, durationSec: number }} probed
  * @param {{ codecName?: string|null, pixFmt?: string|null, bitDepth?: number|null,
  *           frameRateText?: string|null }} spec
+ * @param {{ prepared?: object|null }} [options]
  * @returns {string}
  */
-function describeVideoSpec(probed, spec) {
+function describeVideoSpec(probed, spec, { prepared = null } = {}) {
   const parts = [
     `规格：${probed.width}×${probed.height}`,
     `SAR ${probed.sar}`,
@@ -2089,8 +2320,15 @@ function describeVideoSpec(probed, spec) {
   let text = parts.join(' · ');
 
   if (Number.isInteger(spec.bitDepth) && spec.bitDepth > 8) {
-    text += ` · 注意：${spec.bitDepth} bit 素材，成片编码为 8 bit，`
-      + '出片前必须先用 ffmpeg 转成 8 bit，否则导出会被拒绝';
+    if (prepared?.ready === true) {
+      text += ` · 已准备 8 bit 副本（生成于 ${formatPreparedAt(prepared.record?.createdAt)}）`;
+    } else if (prepared?.status === 'stale') {
+      text += ` · 注意：${spec.bitDepth} bit 素材，旧的 8 bit 副本已过期，请重新准备`;
+    } else {
+      text += ` · 注意：${spec.bitDepth} bit 素材，成片编码为 8 bit，`
+        + '出片前必须先用 ffmpeg 转成 8 bit，否则导出会被拒绝；'
+        + '可点下方「准备 8 bit 副本」';
+    }
   }
 
   if (typeof spec.frameRateText === 'string' && spec.frameRateText !== '') {
@@ -2120,8 +2358,16 @@ async function probeAssetVideo(entryPath) {
       probed,
     }),
     // 建议值只进面板状态，不写进 project.json；重新探测只替换建议，不动已确认的偏移。
-    onProbed: (body) => { state.offsetSuggestion = body.offsetSuggestion ?? null; },
+    onProbed: (body) => {
+      state.offsetSuggestion = body.offsetSuggestion ?? null;
+      state.videoProbe = {
+        probed: body.probed,
+        spec: body.spec ?? {},
+      };
+    },
   });
+  // 换素材后 prepared 记录可能已经过期：以服务端 GET 的判定为准，不沿用上一次的「已准备」。
+  await syncPrepareTaskFromServer();
 }
 
 /** 选中运动记录文件（TCX）：探测统计 → 展示（含首点时刻）→ 写回三个统计值 → 落盘。 */
@@ -2417,6 +2663,7 @@ async function requestQuit() {
   const running = [];
   if (state.renderTask?.status === 'running') running.push('渲染');
   if (state.previewTask?.status === 'running') running.push('抽帧预览');
+  if (state.prepareTask?.status === 'running') running.push('准备 8 bit 副本');
   const message = running.length > 0
     ? `「${running.join('」「')}」还在跑，退出会中止它们。确定退出？`
     : '退出编辑器并停止本地服务？';
@@ -2425,6 +2672,7 @@ async function requestQuit() {
   state.quitting = true;
   stopRenderPolling();
   stopPreviewPolling();
+  stopPreparePolling();
   ui.quit.disabled = true;
 
   try {
@@ -2634,6 +2882,14 @@ async function openSlotBrowse(slot, { navigate = true } = {}) {
 // 槽位按钮进入该类型的过滤视图；退出过滤统一走「全部文件」。
 ui.slotVideoChoose.addEventListener('click', () => {
   openSlotBrowse('video');
+});
+
+ui.slotVideoPrepare.addEventListener('click', () => {
+  startPrepare();
+});
+
+ui.slotVideoPrepareCancel.addEventListener('click', () => {
+  cancelPrepareTask();
 });
 
 ui.slotTcxChoose.addEventListener('click', () => {

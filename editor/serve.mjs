@@ -23,6 +23,11 @@ import {
   validateProject,
 } from '../cli/project.mjs';
 import { probeVideoDetails } from '../cli/ffprobe.mjs';
+import { preparePlan } from '../cli/prepare.mjs';
+import {
+  PROBED_DURATION_TOLERANCE_SEC,
+  resolveCompositingSource,
+} from '../cli/validate-pipeline.mjs';
 import { tempOutputPath, discardTempOutput } from '../cli/output-file.mjs';
 import {
   DEFAULT_PREVIEW_FRAMES,
@@ -94,6 +99,9 @@ const CANCEL_CLOSE_WAIT_MS = 2000;
 
 /** 渲染 CLI 只有这一份实现；与注入的文档根无关，始终指向仓库里的 cli/render.mjs。 */
 const RENDER_CLI = path.join(REPO_ROOT, 'cli/render.mjs');
+
+/** 8 bit 派生物的独立 CLI（ticket #51）；与渲染任务分开，不占渲染单例。 */
+const PREPARE_CLI = path.join(REPO_ROOT, 'cli/prepare.mjs');
 
 /**
  * 从启动参数解析可重复的 `--allow-root <目录>`，统一解析为真实路径。
@@ -674,6 +682,108 @@ function handleAssetProbe(
   sendErrors(422, resolved.path, [`暂不支持探测这种素材类型：${extension || '未知'}`]);
 }
 
+/**
+ * 素材准入的只读事实：工程 → 源视频（含授权守卫）→ 实测规格 → 与 CLI 同源的转码计划。
+ *
+ * 估时不另造一套：`preparePlan` 是 CLI 自己的纯函数，端点只喂它真实探测结果与文件大小。
+ * 派生物新鲜度同样复用合成源判定（1 s 容差），所以「已准备」与出片用的是同一把尺子。
+ *
+ * @returns {{ok:true, project:object, projectPath:string, projectDir:string,
+ *            sourcePath:string, sourceProbe:object, plan:object,
+ *            prepared:object} | {ok:false, status:number, message:string}}
+ */
+function resolvePrepareContext(assetRoots, realRoots, root, requestedProject) {
+  const resolved = resolveProjectPath(root, requestedProject);
+  if (!resolved.ok) return resolved;
+  if (!existsSync(resolved.absolutePath) || !statSync(resolved.absolutePath).isFile()) {
+    return { ok: false, status: 404, message: `文件不存在：${resolved.relativePath}` };
+  }
+
+  let project;
+  try {
+    project = JSON.parse(readFileSync(resolved.absolutePath, 'utf8'));
+  } catch (error) {
+    return { ok: false, status: 422, message: `project.json 不是合法 JSON：${error.message}` };
+  }
+  if (typeof project?.sourceVideo?.path !== 'string' || project.sourceVideo.path.trim() === '') {
+    return { ok: false, status: 422, message: '当前工程没有指定源视频，无法准备 8 bit 副本' };
+  }
+
+  const video = resolveProjectVideo(assetRoots, realRoots, resolved.absolutePath);
+  if (!video.ok) return video;
+
+  let sourceProbe;
+  let sourceSizeBytes;
+  try {
+    sourceProbe = probeVideoDetails(video.absolutePath);
+    sourceSizeBytes = statSync(video.absolutePath).size;
+  } catch (error) {
+    return { ok: false, status: 422, message: `源视频探测失败：${error.message}` };
+  }
+
+  const projectDir = path.dirname(resolved.absolutePath);
+  let plan;
+  try {
+    plan = preparePlan({ project, projectDir, sourceProbe, sourceSizeBytes });
+  } catch (error) {
+    return { ok: false, status: 422, message: error.message };
+  }
+
+  let composite;
+  try {
+    composite = resolveCompositingSource({
+      project, projectDir, sourcePath: project.sourceVideo.path, probe: probeVideoDetails,
+    });
+  } catch (error) {
+    return { ok: false, status: 422, message: `派生物新鲜度判定失败：${error.message}` };
+  }
+  const record = project.sourceVideo.prepared ?? null;
+  const ready = composite.videoSource === 'prepared';
+  const prepared = {
+    status: ready ? 'ready' : record === null ? 'none' : 'stale',
+    ready,
+    record,
+    reason: composite.warnings.length > 0 ? composite.warnings.join('；') : null,
+    toleranceSec: PROBED_DURATION_TOLERANCE_SEC,
+  };
+
+  return {
+    ok: true,
+    project,
+    projectPath: resolved.absolutePath,
+    projectDir,
+    relativePath: resolved.relativePath,
+    sourcePath: video.absolutePath,
+    sourceProbe,
+    sourceSizeBytes,
+    plan,
+    prepared,
+  };
+}
+
+/** GET /api/prepare 的响应里只放界面需要的事实，不把内部 pid / 临时文件名透出去。 */
+function prepareSnapshot(context) {
+  const { plan, sourceProbe, prepared, relativePath } = context;
+  return {
+    project: relativePath,
+    source: context.project.sourceVideo.path,
+    spec: {
+      codecName: sourceProbe.codecName ?? null,
+      pixFmt: sourceProbe.pixFmt ?? null,
+      bitDepth: sourceProbe.bitDepth ?? null,
+      frameRateText: sourceProbe.frameRateText ?? null,
+      durationSec: sourceProbe.durationSec ?? null,
+    },
+    probed: pickProbeRecord(sourceProbe),
+    action: plan.action,
+    reason: plan.reason,
+    estimate: plan.estimate,
+    derivedPath: plan.derivedRelativePath,
+    command: plan.command,
+    prepared,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 交互式时间轴原型（Q5–Q8）：真实数据下发 + 源视频 Range 流。
 // 这两个端点只服务 docs/prototypes/timeline-calibration.html，不改正式编辑器行为。
@@ -887,7 +997,21 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
    */
   let previewTask = null;
 
-  /** 当前在跑的任务（渲染或预览）：单例互斥只认这一个判断。 */
+  /**
+   * 8 bit 派生物转码任务（#51 / #52）：**独立单例**。
+   *
+   * 刻意不进 `runningTask()`：转码读源视频、写 out/derived/，与预览的抽帧和正式渲染互不占用。
+   * 转码期间预览与出片照常启动，出片门禁自行判断合成源是否已就绪。
+   */
+  let prepareTask = null;
+  let prepareRun = null;
+
+  function runningPrepare() {
+    if (prepareTask !== null && prepareTask.status === 'running') return prepareTask;
+    return null;
+  }
+
+  /** 当前在跑的任务（渲染或预览）：单例互斥只认这一个判断，转码不占这个槽。 */
   function runningTask() {
     if (renderTask !== null && renderTask.status === 'running') return renderTask;
     if (previewTask !== null && previewTask.status === 'running') return previewTask;
@@ -927,6 +1051,16 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
   /** GET /api/preview：当前 / 最近一次预览任务；没有则 task:null（与 /api/render 同形状）。 */
   function handleGetPreview({ sendJson }) {
     sendJson(200, { ok: true, task: previewTask });
+  }
+
+  /** GET /api/prepare：任务快照 + 当前素材准入结论（含与 CLI 同源的估时）。 */
+  function handleGetPrepare(requestedProject, { sendJson, sendErrors }) {
+    const context = resolvePrepareContext(assetRoots, realRoots, absoluteRoot, requestedProject);
+    if (!context.ok) {
+      sendErrors(context.status, requestedProject ?? undefined, [context.message]);
+      return;
+    }
+    sendJson(200, { ok: true, task: prepareTask, snapshot: prepareSnapshot(context) });
   }
 
   /** 预览图的可读 URL：写入时按仓库根算相对路径，读取时只认 `out/preview/` 之下。 */
@@ -1168,6 +1302,318 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       sendJson(202, { ok: true, task: { ...task } });
     } catch (error) {
       previewTask = previousTask;
+      throw error;
+    }
+  }
+
+  /**
+   * 启动独立的 8 bit 转码 CLI。
+   *
+   * 与渲染同构：detached 进程组 + `--supervised` 启动闸门 + 落盘监管记录 + NDJSON 行缓冲。
+   * 唯一差别是它有自己的单例槽（转码期间预览仍可启动）与自己的临时派生物清理。
+   */
+  function launchPrepare(task, context) {
+    const child = spawn(process.execPath, [
+      PREPARE_CLI,
+      '--progress',
+      '--supervised',
+      '--project', context.projectPath,
+    ], {
+      shell: false, cwd: REPO_ROOT, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const pid = child.pid;
+    if (!Number.isInteger(pid) || pid <= 0) {
+      throw new Error('转码 CLI 启动失败：没有拿到进程 pid');
+    }
+    const pgid = pid;
+
+    // 临时派生物名带 CLI 的 pid；必须按 child.pid 重算，才能与 CLI 实际写的文件一致。
+    const plan = preparePlan({
+      project: context.project,
+      projectDir: context.projectDir,
+      sourceProbe: context.sourceProbe,
+      sourceSizeBytes: context.sourceSizeBytes,
+      pid: pgid,
+    });
+    const runId = newRunId();
+    const recordFile = runRecordPathOf(absoluteRoot, runId);
+    const startedAt = new Date().toISOString();
+    const run = {
+      task,
+      child,
+      runId,
+      pgid,
+      targetPath: plan.derivedPath,
+      tempPath: plan.tempPath,
+      recordFile,
+      settled: false,
+      closed: new Promise((resolve) => {
+        child.once('close', (code, signal) => resolve({ code, signal }));
+        child.once('error', () => resolve({ code: null, signal: null }));
+      }),
+    };
+    task.pgid = pgid;
+
+    try {
+      writeRunRecord(recordFile, {
+        version: RUN_RECORD_VERSION,
+        runId,
+        kind: 'prepare',
+        phase: 'running',
+        servicePid: process.pid,
+        serviceStartedAt,
+        cliPid: pid,
+        pgid,
+        startedAt,
+        commandMatch: PREPARE_CLI,
+        projectPath: context.projectPath,
+        targetPath: run.targetPath,
+        tempPath: run.tempPath,
+      });
+    } catch (error) {
+      try { process.kill(-pgid, 'SIGKILL'); } catch { /* 组已经空了 */ }
+      throw new Error(`转码监管记录写入失败：${error.message}（${recordFile}）`);
+    }
+
+    prepareRun = run;
+
+    child.stdin.on('error', () => { /* CLI 退出后写管道失败属正常收尾 */ });
+    child.stdin.end('\n');
+
+    let stderr = '';
+    const lines = createLineBuffer((line) => applyProgressToTask(task, line));
+    child.stdout.on('data', (chunk) => lines.push(chunk));
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+
+    function writeRunPhase(phase, patch = {}) {
+      try {
+        updateRunRecord(recordFile, { phase, ...patch });
+      } catch (error) {
+        console.error(`转码监管记录落定失败（${phase}）：${error.message}（${recordFile}）`);
+      }
+    }
+
+    function settle(exitCode, fallbackError, signal = null) {
+      lines.flush();
+      captureExitFacts(task, { exitCode, stderr });
+      snapshotLastProgress(task);
+
+      // 取消进行中只有取消流程能把终态落定为 canceled：这里只吸收输出与退出事实。
+      if (task.cancelRequestedAt !== undefined) {
+        absorbFailureOutput(task, stderr);
+        return;
+      }
+
+      if (exitCode === 0) {
+        task.progress = settleProgress(task, 'success').progress;
+        task.status = 'success';
+        try {
+          const saved = JSON.parse(readFileSync(context.projectPath, 'utf8'));
+          task.prepared = saved.sourceVideo?.prepared ?? null;
+        } catch {
+          task.prepared = null;
+        }
+        writeRunPhase('finished', { exit: { code: 0, signal }, finishedAt: task.finishedAt });
+        return;
+      }
+
+      settleFailure(task, { stderr, fallbackError, exitCode, cliLabel: '转码 CLI' });
+      writeRunPhase('failed', { exit: { code: exitCode, signal }, finishedAt: task.finishedAt });
+    }
+
+    run.settle = settle;
+    run.stderrTail = () => stderr.trim().slice(-STDERR_TAIL_CHARS);
+    run.writeRunPhase = writeRunPhase;
+
+    child.on('error', (error) => {
+      if (run.settled) return;
+      run.settled = true;
+      settle(null, `转码 CLI 启动失败：${error.message}`);
+    });
+    child.on('close', (code, signal) => {
+      if (run.settled) return;
+      run.settled = true;
+      settle(code, '', signal);
+    });
+  }
+
+  /**
+   * 取消转码：SIGTERM 整组 → 等 → 必要时 SIGKILL → 确认消失 → 删临时派生物 → canceled。
+   * 任一步没达成都不谎报取消；正常退出赢了竞速时如实报成功。
+   */
+  async function finishPrepareCancel(run) {
+    const { task, pgid } = run;
+    const term = signalGroup(pgid, 'SIGTERM');
+    let clearedMs = term.alreadyGone === true ? 0 : await waitGroupGone(pgid, CANCEL_TERM_WAIT_MS);
+    let forcedKill = false;
+    if (clearedMs === null) {
+      forcedKill = true;
+      signalGroup(pgid, 'SIGKILL');
+      clearedMs = await waitGroupGone(pgid, CANCEL_KILL_WAIT_MS);
+    }
+    if (!run.settled) await Promise.race([run.closed, sleep(CANCEL_CLOSE_WAIT_MS)]);
+
+    if (task.exitCode === 0) {
+      task.status = 'success';
+      task.finishedAt = task.finishedAt ?? new Date().toISOString();
+      task.progress = settleProgress(task, 'success').progress;
+      run.writeRunPhase('finished', {
+        exit: { code: 0, signal: null },
+        finishedAt: task.finishedAt,
+        cancel: { requestedAt: task.cancelRequestedAt, lostRaceToSuccess: true },
+      });
+      return;
+    }
+
+    const finishedAt = task.finishedAt ?? new Date().toISOString();
+    const exitFacts = {
+      finishedAt,
+      exit: { code: task.exitCode ?? null, signal: forcedKill ? 'SIGKILL' : 'SIGTERM' },
+      cancel: {
+        requestedAt: task.cancelRequestedAt,
+        termSent: term.ok,
+        alreadyGone: term.alreadyGone === true,
+        forcedKill,
+        clearedAfterMs: clearedMs,
+      },
+    };
+    if (clearedMs === null) {
+      task.status = 'failure';
+      task.finishedAt = finishedAt;
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = `取消失败：转码进程组 ${pgid} 在 SIGTERM / SIGKILL 之后仍未退出，`
+        + `临时派生物未清理：${run.tempPath}`;
+      run.writeRunPhase('cleanup-failed', exitFacts);
+      return;
+    }
+
+    const cleanup = discardTempOutput({ tempPath: run.tempPath, outputPath: run.targetPath });
+    if (cleanup.error !== null) {
+      task.status = 'failure';
+      task.finishedAt = finishedAt;
+      task.lastProgress = task.lastProgress ?? { ...task.progress };
+      task.error = `转码进程已终止，但临时派生物清理失败：${cleanup.error.message}（${run.tempPath}）`;
+      run.writeRunPhase('cleanup-failed', {
+        ...exitFacts,
+        cleanup: { removed: false, reason: cleanup.error.message, path: run.tempPath },
+      });
+      return;
+    }
+
+    task.status = 'canceled';
+    task.canceledAt = new Date().toISOString();
+    task.finishedAt = finishedAt;
+    task.progress = settleProgress(task, 'failure').progress;
+    task.lastProgress = task.lastProgress ?? { ...task.progress };
+    run.writeRunPhase('aborted', {
+      ...exitFacts,
+      canceledAt: task.canceledAt,
+      cleanup: { removed: cleanup.removed, path: run.tempPath },
+    });
+  }
+
+  /** POST /api/prepare/cancel：无请求体；没任务 / 已终态 / 取消中都是 200 + 当前快照。 */
+  function handlePostPrepareCancel({ sendJson }) {
+    const task = prepareTask;
+    if (task === null || task.status !== 'running' || task.cancelRequestedAt !== undefined) {
+      sendJson(200, { ok: true, task });
+      return;
+    }
+    task.cancelRequestedAt = new Date().toISOString();
+    const run = prepareRun;
+    if (run === null || run.task !== task) {
+      task.status = 'failure';
+      task.finishedAt = new Date().toISOString();
+      task.error = '取消失败：找不到当前转码任务的进程组记录，请检查是否仍有 FFmpeg 在写文件';
+      sendJson(200, { ok: true, task });
+      return;
+    }
+    run.cancelPromise = finishPrepareCancel(run).catch((error) => {
+      task.status = 'failure';
+      task.finishedAt = task.finishedAt ?? new Date().toISOString();
+      task.error = `取消失败：${error.message}`;
+    });
+    sendJson(200, { ok: true, task });
+  }
+
+  /**
+   * POST /api/prepare：`{project}`。独立单例：并发第二次 409；校验失败归还槽位。
+   * 明确拒绝「已是 8 bit」与 HDR 等不支持范围，不让界面误以为任务已经启动。
+   */
+  async function handlePostPrepare(payload, { sendJson, sendErrors }) {
+    let body;
+    try {
+      body = JSON.parse(payload);
+    } catch (error) {
+      sendErrors(422, undefined, [`请求体不是合法 JSON：${error.message}`]);
+      return;
+    }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      sendErrors(422, undefined, ['请求体必须是 JSON 对象']);
+      return;
+    }
+
+    await ensureReconciled();
+
+    const running = runningPrepare();
+    if (running !== null) {
+      sendJson(409, {
+        ok: false,
+        errors: ['已有 8 bit 副本转码任务正在运行，请等待当前任务结束后再启动'],
+        task: running,
+      });
+      return;
+    }
+
+    const previousTask = prepareTask;
+    const task = { status: 'running' };
+    prepareTask = task;
+    const reject = (status, requestedPath, errors) => {
+      prepareTask = previousTask;
+      sendErrors(status, requestedPath, errors);
+    };
+
+    try {
+      const context = resolvePrepareContext(assetRoots, realRoots, absoluteRoot, body.project ?? null);
+      if (!context.ok) {
+        reject(context.status, body.project, [context.message]);
+        return;
+      }
+      if (context.plan.action === 'reject' || context.plan.action === 'skip') {
+        reject(422, body.project, [context.plan.reason ?? '当前源视频不满足转码条件']);
+        return;
+      }
+
+      const snapshot = createProgressSnapshot();
+      Object.assign(task, {
+        project: context.relativePath,
+        source: context.project.sourceVideo.path,
+        derivedPath: context.plan.derivedRelativePath,
+        estimate: context.plan.estimate,
+        plan: {
+          action: context.plan.action,
+          reason: context.plan.reason,
+          derivedPath: context.plan.derivedRelativePath,
+          command: context.plan.command,
+        },
+        startedAt: new Date().toISOString(),
+        finishedAt: undefined,
+        exitCode: undefined,
+        stage: snapshot.stage,
+        progress: snapshot.progress,
+        report: snapshot.report,
+      });
+
+      try {
+        launchPrepare(task, context);
+      } catch (error) {
+        prepareTask = previousTask;
+        throw error;
+      }
+      sendJson(202, { ok: true, task: { ...task } });
+    } catch (error) {
+      prepareTask = previousTask;
       throw error;
     }
   }
@@ -1732,6 +2178,36 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         return;
       }
 
+      // 素材准入：查询（含与 CLI 同源的估时）/ 发起 / 取消，转码有独立单例槽。
+      if (url.pathname === '/api/prepare/cancel') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        handlePostPrepareCancel(responder);
+        return;
+      }
+
+      if (url.pathname === '/api/prepare') {
+        if (request.method === 'GET') {
+          handleGetPrepare(url.searchParams.get('project'), responder);
+          return;
+        }
+        if (request.method === 'POST') {
+          let payload;
+          try {
+            payload = await readBody(request);
+          } catch (error) {
+            sendErrors(413, undefined, [error.message]);
+            return;
+          }
+          await handlePostPrepare(payload, responder);
+          return;
+        }
+        sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET / POST`]);
+        return;
+      }
+
       if (url.pathname === '/api/preview/image') {
         if (request.method !== 'GET' && request.method !== 'HEAD') {
           sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET`]);
@@ -1835,11 +2311,11 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
    *
    * 三条顺序约束，任一条漏掉都会留下僵尸进程或挂死：
    * 1) 暂停中的渲染组停在 `T` 状态，`SIGTERM` 只会挂在队列里，必须先 `SIGCONT` 才有机会优雅收尾；
-   * 2) 渲染与预览都以 `detached` 启动（自建进程组），必须按 `-pgid` 打，才能连 FFmpeg 一起收走；
+   * 2) 渲染、预览与转码都以 `detached` 启动（自建进程组），必须按 `-pgid` 打，才能连 FFmpeg 一起收走；
    * 3) 页面每 1 s 轮询一次且走 keep-alive，`close()` 不会自己返回，关完监听还得兜底强断。
    *
    * 这里不调用 `process.exit`：本模块被测试直接引入，退出码属于调用方（CLI 入口、启动器）。
-   * @returns {Promise<Array<{kind:'render'|'preview', pgid:number, forced:boolean}>>} 被终止的进程组
+   * @returns {Promise<Array<{kind:'render'|'preview'|'prepare', pgid:number, forced:boolean}>>} 被终止的进程组
    */
   server.shutdown = async ({ termWaitMs = 3000, killWaitMs = 2000 } = {}) => {
     shuttingDown = true;
@@ -1863,6 +2339,10 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     }
     if (previewTask !== null && previewTask.status === 'running') {
       await stopGroup(previewTask.pgid, 'preview');
+    }
+    // 转码是独立进程组：退出时也要收走 FFmpeg，否则会留下仍在写 out/derived/ 的孤儿。
+    if (prepareRun !== null && prepareRun.settled !== true) {
+      await stopGroup(prepareRun.pgid, 'prepare');
     }
 
     await new Promise((resolve) => {
@@ -1947,7 +2427,7 @@ if (invokedDirectly) {
       try {
         const stopped = await handle.server.shutdown();
         for (const item of stopped) {
-          const label = item.kind === 'render' ? '渲染' : '预览';
+          const label = item.kind === 'render' ? '渲染' : item.kind === 'prepare' ? '转码' : '预览';
           console.log(`已终止${label}进程组 ${item.pgid}${item.forced ? '（强制）' : ''}`);
         }
       } catch (error) {
