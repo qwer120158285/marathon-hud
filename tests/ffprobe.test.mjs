@@ -9,7 +9,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { compareVideoSpec, parseProbeJson, probeVideo } from '../cli/ffprobe.mjs';
+import {
+  bitDepthOf,
+  compareVideoSpec,
+  parseProbeJson,
+  probeVideo,
+  videoSpecWarnings,
+} from '../cli/ffprobe.mjs';
 import { resolvePreset } from '../shared/presets.js';
 import { makeVideo } from './helpers/video.mjs';
 
@@ -28,7 +34,7 @@ const PORTRAIT_PROBE = {
   format: { duration: '1.000000' },
 };
 
-test('解析 ffprobe 输出：宽高、SAR、DAR、时长、旋转', () => {
+test('解析 ffprobe 输出：宽高、SAR、DAR、时长、旋转、编码与色深', () => {
   const actual = parseProbeJson(PORTRAIT_PROBE);
 
   assert.deepEqual(actual, {
@@ -38,7 +44,109 @@ test('解析 ffprobe 输出：宽高、SAR、DAR、时长、旋转', () => {
     dar: '9:16',
     rotation: 0,
     durationSec: 1,
+    // 这份输出节选了关键字段，编码 / 像素格式 / 帧率都缺：必须原样给 null，
+    // 不能凭空 Fill 成 h264 / 30 fps。
+    codecName: null,
+    pixFmt: null,
+    bitDepth: null,
+    frameRateText: null,
+    frameRate: null,
   });
+});
+
+// 色深解析：bits_per_raw_sample 最可信，缺失时才从 pix_fmt 名字推断。
+test('bitDepthOf：声明值优先，其次按 pix_fmt 名字推断', () => {
+  assert.equal(bitDepthOf('yuv420p10le', '10'), 10);
+  // p010le 的名字里是 010，位深是 10
+  assert.equal(bitDepthOf('p010le', undefined), 10);
+  assert.equal(bitDepthOf('yuv420p9le', undefined), 9);
+  assert.equal(bitDepthOf('gbrp16le', undefined), 16);
+  // 不含位深的名字按 8 bit
+  assert.equal(bitDepthOf('yuv420p', undefined), 8);
+  assert.equal(bitDepthOf('nv12', undefined), 8);
+  assert.equal(bitDepthOf('rgb24', undefined), 8);
+  // 拿不到就是 null：未知不得被当成有问题
+  assert.equal(bitDepthOf(undefined, undefined), null);
+  assert.equal(bitDepthOf('', undefined), null);
+});
+
+// 验收项：10 bit 源硬拒——出片固定 8 bit，静默降位深的色带到成片才看得见。
+test('10 bit 源视频被拒绝，错误文本含色深、像素格式与处理建议', () => {
+  const actual = parseProbeJson({
+    streams: [{
+      codec_type: 'video',
+      codec_name: 'hevc',
+      width: 1920,
+      height: 1080,
+      pix_fmt: 'yuv420p10le',
+      bits_per_raw_sample: '10',
+      sample_aspect_ratio: '1:1',
+      display_aspect_ratio: '16:9',
+      avg_frame_rate: '30000/1001',
+      duration: '2248.000000',
+    }],
+    format: { duration: '2248.000000' },
+  });
+
+  const issues = compareVideoSpec(actual, resolvePreset('bilibili-landscape'));
+
+  assert.equal(issues.length, 1);
+  assert.match(issues[0], /源视频色深 10 bit（hevc yuv420p10le）/);
+  assert.match(issues[0], /成片编码为 8 bit yuv420p/);
+  assert.match(issues[0], /请先转成 8 bit 素材再出片/);
+});
+
+// 8 bit 源不受影响：色深检查不能误杀绝大多数素材。
+test('8 bit 源视频不触发色深错误', () => {
+  const actual = parseProbeJson({
+    streams: [{
+      codec_type: 'video',
+      codec_name: 'h264',
+      width: 1080,
+      height: 1920,
+      pix_fmt: 'yuv420p',
+      sample_aspect_ratio: '1:1',
+      display_aspect_ratio: '9:16',
+      avg_frame_rate: '30/1',
+      duration: '1.000000',
+    }],
+    format: { duration: '1.000000' },
+  });
+
+  assert.deepEqual(compareVideoSpec(actual, DOUYIN), []);
+  assert.deepEqual(videoSpecWarnings(actual, 30), []);
+});
+
+// 色深未知（老素材 / 探测不全）不拒绝：宁可放过，也不误杀能出的片。
+test('色深未知时不报错', () => {
+  assert.deepEqual(
+    compareVideoSpec({ width: 1080, height: 1920, sar: '1:1', dar: '9:16', rotation: 0 }, DOUYIN),
+    [],
+  );
+});
+
+// 帧率不是整数只提示：重采样不改时长，但源帧号与成片帧号不再一一对应。
+test('29.97 源视频对 30 fps 成片给一条帧率提示，措辞含实际比值', () => {
+  const actual = parseProbeJson({
+    streams: [{
+      codec_type: 'video',
+      width: 1920,
+      height: 1080,
+      pix_fmt: 'yuv420p',
+      sample_aspect_ratio: '1:1',
+      display_aspect_ratio: '16:9',
+      avg_frame_rate: '30000/1001',
+      duration: '10.000000',
+    }],
+    format: { duration: '10.000000' },
+  });
+
+  const warnings = videoSpecWarnings(actual, 30);
+
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /源视频帧率 29\.97/);
+  assert.match(warnings[0], /（30000\/1001）/);
+  assert.match(warnings[0], /时长不变、总帧数按成片帧率重算/);
 });
 
 // 手机素材的旋转标记在 side_data_list（Display Matrix）里，ffprobe 4.4.1 返回 rotation: 90。

@@ -12,6 +12,7 @@ import path from 'node:path';
 import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
 import { readValidProject } from './helpers/cli.mjs';
 import { makeVideo } from './helpers/video.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 const OUT_BASE = path.join(REPO_ROOT, 'out');
 
@@ -36,7 +37,7 @@ function renderRoot(t, {
 } = {}) {
   mkdirSync(OUT_BASE, { recursive: true });
   const root = mkdtempSync(path.join(OUT_BASE, withSpaces ? 'render task ' : 'render-task-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeQuietly(t, root));
   mkdirSync(path.join(root, 'out'), { recursive: true });
 
   const project = readValidProject();
@@ -119,17 +120,16 @@ test('POST /api/render 输出落在仓库根外时 403，且不占用单例任�
 });
 
 test('任务只在服务进程内存：服务重启后查不到旧任务', async (t) => {
+  // ADR 0019：一个工程只有一个画布预设。想让真实 CLI 失败，就做成「横屏素材配竖屏预设」，
+  // 而不是再靠「请求里换一个预设」——那条路现在会先在接口层被 422 挡住。
   const video = makeVideo({
-    key: 'render-task-restart', width: 1080, height: 1920, seconds: 1, color: '0x2E8B57',
+    key: 'render-task-restart', width: 1920, height: 1080, seconds: 1, color: '0x2E8B57',
   });
-  const root = renderRoot(t, {
-    video,
-    presetIds: ['douyin-portrait', 'bilibili-landscape'],
-  });
+  const root = renderRoot(t, { video });
 
   const first = await startEditorServer({ root });
   const started = await postRender(first, {
-    project: 'project.json', preset: 'bilibili-landscape', out: './out/restart.mp4',
+    project: 'project.json', preset: 'douyin-portrait', out: './out/restart.mp4',
   });
   assert.equal(started.status, 202);
   const finished = (await waitTerminal(first)).task;
@@ -300,16 +300,15 @@ test('已有任务运行时，校验非法的第二个请求也先返回 409 而
 });
 
 test('画幅与画布预设不符：真实 CLI 校验失败，三态为失败并带回退出码、错误与报告', { timeout: 120000 }, async (t) => {
+  // 横屏素材 + 竖屏预设：接口放行（202），拒绝发生在 CLI 的 ffprobe 闸门，
+  // 这正是用户在横屏素材上踩到的那条路径（ADR 0003：尺寸不符即拒绝导出）。
   const video = makeVideo({
-    key: 'render-task-mismatch', width: 1080, height: 1920, seconds: 1, color: '0x2E8B57',
+    key: 'render-task-mismatch', width: 1920, height: 1080, seconds: 1, color: '0x2E8B57',
   });
-  const root = renderRoot(t, {
-    video,
-    presetIds: ['douyin-portrait', 'bilibili-landscape'],
-  });
+  const root = renderRoot(t, { video });
   await withServer(t, { root }, async (server) => {
     const first = await postRender(server, {
-      project: 'project.json', preset: 'bilibili-landscape', out: './out/mismatch.mp4',
+      project: 'project.json', preset: 'douyin-portrait', out: './out/mismatch.mp4',
     });
     assert.equal(first.status, 202);
 
@@ -335,7 +334,7 @@ test('画幅与画布预设不符：真实 CLI 校验失败，三态为失败并
 
     // 下一次启动覆盖上一次结果：新任务的报告/开始时间与旧任务不同。
     const second = await postRender(server, {
-      project: 'project.json', preset: 'bilibili-landscape', out: './out/mismatch-2.mp4',
+      project: 'project.json', preset: 'douyin-portrait', out: './out/mismatch-2.mp4',
     });
     assert.equal(second.status, 202);
     const finishedAgain = (await waitTerminal(server)).task;

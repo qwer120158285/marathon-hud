@@ -26,15 +26,17 @@ test('未知参数时退出码 2', () => {
   assert.match(stderr, /未知参数 "--fps"/);
 });
 
-// 验收项 5：多目标预设未指定 --preset 时，出片模式报错（校验模式不报错，见 validate-only 测试）。
-test('--dry-run 多目标预设未指定 --preset 时退出码 2', () => {
-  const { code, stderr } = runCli(['--project', VALID_PROJECT_PATH, '--dry-run']);
+// ADR 0019：多预设工程在配置校验阶段就被拒绝，不再有「出片时挑一个」的分支。
+test('工程声明多个画布预设时退出码 2，报错指向 ADR 0019', () => {
+  const file = brokenProject((project) => {
+    delete project.preset;
+    project.targetPresets = ['douyin-portrait', 'bilibili-landscape'];
+  });
+  const { code, stderr } = runCli(['--project', file, '--dry-run']);
 
   assert.equal(code, 2);
-  assert.match(
-    stderr,
-    /存在 2 个目标预设，出片时必须用 --preset 指定其中一个：douyin-portrait、bilibili-landscape/,
-  );
+  assert.match(stderr, /工程声明了 2 个画布预设（douyin-portrait、bilibili-landscape）/);
+  assert.match(stderr, /ADR 0019/);
 });
 
 // #6 起 --dry-run 有真实行为（校验 + 出帧）；完整渲染仍由后续 ticket 提供。
@@ -66,19 +68,17 @@ test('--preset 不在 targetPresets 内时退出码 2', () => {
   assert.match(stderr, /--preset "bilibili-landscape" 不在 targetPresets 内（当前：douyin-portrait）/);
 });
 
-// --validate-only 的承诺是「用同一份候选布局同时校验全部目标预设」：
-// --preset 只决定出片预设，不影响校验范围（指定它也要校验两个）。
-test('--validate-only 指定 --preset 时仍校验全部目标预设', () => {
-  const { code, stdout } = runCli([
+// ADR 0019：工程只有一个画布预设，--preset 只作一致性断言。
+// 与工程预设不一致时报错，而不是换一个预设去校验。
+test('--validate-only 的 --preset 与工程画布预设不一致时退出码 2', () => {
+  const { code, stderr } = runCli([
     '--project', VALID_PROJECT_PATH,
     '--preset', 'bilibili-landscape',
     '--validate-only',
   ]);
 
-  assert.equal(code, 0);
-  assert.match(stdout, /douyin-portrait/);
-  assert.match(stdout, /bilibili-landscape/);
-  assert.match(stdout, /联合校验通过：douyin-portrait、bilibili-landscape/);
+  assert.equal(code, 2);
+  assert.match(stderr, /--preset "bilibili-landscape" 不在 targetPresets 内（当前：douyin-portrait）/);
 });
 
 // 配置错误（这里缺 sourceVideo）必须是退出码 2 + 可照着改的中文错误，不能漏成栈回溯。

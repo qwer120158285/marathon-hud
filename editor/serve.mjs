@@ -16,7 +16,12 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { loadSchema, saveProject, validateProject } from '../cli/project.mjs';
+import {
+  loadSchema,
+  saveProject,
+  stripLegacySourcePreset,
+  validateProject,
+} from '../cli/project.mjs';
 import { probeVideoDetails } from '../cli/ffprobe.mjs';
 import { tempOutputPath, discardTempOutput } from '../cli/output-file.mjs';
 import {
@@ -24,11 +29,16 @@ import {
   previewTimestamp,
 } from '../cli/preview-naming.mjs';
 import { readTcx } from '../data/tcx.mjs';
+import { buildMotion } from '../data/interpolate.mjs';
 import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
-import { resolvePreset } from '../shared/presets.js';
+import { projectPreset, resolvePreset } from '../shared/presets.js';
 
 import { createResponder } from './http-response.mjs';
+import {
+  appendActivityEvent,
+  applyPreviewActivityToTask,
+} from './preview-activity.mjs';
 import { createProgressSnapshot, settleProgress } from './render-progress.mjs';
 import {
   absorbFailureOutput,
@@ -62,7 +72,9 @@ import { signalGroup, sleep, waitGroupGone } from './proc-inspect.mjs';
 export const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 /** 允许静态访问的目录前缀；其余路径一律 404，避免把 TCX / 视频等大文件暴露出去。 */
-const STATIC_PREFIXES = ['/editor/', '/core/', '/shared/', '/data/', '/tests/fixtures/'];
+const STATIC_PREFIXES = [
+  '/editor/', '/core/', '/shared/', '/data/', '/tests/fixtures/', '/docs/prototypes/', '/archive/',
+];
 
 /** 默认页面。 */
 const INDEX_PATH = '/editor/index.html';
@@ -235,10 +247,16 @@ function serveStatic(root, pathname, response, isInside) {
     'content-type': MIME_TYPES[path.extname(absolutePath)] ?? 'application/octet-stream',
     'cache-control': 'no-store',
   });
-  createReadStream(absolutePath).pipe(response);
+  const stream = createReadStream(absolutePath);
+  // 读盘失败时响应头已经发出，只能断开连接；但要留日志，否则表现为「页面空白且没有错误」。
+  stream.on('error', (error) => {
+    console.error(`静态资源读取失败：${absolutePath}：${error.message}`);
+    response.destroy();
+  });
+  stream.pipe(response);
 }
 
-/** `/api/project` 的 GET：读取并原样返回。 */
+/** `/api/project` 的 GET：读取工程；下发前丢弃 ADR 0019 之前的遗留画幅字段（ADR 0021）。 */
 function handleGetProject(root, requested, { sendJson, sendErrors }) {
   const resolved = resolveProjectPath(root, requested);
   if (!resolved.ok) {
@@ -259,7 +277,7 @@ function handleGetProject(root, requested, { sendJson, sendErrors }) {
     return;
   }
 
-  sendJson(200, { ok: true, path: resolved.relativePath, project });
+  sendJson(200, { ok: true, path: resolved.relativePath, project: stripLegacySourcePreset(project) });
 }
 
 /**
@@ -299,8 +317,8 @@ async function handlePutProject(root, requested, request, { sendJson, sendErrors
     return;
   }
 
-  // Schema 已保证 targetPresets 非空且都是已知预设，这里直接解析成同一版本快照。
-  const targetPresets = project.targetPresets;
+  // 工程只有一个画布预设（ADR 0019）；Schema 已保证它是已知预设，这里直接解析成同一版本快照。
+  const targetPresets = [projectPreset(project)];
   const joint = jointValidate({
     layout: project.layout,
     targetPresets,
@@ -547,6 +565,21 @@ function buildOffsetSuggestion({ creationTime, probed, firstSample }) {
 }
 
 /**
+ * 探测结果里值得写进工程的那部分。
+ *
+ * `probed` 是「画幅 + 时长」的记录值（SPEC：不参与规格校验，出片以 ffprobe 实测为准），
+ * 所以只保留这六个字段。编码、像素格式、色深、帧率是素材事实，随响应交给界面展示，
+ * 不进 `project.json`。
+ *
+ * @param {{ width: number, height: number, sar: string, dar: string,
+ *           rotation: number, durationSec: number }} spec
+ */
+function pickProbeRecord(spec) {
+  const { width, height, sar, dar, rotation, durationSec } = spec;
+  return { width, height, sar, dar, rotation, durationSec };
+}
+
+/**
  * `GET /api/asset/probe`：只读探测授权根内的素材，返回规格与相对项目配置的路径。
  *
  * 规格直接复用 `cli/ffprobe.mjs` 的 `probeVideo` 与 `data/tcx.mjs` 的 `readTcx`，
@@ -579,10 +612,15 @@ function handleAssetProbe(
   if (kind === 'video') {
     let probed;
     let creationTime;
+    let spec;
     try {
       const details = probeVideoDetails(resolved.absolutePath);
-      const { creationTime: parsedCreationTime, ...spec } = details;
-      probed = spec;
+      const { creationTime: parsedCreationTime, ...probedSpec } = details;
+      // 写回工程的 probed 只保留「画幅 + 时长」这组记录值（SPEC：probed 是探测记录，
+      // 不参与规格校验）。编码 / 色深 / 帧率是素材事实，随响应返回给界面看，
+      // 但不落盘——它们因素材而异，落盘只会让工程文件产生与布局无关的 diff。
+      spec = probedSpec;
+      probed = pickProbeRecord(probedSpec);
       creationTime = parsedCreationTime;
     } catch (error) {
       sendErrors(422, resolved.path, [`源视频探测失败：${error.message}`]);
@@ -598,6 +636,9 @@ function handleAssetProbe(
       relativePath,
       kind: 'video',
       probed,
+      // 完整规格（含 codecName / pixFmt / bitDepth / frameRate），供界面提示素材事实；
+      // 其中 bitDepth > 8 会在出片校验里被拒，编辑器提前说出来。
+      spec,
       offsetSuggestion: buildOffsetSuggestion({ creationTime, probed, firstSample }),
     });
     return;
@@ -633,6 +674,188 @@ function handleAssetProbe(
   sendErrors(422, resolved.path, [`暂不支持探测这种素材类型：${extension || '未知'}`]);
 }
 
+// ---------------------------------------------------------------------------
+// 交互式时间轴原型（Q5–Q8）：真实数据下发 + 源视频 Range 流。
+// 这两个端点只服务 docs/prototypes/timeline-calibration.html，不改正式编辑器行为。
+// ---------------------------------------------------------------------------
+
+/**
+ * 从工程配置解析源视频绝对路径，并做授权根 + 真实路径双重守卫。
+ * @returns {{ok:true, absolutePath:string} | {ok:false, status:number, message:string}}
+ */
+function resolveProjectVideo(assetRoots, realRoots, projectAbsolutePath) {
+  let project;
+  try {
+    project = JSON.parse(readFileSync(projectAbsolutePath, 'utf8'));
+  } catch (error) {
+    return { ok: false, status: 422, message: `工程配置无法读取：${error.message}` };
+  }
+  const videoPath = project?.sourceVideo?.path;
+  if (typeof videoPath !== 'string' || videoPath.trim() === '') {
+    return { ok: false, status: 422, message: '当前工程没有指定源视频' };
+  }
+  const absolute = path.resolve(path.dirname(projectAbsolutePath), videoPath.trim());
+  if (!isInsideRoots(assetRoots.map((root) => root.lexical), absolute)) {
+    return { ok: false, status: 403, message: '源视频不在授权根目录内' };
+  }
+  let real;
+  try {
+    real = realpathSync(absolute);
+  } catch {
+    return { ok: false, status: 404, message: `源视频不存在：${videoPath}` };
+  }
+  if (!isInsideRoots(realRoots, real)) {
+    return { ok: false, status: 403, message: '源视频经真实路径解析后不在授权根目录内' };
+  }
+  return { ok: true, absolutePath: real };
+}
+
+/**
+ * `GET /api/timeline/data`：把当前工程的真实活动数据一次性下发到浏览器。
+ *
+ * 浏览器端据此调用 `buildMotion` + `createHudRenderer` 本地插值与绘制，
+ * 拖动时间轴和偏移滑块都不产生网络往返——这是 Q7「零延迟」的前提。
+ * 视频本体走 `/api/timeline/video`，数据端点只给 URL，不下发大文件。
+ */
+function handleTimelineData(root, requestedProject, assetRoots, realRoots, { sendJson, sendErrors }) {
+  const resolved = resolveProjectPath(root, requestedProject);
+  if (!resolved.ok) {
+    sendErrors(resolved.status, requestedProject ?? undefined, [resolved.message]);
+    return;
+  }
+
+  let project;
+  try {
+    project = JSON.parse(readFileSync(resolved.absolutePath, 'utf8'));
+  } catch (error) {
+    sendErrors(422, resolved.relativePath, [`工程配置无法读取：${error.message}`]);
+    return;
+  }
+  // 校准页把 config 原样 spread 进 PUT；这里先丢弃遗留字段，保存才不会被 Schema 拒绝（ADR 0021）。
+  project = stripLegacySourcePreset(project);
+
+  const tcxPath = project?.tcx?.path;
+  if (typeof tcxPath !== 'string' || tcxPath.trim() === '') {
+    sendErrors(422, resolved.relativePath, ['当前工程没有指定运动记录文件（TCX）']);
+    return;
+  }
+  const absoluteTcx = path.resolve(path.dirname(resolved.absolutePath), tcxPath.trim());
+  if (!isInsideRoots(assetRoots.map((assetRoot) => assetRoot.lexical), absoluteTcx)) {
+    sendErrors(403, tcxPath, ['运动记录文件不在授权根目录内']);
+    return;
+  }
+  let realTcx;
+  try {
+    realTcx = realpathSync(absoluteTcx);
+  } catch {
+    sendErrors(404, tcxPath, [`运动记录文件不存在：${tcxPath}`]);
+    return;
+  }
+  if (!isInsideRoots(realRoots, realTcx)) {
+    sendErrors(403, tcxPath, ['运动记录文件经真实路径解析后不在授权根目录内']);
+    return;
+  }
+
+  let activity;
+  try {
+    activity = readTcx(realTcx);
+  } catch (error) {
+    sendErrors(422, tcxPath, [`运动记录文件（TCX）解析失败：${error.message}`]);
+    return;
+  }
+
+  const video = resolveProjectVideo(assetRoots, realRoots, resolved.absolutePath);
+  if (!video.ok) {
+    sendErrors(video.status, resolved.relativePath, [video.message]);
+    return;
+  }
+
+  const fps = project?.output?.fps;
+  const durationSec = project?.sourceVideo?.probed?.durationSec;
+  if (!Number.isFinite(fps) || fps <= 0 || !Number.isFinite(durationSec) || durationSec <= 0) {
+    sendErrors(422, resolved.relativePath, ['工程缺少有效的 output.fps 或 sourceVideo.probed.durationSec']);
+    return;
+  }
+
+  sendJson(200, {
+    ok: true,
+    projectPath: resolved.relativePath,
+    config: project,
+    // ADR 0019：校准页 / 时间轴下发的画幅就是工程唯一的画布预设。
+    preset: resolvePreset(projectPreset(project)),
+    activity,
+    fps,
+    durationSec,
+    // 与 cli/render.mjs:254 同一定义：totalFrames = round(durationSec × fps)。
+    totalFrames: Math.round(durationSec * fps),
+    alignmentOffsetMs: project.alignmentOffsetMs ?? 0,
+    videoUrl: `/api/timeline/video?project=${encodeURIComponent(resolved.relativePath)}`,
+  });
+}
+
+/**
+ * `GET /api/timeline/video`：支持 Range 的源视频流。
+ *
+ * 浏览器拖动时间轴靠 HTTP Range 定位，不支持 Range 就只能整片下载（本样本 6.6 GB），
+ * 拖动会完全不可用。响应严格按 RFC 9110：单段 `bytes=start-end`，否则 416 并在 Content-Range 里给出总长。
+ */
+function handleTimelineVideo(
+  root, requestedProject, assetRoots, realRoots, request, response, sendErrors,
+) {
+  const resolved = resolveProjectPath(root, requestedProject);
+  if (!resolved.ok) {
+    sendErrors(resolved.status, requestedProject ?? undefined, [resolved.message]);
+    return;
+  }
+  const video = resolveProjectVideo(assetRoots, realRoots, resolved.absolutePath);
+  if (!video.ok) {
+    sendErrors(video.status, resolved.relativePath, [video.message]);
+    return;
+  }
+
+  const total = statSync(video.absolutePath).size;
+  let start = 0;
+  let end = total - 1;
+  const rangeHeader = request.headers.range;
+
+  if (rangeHeader !== undefined) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (match === null || (match[1] === '' && match[2] === '')) {
+      response.writeHead(416, { 'content-range': `bytes */${total}` });
+      response.end();
+      return;
+    }
+    if (match[1] !== '') start = Number(match[1]);
+    if (match[2] !== '') end = Number(match[2]);
+    if (!Number.isInteger(start) || !Number.isInteger(end)
+      || start < 0 || end < start || start >= total) {
+      response.writeHead(416, { 'content-range': `bytes */${total}` });
+      response.end();
+      return;
+    }
+    end = Math.min(end, total - 1);
+  }
+
+  const headers = {
+    'content-type': 'video/mp4',
+    'accept-ranges': 'bytes',
+    'content-length': end - start + 1,
+    'cache-control': 'no-store',
+  };
+  if (rangeHeader !== undefined) headers['content-range'] = `bytes ${start}-${end}/${total}`;
+  response.writeHead(rangeHeader === undefined ? 200 : 206, headers);
+  if (request.method === 'HEAD') {
+    response.end();
+    return;
+  }
+  // 浏览器 seek 会取消上一个未读完的 Range 请求；流与响应互相转发错误并静默清理，
+  // 避免 EPIPE / ERR_STREAM_WRITE_AFTER_END 冒泡到全局 catch。
+  const stream = createReadStream(video.absolutePath, { start, end });
+  stream.on('error', () => response.destroy());
+  response.on('close', () => stream.destroy());
+  stream.pipe(response);
+}
+
 /**
  * 创建 HTTP 服务（不监听端口）。
  * @param {{ root?: string, allowRoots?: string[] }} [options]
@@ -648,6 +871,9 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
   /** 当前任务的进程组控制面（只有在跑的任务才有）；取消、收尾与记录落定都用它。 */
   let renderRun = null;
+
+  /** `/api/shutdown` 的幂等闸门：重复点击不重复收尾。 */
+  let shuttingDown = false;
 
   /**
    * 暂停 / 恢复控制面（#38）：对 `renderRun.pgid` 整组投递信号，确认生效后才改任务状态。
@@ -741,7 +967,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
     let stderr = '';
     let settled = false;
 
-    const lines = createLineBuffer((line) => applyProgressToTask(task, line));
+    const lines = createLineBuffer((line) => {
+      applyProgressToTask(task, line);
+      // 活动流与逐张图片走独立投影：preview-frame 不能混进 progress（ADR-0013）。
+      applyPreviewActivityToTask(task, line, {
+        toImageUrl: (frameIndex) => previewImageUrl(
+          path.join(absolutePreviewDir, `frame-${String(frameIndex).padStart(6, '0')}.png`),
+        ),
+      });
+    });
     child.stdout.on('data', (chunk) => lines.push(chunk));
     child.stderr.on('data', (chunk) => { stderr += chunk; });
 
@@ -752,8 +986,10 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       );
       task.manifest = manifest;
       task.dir = path.relative(absoluteRoot, absolutePreviewDir).split(path.sep).join('/');
-      task.images = manifest.frames.map((frame) => ({
+      task.images = manifest.frames.map((frame, index) => ({
         ...frame,
+        index: index + 1,
+        total: manifest.frames.length,
         url: previewImageUrl(frame.path),
       }));
     }
@@ -779,15 +1015,27 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
           attachManifest();
           task.progress = settleProgress(task, 'success').progress;
           task.status = 'success';
+          appendActivityEvent(task, {
+            at: task.finishedAt, kind: 'success',
+            text: `完成：${task.images.length} 张预览图 · ${task.dir}`,
+          });
         } catch (error) {
           task.progress = settleProgress(task, 'failure').progress;
           task.status = 'failure';
           task.error = `预览完成但产物读取失败：${error.message}`;
+          appendActivityEvent(task, {
+            at: task.finishedAt, kind: 'failure',
+            text: `失败：预览完成但产物读取失败：${error.message}`,
+          });
         }
         return;
       }
 
       settleFailure(task, { stderr, fallbackError, exitCode, cliLabel: '预览 CLI' });
+      appendActivityEvent(task, {
+        at: task.finishedAt, kind: 'failure',
+        text: `失败：${String(task.error).split('\n')[0]}`,
+      });
     }
 
     child.on('error', (error) => {
@@ -856,23 +1104,16 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         return;
       }
 
-      const targets = Array.isArray(project.targetPresets) ? project.targetPresets : [];
-      let preset = typeof body.preset === 'string' ? body.preset.trim() : '';
-      if (preset === '') {
-        if (targets.length !== 1) {
-          reject(422, resolved.relativePath, [
-            `项目有 ${targets.length} 个目标预设，预览时必须指定 preset：${targets.join('、') || '（空）'}`,
-          ]);
-          return;
-        }
-        [preset] = targets;
-      }
-      if (!targets.includes(preset)) {
+      // 工程只有一个画布预设（ADR 0019）：请求里带 preset 时只作一致性断言，不再有「选一个」的余地。
+      const projectPresetId = projectPreset(project);
+      const requested = typeof body.preset === 'string' ? body.preset.trim() : '';
+      if (requested !== '' && requested !== projectPresetId) {
         reject(422, resolved.relativePath, [
-          `目标预设 ${JSON.stringify(preset)} 不属于项目的目标预设集合：${targets.join('、') || '（空）'}`,
+          `请求的 preset ${JSON.stringify(requested)} 与工程画布预设 ${JSON.stringify(projectPresetId)} 不一致`,
         ]);
         return;
       }
+      const preset = projectPresetId;
 
       const frames = body.frames === undefined ? DEFAULT_PREVIEW_FRAMES : Number(body.frames);
       if (!Number.isInteger(frames) || frames < 1) {
@@ -910,6 +1151,12 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
         report: snapshot.report,
         manifest: null,
         images: [],
+        events: [],
+      });
+      appendActivityEvent(task, {
+        at: task.startedAt,
+        kind: 'start',
+        text: `开始抽帧预览 · 预设 ${preset} · 数量 ${frames}`,
       });
 
       try {
@@ -1331,14 +1578,14 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
       }
 
       const preset = typeof body.preset === 'string' ? body.preset.trim() : '';
-      const targets = Array.isArray(project.targetPresets) ? project.targetPresets : [];
+      const projectPresetId = projectPreset(project);
       if (preset === '') {
         reject(422, resolved.relativePath, ['缺少目标预设：请指定 preset']);
         return;
       }
-      if (!targets.includes(preset)) {
+      if (preset !== projectPresetId) {
         reject(422, resolved.relativePath, [
-          `目标预设 ${JSON.stringify(preset)} 不属于项目的目标预设集合：${targets.join('、') || '（空）'}`,
+          `目标预设 ${JSON.stringify(preset)} 与工程画布预设 ${JSON.stringify(projectPresetId)} 不一致`,
         ]);
         return;
       }
@@ -1382,9 +1629,49 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
   const server = createServer(async (request, response) => {
     const responder = createResponder(response);
-    const { sendErrors } = responder;
+    const { sendErrors, sendJson } = responder;
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
+
+      // 启动器用它判断「这个端口上是不是我」，也是单实例与端口回退的唯一依据。
+      if (url.pathname === '/api/ping') {
+        if (request.method !== 'GET') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET`]);
+          return;
+        }
+        const address = server.address();
+        sendJson(200, {
+          ok: true,
+          app: 'marathon-hud',
+          pid: process.pid,
+          port: typeof address === 'object' && address !== null ? address.port : null,
+          root: absoluteRoot,
+        });
+        return;
+      }
+
+      // 页面上的「退出」按钮走这里：先回 202，再把收尾交给宿主进程（见 server.shutdown）。
+      if (url.pathname === '/api/shutdown') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        // 跨站防线：自定义请求头不在「简单请求」集合内，未授权的跨源请求会在预检阶段被浏览器拦下。
+        // 本站不返回任何 CORS 头，因此别的页面发不出这个请求。
+        if (request.headers['x-editor-command'] !== 'shutdown') {
+          sendErrors(403, undefined, ['缺少 x-editor-command: shutdown 请求头']);
+          return;
+        }
+        if (shuttingDown) {
+          sendJson(202, { ok: true, message: '已经在关闭中' });
+          return;
+        }
+        shuttingDown = true;
+        sendJson(202, { ok: true, message: '正在关闭编辑器' });
+        // 留一拍让 202 写完再收尾，避免响应被 close 截断。
+        setTimeout(() => server.emit('shutdown-requested'), 50);
+        return;
+      }
 
       if (url.pathname === '/api/project') {
         const requested = url.searchParams.get('path');
@@ -1406,6 +1693,30 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
           return;
         }
         handleAssetBrowse(assetRoots, realRoots, url.searchParams.get('dir'), responder);
+        return;
+      }
+
+      // 交互式时间轴原型端点（docs/prototypes/timeline-calibration.html）。
+      if (url.pathname === '/api/timeline/data') {
+        if (request.method !== 'GET') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET`]);
+          return;
+        }
+        handleTimelineData(
+          absoluteRoot, url.searchParams.get('project'), assetRoots, realRoots, responder,
+        );
+        return;
+      }
+
+      if (url.pathname === '/api/timeline/video') {
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET / HEAD`]);
+          return;
+        }
+        handleTimelineVideo(
+          absoluteRoot, url.searchParams.get('project'), assetRoots, realRoots,
+          request, response, sendErrors,
+        );
         return;
       }
 
@@ -1501,6 +1812,13 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
 
       serveStatic(absoluteRoot, url.pathname, response, isInside);
     } catch (error) {
+      console.error(`请求处理异常：${request.method} ${request.url}：${error?.stack ?? error}`);
+      // 响应头一旦发出（例如 Range 视频流已被浏览器 seek 打断），就不能再写错误响应，
+      // 否则 ERR_HTTP_HEADERS_SENT 会把整个服务进程打崩。此时直接断开连接即可。
+      if (response.headersSent || response.writableEnded || response.destroyed) {
+        response.destroy();
+        return;
+      }
       sendErrors(500, undefined, [`服务内部错误：${error.message}`]);
     }
   });
@@ -1511,6 +1829,52 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots } = {}) {
    * 把组放回运行态，让它按既有路径（看门狗发现父进程消失 / 渲染自然完成）收尾。
    */
   server.releasePausedRender = () => renderPause.releaseForCancel(renderRun);
+
+  /**
+   * 干净退出：释放暂停 → 按组终止在跑的 CLI → 关监听。
+   *
+   * 三条顺序约束，任一条漏掉都会留下僵尸进程或挂死：
+   * 1) 暂停中的渲染组停在 `T` 状态，`SIGTERM` 只会挂在队列里，必须先 `SIGCONT` 才有机会优雅收尾；
+   * 2) 渲染与预览都以 `detached` 启动（自建进程组），必须按 `-pgid` 打，才能连 FFmpeg 一起收走；
+   * 3) 页面每 1 s 轮询一次且走 keep-alive，`close()` 不会自己返回，关完监听还得兜底强断。
+   *
+   * 这里不调用 `process.exit`：本模块被测试直接引入，退出码属于调用方（CLI 入口、启动器）。
+   * @returns {Promise<Array<{kind:'render'|'preview', pgid:number, forced:boolean}>>} 被终止的进程组
+   */
+  server.shutdown = async ({ termWaitMs = 3000, killWaitMs = 2000 } = {}) => {
+    shuttingDown = true;
+    const stopped = [];
+
+    const stopGroup = async (pgid, kind) => {
+      if (!Number.isInteger(pgid) || pgid <= 0) return;
+      if (signalGroup(pgid, 'SIGTERM').alreadyGone === true) return;
+      let cleared = await waitGroupGone(pgid, termWaitMs);
+      if (cleared === null) {
+        signalGroup(pgid, 'SIGKILL');
+        cleared = await waitGroupGone(pgid, killWaitMs);
+      }
+      stopped.push({ kind, pgid, forced: cleared === null });
+    };
+
+    if (renderRun !== null && renderRun.settled !== true) {
+      // 幂等：未暂停时是空操作；暂停中会先 SIGCONT 把组放回运行态。
+      await Promise.resolve(renderPause.releaseForCancel(renderRun)).catch(() => {});
+      await stopGroup(renderRun.pgid, 'render');
+    }
+    if (previewTask !== null && previewTask.status === 'running') {
+      await stopGroup(previewTask.pgid, 'preview');
+    }
+
+    await new Promise((resolve) => {
+      server.close(resolve);
+      server.closeIdleConnections?.();
+      // 轮询中的连接不算 idle，close 会一直等；1 s 后强制断开，退出不被页面拖住。
+      const force = setTimeout(() => server.closeAllConnections?.(), 1000);
+      force.unref?.();
+    });
+
+    return stopped;
+  };
 
   return server;
 }
@@ -1537,6 +1901,8 @@ export async function startEditorServer({
     port: actualPort,
     host,
     url: `http://${host}:${actualPort}`,
+    /** 干净收尾（终止在跑的 CLI + 关监听），供启动器与退出按钮复用。 */
+    shutdown: (options) => server.shutdown(options),
     close: () => new Promise((resolve) => {
       // 先释放暂停（幂等，未暂停时是空操作），再关监听；两层都不会因对账/信号失败阻断关闭。
       Promise.resolve()
@@ -1576,7 +1942,21 @@ if (invokedDirectly) {
       root, allowRoots, port, host: valueOf('--host') ?? '127.0.0.1',
     });
     console.log(`编辑器已启动：${handle.url}/（文档根 ${root}）`);
-    console.log('按 Ctrl+C 停止。');
+    handle.server.on('shutdown-requested', async () => {
+      console.log('收到退出请求，正在关闭…');
+      try {
+        const stopped = await handle.server.shutdown();
+        for (const item of stopped) {
+          const label = item.kind === 'render' ? '渲染' : '预览';
+          console.log(`已终止${label}进程组 ${item.pgid}${item.forced ? '（强制）' : ''}`);
+        }
+      } catch (error) {
+        console.error(`关闭时出错：${error.message}`);
+      } finally {
+        process.exit(0);
+      }
+    });
+    console.log('按 Ctrl+C 停止，或在页面右上角点「退出」。');
   } catch (error) {
     console.error(`启动失败：${error.message}`);
     process.exit(1);

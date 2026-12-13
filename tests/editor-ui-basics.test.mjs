@@ -15,6 +15,7 @@ import { loadSchema, validateProject } from '../cli/project.mjs';
 import { REPO_ROOT } from '../editor/serve.mjs';
 import { readValidProject } from './helpers/cli.mjs';
 import { chrome, evaluate, waitFor, withEditorPage } from './helpers/editor-page.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 test(
   '编辑器页面载入示例配置：无 console 报错、预览有像素、预设与组件正确渲染',
@@ -27,24 +28,22 @@ test(
         projectMeta: document.getElementById('project-meta').textContent,
         summary: document.getElementById('validation-summary').textContent,
         components: [...document.querySelectorAll('#component-list li')].map((li) => li.textContent),
-        targets: [...document.querySelectorAll('#target-presets li')].map((li) => li.textContent),
-        sourcePreset: document.getElementById('source-preset').value,
+        canvasPreset: document.getElementById('canvas-preset').textContent,
         canvasWidth: document.getElementById('preview').width,
         canvasCssWidth: getComputedStyle(document.getElementById('preview')).width,
       }))()`);
 
       assert.equal(snapshot.consoleErrors, '0');
       assert.ok(snapshot.renderedPixels > 10000, `预览非透明像素过少：${snapshot.renderedPixels}`);
-      assert.match(snapshot.projectMeta, /已载入 project\.json：5 个组件/);
-      assert.match(snapshot.summary, /全部目标预设通过联合校验/);
-      assert.equal(snapshot.components.length, 5);
-      assert.equal(snapshot.targets.length, 2);
-      assert.match(snapshot.targets.join(' '), /抖音竖屏/);
-      assert.match(snapshot.targets.join(' '), /B 站横屏/);
-      assert.equal(snapshot.sourcePreset, 'douyin-portrait');
+      assert.match(snapshot.projectMeta, /已载入 project\.json：4 个组件/);
+      assert.match(snapshot.summary, /画布预设通过联合校验/);
+      assert.equal(snapshot.components.length, 4);
+      // ADR 0019：一个工程一个画布预设，顶栏只读展示的就是编辑画布用的那个。
+      assert.match(snapshot.canvasPreset, /B 站横屏/);
+      assert.match(snapshot.canvasPreset, /bilibili-landscape/);
       // 画布内部坐标是预设像素；CSS 尺寸只是等比缩放后的显示尺寸。
-      assert.equal(snapshot.canvasWidth, 1080);
-      assert.notEqual(snapshot.canvasCssWidth, '1080px');
+      assert.equal(snapshot.canvasWidth, 1920);
+      assert.notEqual(snapshot.canvasCssWidth, '1920px');
 
       const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);
       const shotPath = path.join(tmpdir(), 'hud-editor-initial.png');
@@ -55,37 +54,31 @@ test(
 );
 
 test(
-  '切换编辑预设：画布变为横屏，组件跨格数保持不变',
+  '画布预设只读：页面没有任何切换画布的入口，画幅完全由工程决定',
   { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false },
   async (t) => {
     await withEditorPage(t, async ({ cdp, sessionId }) => {
-      await evaluate(cdp, sessionId, `(() => {
-        const select = document.getElementById('source-preset');
-        select.value = 'bilibili-landscape';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      })()`);
+      const snapshot = await evaluate(cdp, sessionId, `(() => ({
+        hasSourceSelect: !!document.getElementById('source-preset'),
+        hasTargetList: !!document.getElementById('target-presets'),
+        hasRenderSelect: !!document.getElementById('render-preset'),
+        canvasPreset: document.getElementById('canvas-preset').textContent,
+        renderPresetName: document.getElementById('render-preset-name').textContent,
+        canvasWidth: document.getElementById('preview').width,
+        canvasHeight: document.getElementById('preview').height,
+        consoleErrors: document.body.dataset.consoleErrors,
+      }))()`);
 
-      const snapshot = await waitFor(
-        cdp,
-        sessionId,
-        `(() => ({
-          canvasWidth: document.getElementById('preview').width,
-          canvasHeight: document.getElementById('preview').height,
-          readout: document.getElementById('readout').textContent,
-          metrics: [...document.querySelectorAll('#component-list li')]
-            .find((li) => li.textContent.includes('指标卡'))?.textContent ?? '',
-          consoleErrors: document.body.dataset.consoleErrors,
-        }))()`,
-        (value) => value?.canvasWidth === 1920,
-        '切换到横屏画布',
-      );
+      // ADR 0019：换画幅是换工程文件，界面上不能有第二处画幅答案。
+      assert.equal(snapshot.hasSourceSelect, false);
+      assert.equal(snapshot.hasTargetList, false);
+      assert.equal(snapshot.hasRenderSelect, false);
 
+      // 顶栏与渲染面板展示的是同一个值，且就是画布实际尺寸的来源。
+      assert.equal(snapshot.canvasPreset, snapshot.renderPresetName);
+      assert.match(snapshot.canvasPreset, /bilibili-landscape/);
+      assert.equal(snapshot.canvasWidth, 1920);
       assert.equal(snapshot.canvasHeight, 1080);
-      assert.match(snapshot.readout, /B 站横屏 1920 × 1080/);
-      assert.match(snapshot.metrics, /bottom-left/);
-      assert.match(snapshot.metrics, /col 2 \/ row 6/);
-      assert.match(snapshot.metrics, /6 × 8 格/);
       assert.equal(snapshot.consoleErrors, '0');
     });
   },
@@ -147,7 +140,7 @@ test(
     mkdirSync(outDir, { recursive: true });
     const target = path.join(outDir, `editor-e2e-${process.pid}.json`);
     writeFileSync(target, readFileSync(path.join(REPO_ROOT, 'tests/fixtures/project.valid.json'), 'utf8'));
-    t.after(() => rmSync(target, { force: true }));
+    t.after(() => removeQuietly(t, target));
     const relative = path.relative(REPO_ROOT, target);
 
     await withEditorPage(t, async ({ cdp, sessionId }) => {
@@ -189,7 +182,7 @@ test(
         '保存成功',
       );
 
-      assert.match(snapshot.summary, /全部目标预设联合校验通过/);
+      assert.match(snapshot.summary, /画布预设联合校验通过/);
       assert.equal(snapshot.consoleErrors, '0');
     });
 

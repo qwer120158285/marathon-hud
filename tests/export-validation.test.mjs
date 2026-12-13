@@ -218,15 +218,17 @@ test('校验顺序：联合校验失败时停在 [joint]，不进入 [ffprobe]',
     readFileSync(path.join(REPO_ROOT, 'tests/fixtures/project.landscape-overflow.json'), 'utf8'),
   );
   const file = projectWithVideo(
-    makeVideo({ key: 'portrait', width: 1080, height: 1920 }),
+    makeVideo({ key: 'landscape', width: 1920, height: 1080 }),
     (project) => {
+      // 溢出发生在横屏画布上（fixture 名字即此意），所以工程的画布预设必须是横屏。
+      project.preset = 'bilibili-landscape';
       project.layout = overflow.layout;
     },
   );
 
   const { code, stdout, stderr } = runCli([
     '--project', file,
-    '--preset', 'douyin-portrait',
+    '--preset', 'bilibili-landscape',
     '--dry-run',
   ]);
 

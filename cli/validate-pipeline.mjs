@@ -19,9 +19,9 @@ import {
   verifyFontResources,
 } from './adapter.mjs';
 import { validateProject } from './project.mjs';
-import { ProbeError, compareVideoSpec, probeVideo } from './ffprobe.mjs';
+import { ProbeError, compareVideoSpec, probeVideo, videoSpecWarnings } from './ffprobe.mjs';
 import { jointValidate } from '../shared/layout.js';
-import { resolvePreset } from '../shared/presets.js';
+import { projectPreset, resolvePreset } from '../shared/presets.js';
 
 /** 导出前校验的固定顺序（SPEC-v1 第 4 节第 1–6 步）。 */
 export const EXPORT_STAGE_ORDER = Object.freeze([
@@ -150,19 +150,19 @@ export async function runExportValidation({
     ]);
   }
 
-  // 2. 本次出片预设：多目标预设必须用 --preset 选定。
+  // 2. 本次出片预设：工程唯一的画布预设（ADR 0019），--preset 只作一致性断言。
   const presetIds = planPresets({
-    targetPresets: project.targetPresets,
+    targetPresets: [projectPreset(project)],
     presetId,
     mode: 'render',
   });
   const preset = resolvePreset(presetIds[0]);
 
-  // 3. 联合校验：同一份候选布局跑全部目标预设（重叠只提示，不在这里失败）。
-  const presets = project.targetPresets.map((id) => resolvePreset(id));
+  // 3. 联合校验：同一份候选布局跑该工程的画布预设（重叠只提示，不在这里失败）。
+  const presets = [preset];
   const joint = jointValidate({
     layout: project.layout,
-    targetPresets: project.targetPresets,
+    targetPresets: presetIds,
     presets,
   });
   if (!joint.ok) {
@@ -194,8 +194,11 @@ export async function runExportValidation({
     throw new StageError('ffprobe', issues);
   }
 
-  // 5b. 记录值新鲜度：只提示不阻断（素材替换合法，实测时长才是出片依据）。
+  // 5b. 不阻断但有信息量的规格事实：帧率重采样、记录值新鲜度。
+  //     素材替换与帧率重采样都是合法操作，实测值才是出片依据，所以只提示。
   const warnings = [];
+  const targetFps = Number.isFinite(project.output?.fps) ? project.output.fps : 30;
+  warnings.push(...videoSpecWarnings(video, targetFps));
   const staleDuration = staleProbedDuration(project, video, videoPath);
   if (staleDuration !== null) warnings.push(staleDuration);
 

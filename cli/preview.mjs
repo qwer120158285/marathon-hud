@@ -112,6 +112,24 @@ export function runPreviewFrame({
 }
 
 /**
+ * 删除一个临时文件，失败只回传原因。
+ *
+ * 临时文件的删除**不是**产物正确性的一部分：预览图与 manifest 都已落盘，
+ * 删不掉一个中间文件不该让整轮预览判失败。所以这里吞掉异常、把原因交给调用方提示。
+ *
+ * @param {string} target
+ * @returns {string | null} 失败原因；成功为 null
+ */
+function discardQuietly(target) {
+  try {
+    rmSync(target, { force: true });
+    return null;
+  } catch (error) {
+    return error.message;
+  }
+}
+
+/**
  * 渲染全部指定帧并写 manifest。
  *
  * 每帧都调用同一个共享核心的 `renderFrame(frame)`：时间轴映射、插值、有效区间、
@@ -123,46 +141,61 @@ export function runPreviewFrame({
  *   fps: number, width: number, height: number,
  *   frames: number[], dir: string,
  *   onFrame?: (frame: number, done: number, total: number) => void,
+ *   onWarning?: (message: string) => void,
  *   ffmpegPath?: string, spawnImpl?: typeof spawn,
  * }} options
  * @returns {Promise<{frameIndex: number, timeSec: number, path: string}[]>}
  */
 export async function renderPreviewFrames({
-  renderer, videoPath, fps, width, height, frames, dir, onFrame,
+  renderer, videoPath, fps, width, height, frames, dir, onFrame, onWarning,
   ffmpegPath, spawnImpl,
 }) {
   mkdirSync(dir, { recursive: true });
 
+  // 帧是串行处理的（每帧 await 到 FFmpeg 退出才进下一帧），所以复用**同一个**临时文件。
+  // 逐帧新建 / 删除 HUD PNG 会把删除次数放大到帧数：30 张预览 = 30 次 unlink，
+  // 遇到按轮次累计删除量设阈值的环境（例如批量删除保护）会直接打断正常流程，
+  // 表现为预览跑到一半退出码 3。一个文件只删一次，与帧数无关。
+  const hudPath = path.join(dir, `.hud-${process.pid}.png`);
+
   const entries = [];
-  for (const [index, frame] of frames.entries()) {
-    const hudPath = path.join(dir, `.hud-${frame}-${process.pid}.png`);
-    const pngPath = path.join(dir, previewFrameFileName(frame));
+  try {
+    for (const [index, frame] of frames.entries()) {
+      const pngPath = path.join(dir, previewFrameFileName(frame));
 
-    // HUD 画布编码成 PNG 再交给 FFmpeg；透明区域保留，区间外帧不改变源画面。
-    writeFileSync(hudPath, encodePng(renderer.renderFrame(frame).canvas));
+      // HUD 画布编码成 PNG 再交给 FFmpeg；透明区域保留，区间外帧不改变源画面。
+      writeFileSync(hudPath, encodePng(renderer.renderFrame(frame).canvas));
 
-    try {
-      await runPreviewFrame({
-        inputPath: videoPath,
-        hudPath,
-        outputPath: pngPath,
-        fps,
-        frame,
-        width,
-        height,
-        ffmpegPath,
-        spawnImpl,
-      });
-    } catch (error) {
-      // 失败只清理本次未完成的 PNG，不碰上一次正式成片（预览根本不写正式目录）。
-      rmSync(pngPath, { force: true });
-      throw error;
-    } finally {
-      rmSync(hudPath, { force: true });
+      try {
+        await runPreviewFrame({
+          inputPath: videoPath,
+          hudPath,
+          outputPath: pngPath,
+          fps,
+          frame,
+          width,
+          height,
+          ffmpegPath,
+          spawnImpl,
+        });
+      } catch (error) {
+        // 失败只清理本次未完成的 PNG，不碰上一次正式成片（预览根本不写正式目录）。
+        // 清理失败只提示：原始错误才是要报的那一条。
+        const cleanupError = discardQuietly(pngPath);
+        if (cleanupError !== null) {
+          onWarning?.(`第 ${frame} 帧的半成品未能清理（${cleanupError}）：${pngPath}`);
+        }
+        throw error;
+      }
+
+      entries.push({ frameIndex: frame, timeSec: frame / fps, path: pngPath });
+      onFrame?.(frame, index + 1, frames.length);
     }
-
-    entries.push({ frameIndex: frame, timeSec: frame / fps, path: pngPath });
-    onFrame?.(frame, index + 1, frames.length);
+  } finally {
+    const cleanupError = discardQuietly(hudPath);
+    if (cleanupError !== null) {
+      onWarning?.(`临时 HUD 文件未能清理（${cleanupError}）：${hudPath}`);
+    }
   }
 
   return entries;

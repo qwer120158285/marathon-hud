@@ -495,7 +495,7 @@ test('子组件默认关闭：没写 subcomponents 时功率、海拔、Lap 刻�
 // 落笔的只有会变的东西（已完成段、箭头、进度条填充、指标数值）。
 test('四类组件同帧：静态文字一次也不重写，每帧只有变化部分落笔', () => {
   const layer = prepare(sample.layout.components);
-  assert.deepEqual(layer.plan.map((item) => item.componentId), ['route', 'progress', 'metrics'], 'weather 未实现应跳过');
+  assert.deepEqual(layer.plan.map((item) => item.componentId), ['route', 'progress', 'weather', 'metrics']);
 
   const recorder = recordingContext();
   drawFrame(recorder, { preset: PRESET, metrics: fullMetrics, static: layer });
@@ -509,11 +509,17 @@ test('四类组件同帧：静态文字一次也不重写，每帧只有变化�
   assert.equal(recorder.calls.stroke, 1, '只有路线高亮段描一次（完整路线在静态层）');
   assert.equal(recorder.calls.fill, 2, '箭头 + 进度条填充各一次');
 
-  // 每帧落笔的字符只有数值：数字、冒号、小数点。
+  // 每帧落笔的字符只有会变的东西：数值、时间分隔符（冒号 / 小数点）、
+  // 以及天气卡日期行里的连字符（ADR 0017：日期、时钟、已用时间都是逐帧推进的）。
   for (const call of recorder.calls.fillText) {
-    assert.match(call.text, /^[0-9:.]$/, `drawFrame 画出了非数值字符：${call.text}`);
+    assert.match(call.text, /^[0-9:.-]$/, `drawFrame 画出了非数值字符：${call.text}`);
   }
-  assert.equal(recorder.calls.fillText.map((call) => call.text).join(''), '3.215:32152184');
+  // 拼接结果按组件顺序落笔：进度段「3.21」+ 天气段「2026-11-15 / 19:12:34 / 00:12:34」
+  // + 指标段「5:32152184」。天气卡三行时间都在这里，正说明它们不是静态层。
+  assert.equal(
+    recorder.calls.fillText.map((call) => call.text).join(''),
+    '3.212026-11-1519:12:3400:12:345:32152184',
+  );
 });
 
 test('关键区域覆盖路线与进度组件：组件矩形外扩 8 px 都在列表里', () => {
@@ -525,7 +531,7 @@ test('关键区域覆盖路线与进度组件：组件矩形外扩 8 px 都在�
     activity: sample.activity,
   });
   const rects = regions.filter((region) => region.kind === 'component');
-  assert.equal(rects.length, 3, '路线、进度、指标三块');
+  assert.equal(rects.length, 4, '路线、进度、天气、指标四块');
 
   for (const id of ['route', 'progress']) {
     const rect = resolveComponentRect(componentById(id), PRESET);

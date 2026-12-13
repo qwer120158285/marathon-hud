@@ -18,6 +18,7 @@ import path from 'node:path';
 import { REPO_ROOT } from '../editor/serve.mjs';
 import { makeVideo } from './helpers/video.mjs';
 import { groupAlive, renderRoot, waitFor } from './helpers/render-task.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 const CLI_PATH = path.join(REPO_ROOT, 'cli/render.mjs');
 
@@ -105,7 +106,7 @@ test('父进程退出后看门狗整组终止：CLI 与其 FFmpeg 在 5 s 内消
   writeFileSync(outPath, SENTINEL);
 
   const work = mkdtempSync(path.join(tmpdir(), 'marathon-hud-watchdog-'));
-  t.after(() => rmSync(work, { recursive: true, force: true }));
+  t.after(() => removeQuietly(t, work));
   const parentPath = path.join(work, 'parent.mjs');
   const pidFile = path.join(work, 'child.json');
   writeFileSync(parentPath, PARENT_SCRIPT);

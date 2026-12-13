@@ -14,6 +14,7 @@ import path from 'node:path';
 import { REPO_ROOT } from '../editor/serve.mjs';
 import { readValidProject } from './helpers/cli.mjs';
 import { chrome, evaluate, waitFor, withEditorPage } from './helpers/editor-page.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 test(
   '渲染面板：淡入淡出开关与毫秒写入 project.json，越界值被界面拦下',
@@ -25,7 +26,7 @@ test(
     const project = readValidProject();
     delete project.fade;
     writeFileSync(target, JSON.stringify(project, null, 2));
-    t.after(() => rmSync(target, { force: true }));
+    t.after(() => removeQuietly(t, target));
     const relative = path.relative(REPO_ROOT, target);
 
     await withEditorPage(t, async ({ cdp, sessionId }) => {

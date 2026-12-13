@@ -105,6 +105,16 @@ test('POST /api/preview 默认 7 张：202 → 成功 → 每张图可读', { ti
     assert.equal(task.images.length, 7);
     assert.deepEqual(task.images.map((image) => image.frameIndex), [0, 5, 10, 15, 20, 25, 29]);
     assert.match(task.report, /预览完成/);
+    // 预览活动流（ADR-0013）：开始、阶段切换、逐张完成与终态都随时间线保存。
+    assert.ok(Array.isArray(task.events));
+    assert.equal(task.events[0].kind, 'start');
+    assert.deepEqual(
+      task.events.filter((event) => event.kind === 'stage').map((event) => event.stage),
+      ['preparing', 'rendering', 'finalizing'],
+    );
+    assert.equal(task.events.filter((event) => event.kind === 'frame').length, 7);
+    assert.equal(task.events.at(-1).kind, 'success');
+    for (const event of task.events) assert.match(event.at, /^\d{4}-\d{2}-\d{2}T/);
     // manifest 事实：帧号与视频时间点一一对应。
     assert.equal(task.manifest.totalFrames, 30);
     for (const image of task.images) assert.equal(image.timeSec, image.frameIndex / 30);
@@ -246,5 +256,39 @@ test('预览失败不影响上一次正式渲染的报告与成片', { timeout: 
     assert.equal(after.task.report, reportBefore);
     assert.equal(after.task.out, outBefore);
     assert.ok(readFileSync(outBefore).length > 0, '正式成片不应被预览失败影响');
+  });
+});
+
+test('预览运行中：逐张出图与活动流同源，进度不伪造百分比', { timeout: 180000 }, async (t) => {
+  const video = makeVideo({
+    key: 'preview-task-streaming', width: 1080, height: 1920, seconds: 1, fps: 30, color: '0x8A2BE2',
+  });
+  const root = renderRoot(t, { video });
+  await withServer(t, { root }, async (server) => {
+    const started = await postPreview(server, {
+      project: 'project.json', preset: 'douyin-portrait', frames: 7,
+    });
+    assert.equal(started.status, 202);
+
+    // 轮询到至少出现第一张图时，活动流里应已有对应的 frame 事件。
+    const deadline = Date.now() + 120000;
+    let mid;
+    while (Date.now() < deadline) {
+      mid = (await getPreview(server)).body.task;
+      if ((mid?.images?.length ?? 0) > 0) break;
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+    }
+    assert.ok((mid?.images?.length ?? 0) > 0, '运行中迟迟没有出现第一张预览图');
+    assert.equal(mid.status, 'running');
+    const frameEvents = mid.events.filter((event) => event.kind === 'frame');
+    assert.equal(frameEvents.length, mid.images.length, '每张图都对应一条活动流事件');
+    assert.equal(frameEvents[0].frameIndex, mid.images[0].frameIndex);
+    // 预览的 progress 永远不伪造渲染百分比：抽帧阶段不靠 stage 编造进度。
+    assert.ok(mid.progress.percent === null || mid.progress.percent === 100 || mid.progress.percent === 0);
+
+    const { task } = await waitPreviewTerminal(server);
+    assert.equal(task.status, 'success');
+    assert.equal(task.images.length, 7);
+    assert.equal(task.events.filter((event) => event.kind === 'frame').length, 7);
   });
 });

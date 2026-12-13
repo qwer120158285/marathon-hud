@@ -6,9 +6,11 @@
   "description": "把运动记录渲染成带透明通道的 HUD 帧、再与源视频合成成片的离线工具链",
   "scripts": {
     "test": "node --test",
+    "test:serial": "node scripts/run-tests-serial.mjs",
     "cli": "node cli/render.mjs",
     "weather": "node cli/weather.mjs",
     "editor": "node editor/serve.mjs",
+    "app": "node scripts/build-app.mjs",
     "assets:prepare": "node scripts/prepare-assets.mjs",
     "golden:generate": "node tests/golden-generate.mjs",
     "golden:browser": "node tests/golden-browser.mjs",

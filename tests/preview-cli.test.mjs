@@ -298,3 +298,40 @@ test('--preview 与 --out 互斥；--preview-frames 不能脱离 --preview 使�
   assert.equal(orphan.code, 2);
   assert.match(orphan.stderr, /只能与 --preview 一起使用/);
 });
+
+test('预览 --progress：逐张发 preview-frame 事件，不发 progress，最后独立报告', { timeout: 180000 }, async () => {
+  const video = makeVideo({
+    key: 'preview-cli-progress', width: 1080, height: 1920, seconds: 1, fps: 30, color: '0x2288CC',
+  });
+  const projectPath = projectWithVideo(video, (project) => {
+    project.targetPresets = ['douyin-portrait'];
+  });
+
+  const result = await runCliAsync([
+    '--project', projectPath,
+    '--preset', 'douyin-portrait',
+    '--preview', '--preview-frames', '3',
+    '--preview-dir', './out/preview-progress',
+    '--progress',
+  ]);
+  assert.equal(result.code, 0, result.stderr);
+
+  const events = result.stdout.split('\n').filter((line) => line !== '').map((line) => JSON.parse(line));
+  for (const event of events) assert.equal(event.version, 1);
+
+  assert.deepEqual(
+    events.filter((event) => event.type === 'stage').map((event) => event.stage),
+    ['preparing', 'rendering', 'finalizing'],
+  );
+  const frames = events.filter((event) => event.type === 'preview-frame');
+  assert.equal(frames.length, 3, '一帧一张图，各发一条 preview-frame');
+  assert.deepEqual(frames.map((event) => event.frameIndex), [0, 15, 29]);
+  frames.forEach((event, index) => {
+    assert.equal(event.index, index + 1);
+    assert.equal(event.total, 3);
+    assert.equal(event.timeSec, event.frameIndex / 30);
+  });
+  assert.equal(events.filter((event) => event.type === 'progress').length, 0, '预览不得发视频帧 progress');
+  assert.equal(events.at(-1).type, 'report');
+  assert.match(events.at(-1).text, /预览完成/);
+});

@@ -20,6 +20,7 @@ import { readTcx } from '../data/tcx.mjs';
 import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
 import { chrome, evaluate, waitFor, withEditorPage } from './helpers/editor-page.mjs';
 import { makeVideo } from './helpers/video.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url));
 const VALID_PROJECT = readFileSync(path.join(FIXTURES, 'project.valid.json'), 'utf8');
@@ -38,8 +39,8 @@ function probeFixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'hud-probe-root-'));
   const outside = mkdtempSync(path.join(tmpdir(), 'hud-probe-out-'));
   t.after(() => {
-    rmSync(root, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
+    removeQuietly(t, root);
+    removeQuietly(t, outside);
   });
 
   const projectFile = path.join(root, 'project.json');
@@ -62,11 +63,16 @@ function probeFixture(t) {
   // 扩展名是视频但并非可解析的视频：探测失败用例。
   writeFileSync(path.join(root, 'clips', 'broken.mp4'), 'not a video');
 
-  return { root, outside, projectFile, insideVideo, outsideVideo, expectedSpec: probeVideo(insideVideo) };
+  // 两套期望值：`probed` 只含写回工程的六个记录值，`fullSpec` 是 ffprobe 的完整结果
+  // （多出 codecName / pixFmt / bitDepth / frameRate，ADR 0020 之后随响应返回但不落盘）。
+  const fullSpec = probeVideo(insideVideo);
+  const { width, height, sar, dar, rotation, durationSec } = fullSpec;
+  const expectedSpec = { width, height, sar, dar, rotation, durationSec };
+  return { root, outside, projectFile, insideVideo, outsideVideo, expectedSpec, fullSpec };
 }
 
 test('探测成功：返回精确规格字段，规格来自现有 ffprobe 链，且不改动磁盘配置', async (t) => {
-  const { root, projectFile, insideVideo, expectedSpec } = probeFixture(t);
+  const { root, projectFile, insideVideo, expectedSpec, fullSpec } = probeFixture(t);
   await withServer(t, { root }, async (server) => {
     const response = await fetch(probeUrl(server, 'clips/run.mp4'));
     const body = await response.json();
@@ -83,7 +89,11 @@ test('探测成功：返回精确规格字段，规格来自现有 ffprobe 链�
     assert.equal(body.probed.height, 1920);
     assert.equal(body.probed.rotation, 0);
     assert.ok(body.probed.durationSec > 0);
-    assert.deepEqual(probeVideo(insideVideo), expectedSpec);
+    // 完整规格单独给界面用：编码、像素格式、色深、帧率都来自同一份 ffprobe 输出。
+    assert.deepEqual(body.spec, fullSpec);
+    assert.equal(body.spec.bitDepth, 8);
+    assert.equal(body.spec.pixFmt, 'yuv420p');
+    assert.deepEqual(probeVideo(insideVideo), fullSpec);
     assert.equal(readFileSync(projectFile, 'utf8'), VALID_PROJECT);
   });
 });
@@ -187,11 +197,15 @@ test(
   async (t) => {
     const dir = path.join(REPO_ROOT, 'out', `editor-probe-${process.pid}`);
     mkdirSync(dir, { recursive: true });
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    t.after(() => removeQuietly(t, dir));
 
     const clip = path.join(dir, 'clip.mp4');
     copyFileSync(makeVideo({ key: 'asset-probe-1080x1920', width: 1080, height: 1920, seconds: 1 }), clip);
-    const expectedSpec = probeVideo(clip);
+    // 写回工程的 probed 只含画幅 + 时长这六个记录值；完整规格（编码 / 色深 / 帧率）
+    // 只用于界面展示，不进 project.json（ADR 0020）。
+    const fullSpec = probeVideo(clip);
+    const { width, height, sar, dar, rotation, durationSec } = fullSpec;
+    const expectedSpec = { width, height, sar, dar, rotation, durationSec };
 
     const projectFile = path.join(dir, 'probe-project.json');
     const project = JSON.parse(VALID_PROJECT);
@@ -234,6 +248,10 @@ test(
       assert.match(success.spec, /SAR 1:1/);
       assert.match(success.spec, /DAR 9:16/);
       assert.match(success.spec, /旋转 0°/);
+      // 编码 / 色深 / 帧率在选素材这一步就展示出来（ADR 0020）。
+      assert.match(success.spec, /h264 yuv420p/);
+      assert.match(success.spec, /8 bit/);
+      assert.match(success.spec, /30 fps/);
       assert.match(success.summary, /已保存/);
       assert.equal(success.consoleErrors, '0');
 
@@ -284,7 +302,7 @@ test(
   async (t) => {
     const dir = path.join(REPO_ROOT, 'out', `editor-probe-tcx-${process.pid}`);
     mkdirSync(dir, { recursive: true });
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    t.after(() => removeQuietly(t, dir));
 
     const tcx = path.join(dir, 'run.tcx');
     copyFileSync(path.join(REPO_ROOT, 'activity_662602587.tcx'), tcx);

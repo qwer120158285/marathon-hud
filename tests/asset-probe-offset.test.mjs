@@ -22,6 +22,7 @@ import { readTcx } from '../data/tcx.mjs';
 import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
 import { chrome, evaluate, waitFor, withEditorPage } from './helpers/editor-page.mjs';
 import { makeVideo } from './helpers/video.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url));
 const VALID_PROJECT = readFileSync(path.join(FIXTURES, 'project.valid.json'), 'utf8');
@@ -47,7 +48,7 @@ const offsetVideoKey = (offsetMs, seconds) => `probe-offset-${offsetMs}-${second
 /** 授权根内的临时工程；TCX 复制进同一目录，路径全部落在授权根内。 */
 function projectRoot(t, { alignmentOffsetMs = 0, tcxPath = './activity.tcx' } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'hud-offset-root-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeQuietly(t, root));
 
   copyFileSync(SAMPLE_TCX, path.join(root, 'activity.tcx'));
 
@@ -212,7 +213,7 @@ test(
   async (t) => {
     const dir = path.join(REPO_ROOT, 'out', `editor-offset-${process.pid}`);
     mkdirSync(dir, { recursive: true });
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    t.after(() => removeQuietly(t, dir));
 
     const clip = path.join(dir, 'clip.mp4');
     copyFileSync(

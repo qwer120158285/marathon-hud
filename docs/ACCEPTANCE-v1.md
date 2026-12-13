@@ -343,8 +343,8 @@ npm test              # 全量回归（本文件其余条目在合并后统一�
 node --test tests/progress-channel.test.mjs tests/progress-cli.test.mjs \
   tests/render-task-progress.test.mjs tests/ffmpeg-progress.test.mjs \
   tests/ffmpeg-progress-stream.test.mjs tests/output-check.test.mjs
-# 组件：海拔剖面、双时间、路线配色、统一快照
-node --test tests/elevation-profile.test.mjs tests/time-component.test.mjs \
+# 组件：海拔剖面、卡上时间、路线配色、统一快照
+node --test tests/elevation-profile.test.mjs tests/time.test.mjs tests/weather.test.mjs \
   tests/route-colors.test.mjs tests/hud.test.mjs
 # 编码配置与基线实验矩阵
 node --test tests/encode-baseline.test.mjs tests/ffmpeg-args.test.mjs
@@ -385,9 +385,10 @@ npm run accept:golden
   3 点移动平均（首尾保留原值），每个点保留原始累计距离；已完成段亮绿、未完成段低对比，
   与距离条 / 标记取同一份 `metrics.distanceM` 同步。开启后面板放不下时报错提示增大 `rowSpan`。
   覆盖：`tests/elevation-profile.test.mjs`、`tests/hud.test.mjs`。
-- [x] **双时间组件**：独立 `time` 组件默认关闭，同时显示墙钟与已用时间（`HH:MM:SS`）；
-  墙钟按「活动起始 UTC + `tMs` → 工程时区」计算，跨午夜 / 时区 / 夏令时边界有纯函数断言，
-  不使用渲染机器时间；缺起始时间或 `tMs` 时整块不画。覆盖：`tests/time-component.test.mjs`。
+- [x] **天气卡上的时间**（ADR 0017）：卡面第一行是日期 + 时钟（`HH:MM:SS`），第三行是 `ELAPSED` 与
+  已用时间；日期与时钟按「活动起始 UTC + `tMs` → 工程时区」计算，跨午夜 / 时区 / 夏令时边界有纯函数断言，
+  不使用渲染机器时间；三行都进动态层，逐帧现算。缺起始时刻只丢日期与时钟，缺 `tMs` 只丢已用时间，
+  天气段照旧（逐行门控）。覆盖：`tests/time.test.mjs`、`tests/weather.test.mjs`。
 - [x] **路线配色**：已完成段 `#2ECC71`、未完成段 `rgba(255,255,255,0.42)`、方向箭头 `#FF4D4F`，
   横竖屏共用同一组主题常量；只改绘制常量，不动地图投影与路线几何。覆盖：`tests/route-colors.test.mjs`。
   未完成段由 #28 初定的 0.28 回调至 0.42：合并复核时 `npm run accept:video` 在亮背景素材上

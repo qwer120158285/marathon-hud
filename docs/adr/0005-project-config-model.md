@@ -1,8 +1,12 @@
 ---
-status: accepted
+status: superseded
+superseded-by: ADR 0019
 ---
 
 # 单一项目配置 project.json
+
+> **已被 ADR 0019 部分取代**：根级 `targetPresets[]` 与 `layout.sourcePresetId` 两个预设字段合为一个 `preset`。
+> 「一个工程只维护一份配置入口」这一结论仍然有效。
 
 一个项目只维护一份 `project.json` 作为配置入口，不再有互相独立的布局配置文件。编辑时所用预设与布局最终适配哪些预设是两个不同维度，用 `layout.sourcePresetId` 与根级 `targetPresets[]` 分开表达，避免共用一个字段造成语义冲突。
 

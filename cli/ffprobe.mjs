@@ -4,6 +4,12 @@
  * 工具绝不 scale / crop / pad：源视频规格与画布预设不一致就拒绝导出，
  * 并报出实际值与期望值。分辨率一致不等于画幅一致（1920×1080 与 1080×1920
  * 像素总数相同），所以 width / height / SAR / DAR 分别比较，并检查旋转元数据。
+ *
+ * 色深与帧率另算两类：
+ * - 色深是**硬拒绝**。出片编码固定 8 bit yuv420p，10 bit 源静默降到 8 bit 会出色带，
+ *   而这类损坏直到成片才看得见，返工成本极高，所以在导出前就拦住。
+ * - 帧率只是**提示**。重采样不改变时长，只是帧号与源不同；它不影响能否出片，
+ *   但会影响「第 N 帧对应源视频哪一帧」这类核对，所以要说出来而不是沉默。
  */
 import { existsSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -94,6 +100,13 @@ export function parseProbeJson(json) {
     throw new ProbeError('源视频没有可用的时长，无法换算出总帧数');
   }
 
+  const codecName = typeof stream.codec_name === 'string' ? stream.codec_name : null;
+  const pixFmt = typeof stream.pix_fmt === 'string' ? stream.pix_fmt : null;
+  // 帧率优先取 avg_frame_rate（VFR 时它是平均值，r_frame_rate 只是基频）。
+  const frameRateText = typeof stream.avg_frame_rate === 'string' && stream.avg_frame_rate !== '0/0'
+    ? stream.avg_frame_rate
+    : (typeof stream.r_frame_rate === 'string' ? stream.r_frame_rate : null);
+
   return {
     width,
     height,
@@ -101,6 +114,11 @@ export function parseProbeJson(json) {
     dar: stream.display_aspect_ratio ?? '0:1',
     rotation,
     durationSec,
+    codecName,
+    pixFmt,
+    bitDepth: bitDepthOf(pixFmt, stream.bits_per_raw_sample),
+    frameRateText,
+    frameRate: parseFrameRate(frameRateText ?? ''),
   };
 }
 
@@ -215,6 +233,61 @@ export function parseFrameRate(value) {
 /** 数值化后印进错误文本：整数不带小数点。 */
 function formatRate(value) {
   return Number.isInteger(value) ? String(value) : value.toFixed(3);
+}
+
+/**
+ * 像素格式 / `bits_per_raw_sample` → 每通道色深（bit）。
+ *
+ * `bits_per_raw_sample` 由编码器直接写出，最可信；缺失时退回从 `pix_fmt` 的名字推断：
+ * `yuv420p10le` / `p010le` / `gbrp16le` 这类带 `le` / `be` 后缀的名字里，后缀前的一两位
+ * 数字就是位深；`yuv420p` / `nv12` / `rgb24` 这些不含位深的命名按 8 bit 处理。
+ * 两者都拿不到时返回 null——未知不等于有问题，调用方不得据此拒绝。
+ *
+ * @param {unknown} pixFmt
+ * @param {unknown} bitsPerRawSample
+ * @returns {number | null}
+ */
+export function bitDepthOf(pixFmt, bitsPerRawSample) {
+  const declared = Number(bitsPerRawSample);
+  if (Number.isInteger(declared) && declared > 0) return declared;
+  if (typeof pixFmt !== 'string' || pixFmt.trim() === '') return null;
+
+  const suffixed = /(\d{1,2})(?:le|be)$/i.exec(pixFmt);
+  if (suffixed !== null) {
+    const depth = Number(suffixed[1]);
+    if (Number.isInteger(depth) && depth > 0) return depth;
+  }
+  return 8;
+}
+
+/** 成片编码的色深（`render.mjs` 固定 `-pix_fmt yuv420p`）。 */
+export const OUTPUT_BIT_DEPTH = 8;
+
+/**
+ * 不阻断出片、但必须说出来的规格事实。
+ *
+ * 目前只有帧率：源视频 29.97 / 59.94 这类非整数帧率会被重采样到工程的固定 fps，
+ * 时长不变、总帧数按成片 fps 重算。这不影响能否出片，但「第 500 帧是哪一帧」
+ * 与源视频不同，做逐帧核对时不能想当然。
+ *
+ * @param {{ frameRateText?: string|null, frameRate?: number|null }} actual
+ * @param {number} targetFps 成片帧率（工程 `output.fps`，默认 30）
+ * @returns {string[]}
+ */
+export function videoSpecWarnings(actual, targetFps = 30) {
+  const rate = parseFrameRate(actual.frameRateText ?? '') ?? (Number.isFinite(actual.frameRate) ? actual.frameRate : null);
+  if (rate === null || !Number.isFinite(targetFps)) return [];
+  if (Math.abs(rate - targetFps) <= 0.01) return [];
+
+  const exact = typeof actual.frameRateText === 'string' && actual.frameRateText.includes('/')
+    && !actual.frameRateText.endsWith('/1')
+    ? `（${actual.frameRateText}）`
+    : '';
+  return [
+    `源视频帧率 ${formatRate(rate)}${exact} ≠ 成片 ${formatRate(targetFps)} fps：`
+      + '出片时按帧率比均匀重采样，时长不变、总帧数按成片帧率重算，'
+      + '逐帧核对时源帧号与成片帧号不再一一对应',
+  ];
 }
 
 /**
@@ -363,6 +436,20 @@ export function compareVideoSpec(actual, preset) {
   const sar = parseRatio(actual.sar);
   if (sar !== null && Math.abs(sar - 1) > 0.001) {
     issues.push(`源视频 SAR ${actual.sar}，期望 1:1${presetNote}`);
+  }
+
+  // 色深必须能在成片编码里无损表示：出片固定 8 bit，10 / 12 / 16 bit 源会被静默降位深。
+  // 未知色深（老素材、探测不出）不据此拒绝——宁可放过，也不误杀能出的片。
+  const bitDepth = Number.isInteger(actual.bitDepth)
+    ? actual.bitDepth
+    : bitDepthOf(actual.pixFmt, actual.bitsPerRawSample);
+  if (bitDepth !== null && bitDepth > OUTPUT_BIT_DEPTH) {
+    const format = [actual.codecName, actual.pixFmt].filter((part) => typeof part === 'string' && part !== '');
+    const formatNote = format.length === 0 ? '' : `（${format.join(' ')}）`;
+    issues.push(
+      `源视频色深 ${bitDepth} bit${formatNote}，成片编码为 ${OUTPUT_BIT_DEPTH} bit yuv420p${presetNote}：`
+        + '降到 8 bit 会在天空、暗部这类渐变上留下色带，请先转成 8 bit 素材再出片',
+    );
   }
 
   // DAR 描述编码画面的显示比例；旋转 90° 时编码画面仍是横的。

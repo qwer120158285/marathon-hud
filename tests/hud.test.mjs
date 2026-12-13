@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createCanvas, registerFonts } from '../cli/adapter.mjs';
 import { drawFrame, measureTabularText, drawTabularText, prepareStatic } from '../shared/hud.js';
 import { jointValidate, resolveComponentRect } from '../shared/layout.js';
-import { BUILTIN_PRESET_IDS, resolvePreset } from '../shared/presets.js';
+import { BUILTIN_PRESET_IDS, projectPreset, resolvePreset } from '../shared/presets.js';
 
 await registerFonts();
 
@@ -107,17 +107,18 @@ test('配置关闭的组件不进入绘制计划：visible=false 时一行都不
 });
 
 // 本票实现 metrics / route / progress；weather 由 #10 负责，没有绘制条目时必须跳过。
-test('未实现的组件 id 直接跳过：四类组件里只画 route / progress / metrics', () => {
+test('未实现的组件 id 直接跳过：已删除的 time 组件不再有绘制分支', () => {
   const preset = resolvePreset('douyin-portrait');
   const { ctx } = createCanvas({ width: preset.width, height: preset.height });
   const layer = prepareStatic(ctx, {
     preset,
-    components: sample.layout.components,
+    // 故意塞一个已被删除的组件 id：DRAWERS 里没有它，应当整条跳过（ADR 0017）。
+    components: [...sample.layout.components, { id: 'time', visible: true }],
     metrics: metricsById('full'),
     activity: sample.activity,
   });
 
-  assert.deepEqual(layer.plan.map((item) => item.componentId), ['route', 'progress', 'metrics']);
+  assert.deepEqual(layer.plan.map((item) => item.componentId), ['route', 'progress', 'weather', 'metrics']);
 });
 
 // 验收项：矩形一律来自 shared/layout.js，绘制代码里没有硬编码坐标。
@@ -137,11 +138,11 @@ test('卡片几何来自布局解析：两个预设下都贴住组件矩形的�
   }
 });
 
-test('示意布局在两张目标预设上都通过联合校验', () => {
+test('示意布局在工程的画布预设上通过联合校验', () => {
   const { ok, errors } = jointValidate({
     layout: sample.layout,
-    targetPresets: sample.targetPresets,
-    presets: sample.targetPresets.map((id) => resolvePreset(id)),
+    targetPresets: [projectPreset(sample)],
+    presets: [resolvePreset(projectPreset(sample))],
   });
 
   assert.deepEqual(errors, []);

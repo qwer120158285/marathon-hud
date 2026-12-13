@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { loadSchema, validateProject } from '../cli/project.mjs';
 import { readTcx } from '../data/tcx.mjs';
 import { REPO_ROOT, startEditorServer } from '../editor/serve.mjs';
+import { removeQuietly } from './helpers/cleanup.mjs';
 
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url));
 const VALID_PROJECT = readFileSync(path.join(FIXTURES, 'project.valid.json'), 'utf8');
@@ -36,8 +37,8 @@ function tcxFixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'hud-probe-tcx-root-'));
   const outside = mkdtempSync(path.join(tmpdir(), 'hud-probe-tcx-out-'));
   t.after(() => {
-    rmSync(root, { recursive: true, force: true });
-    rmSync(outside, { recursive: true, force: true });
+    removeQuietly(t, root);
+    removeQuietly(t, outside);
   });
 
   const projectFile = path.join(root, 'project.json');

@@ -97,7 +97,8 @@ function roundCoordinate(value) {
  * @param {{ startTimeUtc: string, position: { lat: number, lon: number },
  *           timezone?: string, endpoint?: string }} options
  * @returns {{ latitude: number, longitude: number, date: string, timeLocal: string,
- *             query: { latitude: number, longitude: number, timeLocal: string }, url: string }}
+ *             timezone: string, query: { latitude: number, longitude: number, timeLocal: string },
+ *             url: string }}
  */
 export function buildWeatherQuery({
   startTimeUtc,
@@ -123,6 +124,7 @@ export function buildWeatherQuery({
     longitude,
     date,
     timeLocal,
+    timezone,
     query: { latitude, longitude, timeLocal },
     url,
   };
@@ -175,6 +177,9 @@ function pickHourlyValues(payload, timeLocal) {
  * `grid` 取响应顶层的经纬度：那是模式网格中心（ERA5 网格吸附后的坐标），
  * 与查询点不同；响应没给就留 null，不拿查询点冒充。
  *
+ * `timezone` 记录取数时用的工程时区（ADR 0017）：`hourly.time` 是按这个时区挑的整点，
+ * 使用者事后改了 `project.timezone` 时，编辑器据此提示「快照需重取」。
+ *
  * @param {{ query: ReturnType<typeof buildWeatherQuery>, payload: object, fetchedAt: string }} input
  */
 export function createWeatherSnapshot({ query, payload, fetchedAt }) {
@@ -189,6 +194,7 @@ export function createWeatherSnapshot({ query, payload, fetchedAt }) {
       ? null
       : { latitude: gridLatitude, longitude: gridLongitude },
     fetchedAt,
+    timezone: query.timezone,
     values: pickHourlyValues(payload, query.timeLocal),
   };
 }

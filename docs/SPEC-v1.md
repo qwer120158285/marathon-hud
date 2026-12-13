@@ -90,7 +90,7 @@ Q11 的 `layout.components[]` 与 Q14 的 `HudConfig.components` 布尔开关不
 ```json
 {
   "version": 1,
-  "targetPresets": ["douyin-portrait", "bilibili-landscape"],
+  "preset": "douyin-portrait",
   "gridVersion": 1,
   "layout": {
     "sourcePresetId": "douyin-portrait",
@@ -145,9 +145,9 @@ node cli/render.mjs --project <path/to/project.json> [options]
 | 参数 | 说明 |
 | --- | --- |
 | `--project <path>` | 必填，`project.json` 路径 |
-| `--preset <id>` | 本次出片预设，必须在 `targetPresets[]` 内；存在多个目标预设且不指定时报错 |
+| `--preset <id>` | 只作一致性断言：必须等于工程的唯一画布预设 `preset`，不一致即报错（ADR 0019 取代原「多目标预设必须指定其一」） |
 | `--at-frame <n>` | 打印第 n 帧（0 起）对应的运动时刻与该帧运动指标，用于核对数据源；不需要 `--preset` |
-| `--validate-only` | 只做联合预设校验并打印报告（含数据源解析统计），不加载媒体、不启动 FFmpeg |
+| `--validate-only` | 只做联合校验（对象是该工程的画布预设）并打印报告（含数据源解析统计），不加载媒体、不启动 FFmpeg |
 | `--dry-run` | 执行到导出前全量校验为止（含 ffprobe 尺寸比对），再真实跑完整帧循环、统计写入字节数；不启动 FFmpeg |
 | `--out <path>` | 覆盖 `output.path` |
 
@@ -156,12 +156,17 @@ node cli/render.mjs --project <path/to/project.json> [options]
 导出前校验顺序（ADR 0003 + Q15）：
 
 1. 按 Schema 校验 `project.json`，检查 `version` 与 `gridVersion`；`components[]` 的 `id` 不重复。
-2. **联合校验**：对 `targetPresets[]` 全部预设，用同一份候选布局与同一版本预设配置，检查格位有效、尺寸有效、锚点映射有效、组件完整矩形未越过安全区；重叠只作提示。
+2. **联合校验**：对工程的唯一画布预设 `preset`（ADR 0019），用候选布局与同一版本预设配置，检查格位有效、尺寸有效、锚点映射有效、组件完整矩形未越过安全区；重叠只作提示。
 3. 资源检查：字体文件存在、SHA-256 匹配、两端注册完成。
 4. `ffprobe` 读取 width / height / SAR / DAR / 旋转元数据，与画布预设比对，不一致拒绝并报告实际值 / 期望值。
    SAR / DAR 为「未标注」（ffprobe 的 `0:1`）时按 1:1 / 画面宽高处理，报告里写明这一点。
-5. `sourceVideo.probed.durationSec` 与实测时长相差 >1 s 时给一条不阻断的提示（记录值过期），
-   并给出重跑探测的命令；出片始终以实测时长为准。
+   **同一环节还判色深**（ADR 0020）：源视频色深 > 8 bit 时拒绝导出，并给出转码建议——
+   成片编码固定 8 bit `yuv420p`，而静默降位深留下的色带只有成片才看得见。色深未知时不拒绝。
+5. 两条不阻断的提示，都在 `warnings` 通道里输出（`render.mjs` 以「提示：」前缀打到 stderr）：
+   - `sourceVideo.probed.durationSec` 与实测时长相差 >1 s（记录值过期），并给出重跑探测的命令；
+     出片始终以实测时长为准。
+   - 源视频帧率 ≠ 工程 `output.fps`（默认 30）时提示重采样：按帧率比均匀取帧，时长不变、
+     总帧数按成片帧率重算，源帧号与成片帧号不再一一对应（ADR 0020）。
 6. 确认 HUD 帧尺寸等于画布预设。
 7. 启动 FFmpeg，进入帧循环。
 

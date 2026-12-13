@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>海拔剖面 · 子组件开关原型</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #070b12;
+  --panel: #0f1622;
+  --panel-2: #141d2b;
+  --line: #223049;
+  --text: #e7eef8;
+  --muted: #8fa1bb;
+  --accent: #6ec8ff;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --bad: #ff6b6b;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--bg); color: var(--text);
+}
+
+.topbar {
+  display: flex; align-items: center; gap: 16px;
+  padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+}
+.topbar h1 { margin: 0; font-size: 15px; font-weight: 600; }
+.topbar .sub { color: var(--muted); font-size: 12px; }
+.topbar .spacer { flex: 1; }
+
+.stage {
+  display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 20px;
+  padding: 20px; align-items: start;
+}
+
+.panel {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; padding: 12px;
+}
+.panel + .panel { margin-top: 16px; }
+.panel h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; letter-spacing: .02em; }
+.hint { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+
+.component-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.component-item {
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: #0e1520;
+}
+.component-item.selected { border-color: var(--warn); box-shadow: 0 0 0 1px rgba(240, 180, 41, .35); }
+.component-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.component-head strong { font-weight: 600; font-size: 13px; }
+.component-head code { color: var(--muted); font-size: 12px; }
+.component-meta { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
+.component-actions { display: flex; align-items: center; gap: 6px; }
+.component-actions button {
+  padding: 2px 8px; font-size: 12px; border-radius: 6px;
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--text); cursor: default;
+}
+.component-actions .toggle { margin-left: auto; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+
+.subcomponents {
+  margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.sub-row {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 4px 6px; border-radius: 6px;
+}
+.sub-row:hover { background: rgba(110, 200, 255, .05); }
+.sub-row input { margin: 2px 0 0; accent-color: var(--accent); }
+.sub-row .sub-main { min-width: 0; }
+.sub-row .sub-title { display: flex; align-items: center; gap: 6px; }
+.sub-row .sub-title code { color: var(--muted); font-size: 11px; }
+.sub-row .sub-note { color: var(--muted); font-size: 11px; }
+.sub-row.disabled .sub-main { opacity: .45; }
+.badge {
+  font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  border: 1px solid rgba(110, 200, 255, .4); background: rgba(110, 200, 255, .12); color: var(--accent);
+}
+.badge.warn { border-color: rgba(251, 191, 36, .45); background: rgba(251, 191, 36, .12); color: var(--warn); }
+.badge.bad { border-color: rgba(255, 107, 107, .45); background: rgba(255, 107, 107, .12); color: var(--bad); }
+
+.field { margin-top: 10px; }
+.field > span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.seg { display: flex; gap: 6px; flex-wrap: wrap; }
+.seg button {
+  padding: 5px 10px; font-size: 12px; border-radius: 7px; cursor: pointer;
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
+}
+.seg button[aria-pressed="true"] { border-color: var(--accent); background: rgba(110, 200, 255, .14); color: var(--accent); }
+
+.alert {
+  margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: 12px;
+  background: rgba(255, 107, 107, .08); border: 1px solid rgba(255, 107, 107, .4); color: #ffc9c9;
+}
+.alert.ok { background: rgba(74, 222, 128, .07); border-color: rgba(74, 222, 128, .35); color: #bbf7d0; }
+
+.preview-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+.preview-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.preview-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.preview-head .spacer { flex: 1; }
+
+.frame {
+  position: relative; border-radius: 10px; overflow: hidden;
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(120% 90% at 20% 10%, #1b2b3f 0%, #0b1220 55%, #070b12 100%);
+  padding: 28px 24px;
+  display: flex; justify-content: center;
+}
+.frame img { display: block; max-width: 100%; height: auto; filter: drop-shadow(0 8px 24px rgba(0,0,0,.45)); }
+.frame .grid-hint { position: absolute; inset: 0; pointer-events: none; opacity: .18; }
+
+.meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
+.meta div { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.meta dt { color: var(--muted); font-size: 11px; margin: 0 0 2px; }
+.meta dd { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+
+.legend { margin-top: 12px; color: var(--muted); font-size: 12px; }
+.legend b { color: var(--text); font-weight: 600; }
+
+.caption { color: var(--muted); font-size: 12px; margin: 14px 0 0; }
+ul.tight { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+ul.tight li { margin: 2px 0; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <h1>海拔剖面 · 子组件开关</h1>
+  <span class="sub">原型：开关落在「组件」面板里，勾上就撑高 —— 图片都是 <code>shared/hud.js</code> 真实渲染的帧</span>
+  <span class="spacer"></span>
+  <span class="sub">fixture：activity_yangzhou.tcx / activity_662602587.tcx</span>
+</div>
+
+<div class="stage">
+  <div>
+    <section class="panel">
+      <h2>组件</h2>
+      <p class="hint">选中组件后，它的子组件在这里开关。子组件清单从布局 schema 读，不写死在界面里。</p>
+      <ul class="component-list">
+        <li class="component-item">
+          <div class="component-head"><strong>路线</strong><code>route</code></div>
+          <div class="component-meta">top-left · col 2 / row 7 · 9 × 9 格 · zIndex 1</div>
+          <div class="component-actions">
+            <button type="button">上移</button><button type="button">下移</button>
+            <label class="toggle"><input type="checkbox" checked disabled> 显示</label>
+          </div>
+        </li>
+
+        <li class="component-item selected">
+          <div class="component-head"><strong>进度</strong><code>progress</code></div>
+          <div class="component-meta" id="progress-meta">top-right · col 4 / row 4 · 19 × 2 格 · zIndex 2</div>
+          <div class="component-actions">
+            <button type="button">上移</button><button type="button">下移</button>
+            <label class="toggle"><input type="checkbox" checked disabled> 显示</label>
+          </div>
+
+          <div class="subcomponents">
+            <label class="sub-row">
+              <input type="checkbox" id="sub-lap">
+              <div class="sub-main">
+                <div class="sub-title"><span>公里刻度</span><code>lapMarkers</code></div>
+                <div class="sub-note">按真实 Lap 落点画竖线，不按整公里补齐。不改变卡片高度。</div>
+              </div>
+            </label>
+
+            <label class="sub-row">
+              <input type="checkbox" id="sub-elev" checked>
+              <div class="sub-main">
+                <div class="sub-title"><span>海拔剖面</span><code>elevationProfile</code><span class="badge" id="elev-badge">+1 行</span></div>
+                <div class="sub-note">折线走静态层、当前点逐帧。横轴与距离条共用同一份累计距离比例。</div>
+              </div>
+            </label>
+          </div>
+        </li>
+
+        <li class="component-item">
+          <div class="component-head"><strong>指标卡</strong><code>metrics</code></div>
+          <div class="component-meta">top-left · col 2 / row 16 · 7 × 8 格 · zIndex 3</div>
+          <div class="component-actions">
+            <button type="button">上移</button><button type="button">下移</button>
+            <label class="toggle"><input type="checkbox" checked disabled> 显示</label>
+          </div>
+        </li>
+
+        <li class="component-item">
+          <div class="component-head"><strong>天气</strong><code>weather</code></div>
+          <div class="component-meta">bottom-left · col 2 / row 20 · 7 × 5 格 · zIndex 2</div>
+          <div class="component-actions">
+            <button type="button">上移</button><button type="button">下移</button>
+            <label class="toggle"><input type="checkbox" checked disabled> 显示</label>
+          </div>
+        </li>
+      </ul>
+    </section>
+
+    <section class="panel">
+      <h2>勾上之后发生什么</h2>
+      <p class="hint">三种兜底，选一种；下面的预览会跟着变。</p>
+      <div class="field">
+        <span>高度策略</span>
+        <div class="seg" id="seg-strategy">
+          <button type="button" data-strategy="grow" aria-pressed="true">自动撑到最小行数</button>
+          <button type="button" data-strategy="refuse" aria-pressed="false">拒绝并提示</button>
+        </div>
+      </div>
+      <div class="field">
+        <span>剖面高度</span>
+        <div class="seg" id="seg-height">
+          <button type="button" data-height="33" aria-pressed="true">与行高对齐 33 px</button>
+          <button type="button" data-height="56" aria-pressed="false">原设计 56 px</button>
+        </div>
+      </div>
+      <div class="alert" id="alert" hidden></div>
+    </section>
+  </div>
+
+  <div>
+    <section class="preview-panel">
+      <div class="preview-head">
+        <h2>预览</h2>
+        <span class="spacer"></span>
+        <div class="seg" id="seg-preset">
+          <button type="button" data-preset="portrait" aria-pressed="true">抖音竖屏</button>
+          <button type="button" data-preset="landscape" aria-pressed="false">B 站横屏</button>
+        </div>
+      </div>
+
+      <div class="frame">
+        <img id="shot" src="assets/elevation-portrait-row3.png" alt="进度卡渲染">
+      </div>
+
+      <dl class="meta">
+        <div><dt>卡片矩形</dt><dd id="meta-rect">760 × 120</dd></div>
+        <div><dt>面板实高</dt><dd id="meta-panel">120 px</dd></div>
+        <div><dt>剖面区高</dt><dd id="meta-profile">33 px</dd></div>
+        <div><dt>与路线</dt><dd id="meta-route">相接，不重叠</dd></div>
+      </dl>
+
+      <p class="legend">
+        <b>绿线</b>＝已完成段（到当前距离为止，与路线完成段同色 <code>#2ECC71</code>）·
+        <b>灰线</b>＝未完成段（<code>rgba(255,255,255,.42)</code>）·
+        <b>白点</b>＝当前位置
+      </p>
+    </section>
+
+    <section class="panel">
+      <h2>为什么是 3 行不是 4 行</h2>
+      <ul class="tight">
+        <li>关闭时卡片实高 77 px（padding 12×2 + 数值行 39 + 间距 6 + 条 8），塞进 2 行（80 px）刚好。</li>
+        <li>开剖面要再吃 <code>profileGap 10 + 剖面高</code>：33 px → 120 px（正好 3 行），56 px → 143 px（要 4 行，底部留 17 px 空）。</li>
+        <li>竖屏里进度占 row 4–5，路线从 row 7 起。3 行下沿落在 280 px，与路线顶边相接；4 行下沿 320 px，直接压进路线。</li>
+        <li>横屏里路线本就与进度卡同层叠（zIndex 1 在 2 之下），3 行只是多压一条，4 行会把路线顶部整段盖住。</li>
+      </ul>
+      <p class="caption">两种画布格位都是 40 px，所以行数结论对两份 project 一致。</p>
+    </section>
+  </div>
+</div>
+
+<script>
+const SHOTS = {
+  portrait: {
+    off: 'assets/elevation-portrait-off.png',
+    row3: 'assets/elevation-portrait-row3.png',
+    row4: 'assets/elevation-portrait-row4.png',
+    meta: {
+      off: { rect: '760 × 80', panel: '77 px', profile: '—', route: '相隔 5 行' },
+      row3: { rect: '760 × 120', panel: '120 px', profile: '33 px', route: '相接，不重叠' },
+      row4: { rect: '760 × 160', panel: '143 px', profile: '56 px', route: '压住路线顶部' },
+    },
+    rowSpan: { off: 2, row3: 3, row4: 4 },
+  },
+  landscape: {
+    off: 'assets/elevation-landscape-off.png',
+    row3: 'assets/elevation-landscape-row3.png',
+    row4: 'assets/elevation-landscape-row4.png',
+    meta: {
+      off: { rect: '800 × 80', panel: '77 px', profile: '—', route: '层叠在路线之上' },
+      row3: { rect: '800 × 120', panel: '120 px', profile: '33 px', route: '多压路线一条' },
+      row4: { rect: '800 × 160', panel: '143 px', profile: '56 px', route: '盖住路线顶部' },
+    },
+    rowSpan: { off: 2, row3: 3, row4: 4 },
+  },
+};
+const META_TEXT = {
+  portrait: 'top-right · col 4 / row 4 · 19 × {span} 格 · zIndex 2',
+  landscape: 'top-left · col 2 / row 2 · 20 × {span} 格 · zIndex 2',
+};
+
+const el = {
+  elev: document.getElementById('sub-elev'),
+  lap: document.getElementById('sub-lap'),
+  badge: document.getElementById('elev-badge'),
+  alert: document.getElementById('alert'),
+  shot: document.getElementById('shot'),
+  metaRect: document.getElementById('meta-rect'),
+  metaPanel: document.getElementById('meta-panel'),
+  metaProfile: document.getElementById('meta-profile'),
+  metaRoute: document.getElementById('meta-route'),
+  progressMeta: document.getElementById('progress-meta'),
+};
+
+const state = { preset: 'portrait', strategy: 'grow', height: 33, elevation: true };
+
+/** 当前勾选状态对应的图片键：关闭 → off；33 px → row3；56 px → row4。 */
+function shotKey() {
+  if (!state.elevation) return 'off';
+  return state.height === 56 ? 'row4' : 'row3';
+}
+
+function paint() {
+  const key = shotKey();
+  const shots = SHOTS[state.preset];
+  el.shot.src = shots[key];
+  el.shot.alt = `进度卡渲染 · ${state.preset} · ${key}`;
+
+  const meta = shots.meta[key];
+  el.metaRect.textContent = meta.rect;
+  el.metaPanel.textContent = meta.panel;
+  el.metaProfile.textContent = meta.profile;
+  el.metaRoute.textContent = meta.route;
+
+  const span = shots.rowSpan[key];
+  el.progressMeta.textContent = META_TEXT[state.preset].replace('{span}', span);
+
+  el.badge.textContent = state.elevation ? `+${span - 2} 行` : '默认关闭';
+  el.badge.className = 'badge' + (state.elevation && span === 4 ? ' warn' : '');
+
+  // 拒绝策略：开关打不上去，在面板里说明原因（卡片 2 行，实高 120 px 装不下）。
+  if (state.strategy === 'refuse') {
+    el.alert.hidden = false;
+    el.alert.className = 'alert';
+    el.alert.textContent = '开关被拒绝：开启海拔剖面后进度卡实高 120 px，当前 rowSpan 2 只给 80 px。'
+      + '得先把进度卡拖到 3 行。';
+  } else if (state.height === 56 && state.elevation) {
+    el.alert.hidden = false;
+    el.alert.className = 'alert ok';
+    el.alert.textContent = '56 px 是原设计高度，但要多占 1 行（4 行），竖屏里会压到路线。';
+  } else {
+    el.alert.hidden = true;
+  }
+
+  document.querySelectorAll('#seg-preset button').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.preset === state.preset));
+  });
+  document.querySelectorAll('#seg-strategy button').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.strategy === state.strategy));
+  });
+  document.querySelectorAll('#seg-height button').forEach((button) => {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.height) === state.height));
+  });
+}
+
+el.elev.addEventListener('change', () => {
+  if (state.strategy === 'refuse' && el.elev.checked) {
+    el.elev.checked = false;
+    state.elevation = false;
+    paint();
+    return;
+  }
+  state.elevation = el.elev.checked;
+  paint();
+});
+
+document.getElementById('seg-preset').addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (button === null) return;
+  state.preset = button.dataset.preset;
+  paint();
+});
+
+document.getElementById('seg-strategy').addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (button === null) return;
+  state.strategy = button.dataset.strategy;
+  // 切到「拒绝」时开关打不上去：卡片还是 2 行，勾上必然抛错，所以直接弹回关闭。
+  if (state.strategy === 'refuse') state.elevation = false;
+  el.elev.checked = state.elevation;
+  paint();
+});
+
+document.getElementById('seg-height').addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (button === null) return;
+  state.height = Number(button.dataset.height);
+  paint();
+});
+
+paint();
+</script>
+</body>
+</html>

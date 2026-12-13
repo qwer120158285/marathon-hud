@@ -101,6 +101,8 @@ test('快照含来源 URL、取数时刻、查询点与 ERA5 网格坐标（网�
   assert.deepEqual(snapshot.query, { latitude: 22.5, longitude: 113.9, timeLocal: '2026-11-15T19:00' });
   assert.deepEqual(snapshot.grid, { latitude: 22.9525, longitude: 115.3653 });
   assert.equal(snapshot.fetchedAt, '2026-11-16T02:10:00.000Z');
+  // 取数所用的时区随快照落盘：改了工程时区时靠它判断「小时值还对不对得上」（ADR 0017）。
+  assert.equal(snapshot.timezone, 'Asia/Shanghai');
   assert.equal(snapshot.values.weatherCode, 51);
 });
 
@@ -184,9 +186,9 @@ test('写回 project.json：快照落盘，且写前通过 Schema 校验', () =>
     const projectPath = path.join(dir, 'project.json');
     const project = {
       version: 1,
-      targetPresets: ['douyin-portrait'],
+      preset: 'douyin-portrait',
       gridVersion: 1,
-      layout: { sourcePresetId: 'douyin-portrait', components: [] },
+      layout: { components: [] },
       tcx: { path: './activity.tcx' },
     };
     writeFileSync(projectPath, `${JSON.stringify(project, null, 2)}\n`);
@@ -213,9 +215,9 @@ test('快照不符合 Schema 时拒绝落盘，原文件逐字节不变', () => 
     const projectPath = path.join(dir, 'project.json');
     const project = {
       version: 1,
-      targetPresets: ['douyin-portrait'],
+      preset: 'douyin-portrait',
       gridVersion: 1,
-      layout: { sourcePresetId: 'douyin-portrait', components: [] },
+      layout: { components: [] },
     };
     const original = `${JSON.stringify(project, null, 2)}\n`;
     writeFileSync(projectPath, original);

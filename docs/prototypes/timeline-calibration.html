@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>交互式时间轴 · 对齐校准原型</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #070b12;
+  --panel: #0f1622;
+  --panel-2: #141d2b;
+  --line: #223049;
+  --text: #e7eef8;
+  --muted: #8fa1bb;
+  --accent: #6ec8ff;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --bad: #ff6b6b;
+  --track: #1b2537;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--bg); color: var(--text);
+}
+
+.topbar {
+  display: flex; align-items: center; gap: 16px;
+  padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+}
+.topbar h1 { margin: 0; font-size: 15px; font-weight: 600; }
+.topbar .sub { color: var(--muted); font-size: 12px; }
+.topbar .spacer { flex: 1; }
+.topbar a { color: var(--accent); text-decoration: none; font-size: 12px; }
+
+.layout {
+  display: grid; grid-template-columns: minmax(320px, 1fr) 380px;
+  gap: 18px; padding: 18px 20px 40px; max-width: 1280px; margin: 0 auto;
+}
+@media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+
+.stage {
+  /* 视口宽度由画布预设的宽高比推出：竖屏窄、横屏宽，同一套排版两处都成立。 */
+  --stage-width: min(100%, calc(72vh * var(--preset-ar, 0.5625)));
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+}
+.viewport {
+  position: relative; width: var(--stage-width); aspect-ratio: var(--preset-ar, 0.5625);
+  background: #000; border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+}
+.viewport video, .viewport canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+}
+.viewport video { object-fit: contain; }
+.viewport canvas { pointer-events: none; }
+.badge {
+  position: absolute; left: 10px; top: 10px; z-index: 3;
+  padding: 4px 9px; border-radius: 6px; font-size: 11px; letter-spacing: .02em;
+  background: rgba(7, 11, 18, .78); border: 1px solid var(--line); color: var(--text);
+}
+.badge.off { color: var(--warn); border-color: #5a4520; }
+.stage .hint { color: var(--muted); font-size: 11px; text-align: center; max-width: var(--stage-width); }
+
+/* 画幅不符的显式提示：宁可多说一句，也不让使用者对着黑边猜是渲染坏了还是素材不对。 */
+.frame-mismatch {
+  width: var(--stage-width); box-sizing: border-box;
+  padding: 8px 10px; border-radius: 9px; font-size: 11px; line-height: 1.6;
+  background: #2a1f10; border: 1px solid #5a4520; color: var(--warn);
+}
+
+.transport {
+  display: flex; align-items: center; gap: 8px; width: var(--stage-width);
+  padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+}
+button {
+  font: inherit; font-size: 12px; cursor: pointer; border-radius: 7px; padding: 6px 11px;
+  color: var(--text); background: var(--panel-2); border: 1px solid var(--line);
+}
+button:hover:not(:disabled) { border-color: #365078; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.primary { color: #06121f; background: var(--accent); border-color: var(--accent); font-weight: 600; }
+button.good { color: #04160b; background: var(--ok); border-color: var(--ok); font-weight: 600; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.transport .frame-no {
+  margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11px;
+}
+
+.panel {
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+  padding: 14px; margin-bottom: 14px;
+}
+.panel h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.panel .note { margin: 0 0 12px; color: var(--muted); font-size: 11px; }
+.row { display: flex; align-items: center; gap: 8px; }
+.row + .row { margin-top: 9px; }
+label.field { display: block; color: var(--muted); font-size: 11px; margin-bottom: 5px; }
+input[type="number"], input[type="text"] {
+  font: inherit; font-size: 12px; padding: 6px 8px; border-radius: 7px;
+  color: var(--text); background: var(--panel-2); border: 1px solid var(--line);
+  min-width: 0;
+}
+input[type="number"].wide { flex: 1; }
+input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+.readouts {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px;
+}
+.readout {
+  padding: 9px 10px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line);
+}
+.readout .k { color: var(--muted); font-size: 10px; letter-spacing: .04em; }
+.readout .v {
+  margin-top: 3px; font-size: 16px; font-weight: 600;
+  font-variant-numeric: tabular-nums; letter-spacing: -.01em;
+}
+.readout .v small { font-size: 11px; font-weight: 400; color: var(--muted); }
+.readout.wide { grid-column: 1 / -1; }
+.readout .v.accent { color: var(--accent); }
+.readout .v.warn { color: var(--warn); }
+
+.divider { height: 1px; background: var(--line); margin: 14px 0; }
+.status { margin: 0; color: var(--muted); font-size: 11px; min-height: 16px; }
+.status.err { color: var(--bad); }
+.status.ok { color: var(--ok); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 10px; font-size: 11px; color: var(--muted); }
+.legend b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+
+.loading {
+  display: flex; align-items: center; justify-content: center; min-height: 80vh;
+  color: var(--muted); font-size: 13px;
+}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <h1>交互式时间轴 · 对齐校准</h1>
+  <span class="sub">原型 — 真实视频 + 真实 TCX</span>
+  <span class="spacer"></span>
+  <a href="/editor/index.html">← 返回编辑器</a>
+</div>
+
+<div id="loading" class="loading">正在载入工程、运动数据与视频…</div>
+
+<div id="app" class="layout" hidden>
+  <section class="stage">
+    <div class="viewport" id="viewport">
+      <video id="video" muted playsinline preload="auto"></video>
+      <canvas id="hud"></canvas>
+      <div class="badge" id="badge">HUD 有效</div>
+    </div>
+    <div class="frame-mismatch" id="frame-mismatch" hidden></div>
+    <div class="transport">
+      <button id="play" type="button">▶ 播放</button>
+      <button id="to-start" type="button">⏮ 首帧</button>
+      <button id="to-end" type="button">⏭ 尾帧</button>
+      <span class="frame-no" id="frame-no">帧 — / —</span>
+    </div>
+    <p class="hint">空格播放/暂停 · ← → 逐帧移动。视频与 HUD 共用同一帧号定义，HUD 按共享核心实时绘制，不经过 FFmpeg。</p>
+  </section>
+
+  <aside>
+    <section class="panel">
+      <h2>视频时间轴</h2>
+      <p class="note">拖动即定位到该帧并即时重绘 HUD；视频画面由浏览器按 Range 分段加载。</p>
+      <label class="field" for="frame-range">帧号（0 – <span id="max-frame">—</span>）</label>
+      <input id="frame-range" type="range" min="0" max="1" step="1" value="0">
+      <div class="legend">
+        <span>视频时长 <b id="duration">—</b></span>
+        <span>fps <b id="fps">—</b></span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>对齐偏移</h2>
+      <p class="note">负数 = 视频早于运动记录（先拍视频后开表）；正数 = 晚于。拖动实时重绘。</p>
+      <label class="field" for="offset-range">偏移量（毫秒）</label>
+      <input id="offset-range" type="range" min="-60000" max="60000" step="100" value="0">
+      <div class="row">
+        <input id="offset-number" class="wide" type="number" step="100" aria-label="偏移量毫秒">
+        <button id="offset-zero" type="button">归零</button>
+      </div>
+      <div class="readouts">
+        <div class="readout">
+          <div class="k">视频时间</div>
+          <div class="v" id="read-video">—</div>
+        </div>
+        <div class="readout">
+          <div class="k">运动时刻（含偏移）</div>
+          <div class="v accent" id="read-motion">—</div>
+        </div>
+        <div class="readout">
+          <div class="k">当前距离</div>
+          <div class="v" id="read-distance">—</div>
+        </div>
+        <div class="readout">
+          <div class="k">对齐偏移</div>
+          <div class="v warn" id="read-offset">—</div>
+        </div>
+      </div>
+      <div class="legend" id="interval-legend"></div>
+    </section>
+
+    <section class="panel">
+      <h2>按地标对齐</h2>
+      <p class="note">在视频里看到公里牌/计时点的那一帧暂停，输入该处累计距离，自动反算偏移。可换几处反复校验。</p>
+      <div class="row">
+        <label class="field" for="anchor-distance" style="margin:0">该处累计距离（m）</label>
+        <input id="anchor-distance" class="wide" type="number" min="0" step="1" placeholder="例如 3000">
+        <button id="anchor-locate" type="button">定位</button>
+        <button id="anchor-apply" type="button" class="primary">对齐此刻</button>
+      </div>
+      <p class="note" style="margin:8px 0 0">「定位」按当前偏移把时间轴跳到该距离附近；「对齐此刻」用当前帧反算偏移。两者配合可快速收敛。</p>
+      <p id="anchor-status" class="status"></p>
+    </section>
+
+    <section class="panel">
+      <h2>写回配置</h2>
+      <p class="note">确认后把当前偏移量写入 project.json 的 alignmentOffsetMs；正式渲染与抽帧预览随即使用同一值。</p>
+      <div class="row">
+        <button id="save" type="button" class="good">保存到 project.json</button>
+        <span class="status" id="save-status"></span>
+      </div>
+    </section>
+  </aside>
+</div>
+
+<script type="module">
+import { createHudRenderer } from '../../core/hud-core.mjs';
+import { buildMotion } from '../../data/interpolate.mjs';
+import { createCanvas, registerFonts } from '../../editor/preview.js';
+
+const $ = (id) => document.getElementById(id);
+const ui = {
+  loading: $('loading'), app: $('app'), video: $('video'), hud: $('hud'), badge: $('badge'),
+  frameMismatch: $('frame-mismatch'),
+  play: $('play'), toStart: $('to-start'), toEnd: $('to-end'), frameNo: $('frame-no'),
+  frameRange: $('frame-range'), maxFrame: $('max-frame'), duration: $('duration'), fps: $('fps'),
+  offsetRange: $('offset-range'), offsetNumber: $('offset-number'), offsetZero: $('offset-zero'),
+  readVideo: $('read-video'), readMotion: $('read-motion'), readDistance: $('read-distance'),
+  readOffset: $('read-offset'), intervalLegend: $('interval-legend'),
+  anchorDistance: $('anchor-distance'), anchorLocate: $('anchor-locate'),
+  anchorApply: $('anchor-apply'), anchorStatus: $('anchor-status'),
+  save: $('save'), saveStatus: $('save-status'),
+};
+
+const state = {
+  data: null, motion: null, renderer: null, staticLayer: null,
+  frame: 0, offset: 0, raf: 0,
+};
+
+function formatSeconds(ms) {
+  // 先拍视频后开表时，含偏移的运动时刻可能为负；负号放在最前面，时分秒仍取绝对值。
+  const sign = ms < 0 ? '-' : '';
+  const sec = Math.abs(ms) / 1000;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return `${sign}${h}:${String(m).padStart(2, '0')}:${s.toFixed(3).padStart(6, '0')}`;
+}
+
+function clamp(value, lo, hi) { return Math.max(lo, Math.min(hi, value)); }
+
+/** 重建 HUD 渲染器：静态层复用，避免每次拖偏移都重绘路线与卡片底板。 */
+function rebuildRenderer() {
+  const { data, motion } = state;
+  const options = {
+    // data 端点的 preset 已经是 resolvePreset 的结果（含格位等派生字段），不再二次解析。
+    preset: data.preset,
+    components: data.config.layout.components,
+    motion,
+    activity: data.activity,
+    weatherSnapshot: data.config.weatherSnapshot,
+    timezone: data.config.timezone,
+    fps: data.fps,
+    alignmentOffsetMs: state.offset,
+    fade: data.config.fade,
+    createCanvas,
+  };
+  if (state.staticLayer !== null) options.staticLayer = state.staticLayer;
+  state.renderer = createHudRenderer(options);
+  if (state.staticLayer === null) state.staticLayer = state.renderer.staticLayer;
+}
+
+/** 把当前帧的 HUD 画到显示画布，并刷新四个读数。 */
+function draw() {
+  if (state.renderer === null || state.data === null) return;
+  const result = state.renderer.renderFrame(state.frame);
+  const ctx = ui.hud.getContext('2d');
+  ctx.clearRect(0, 0, ui.hud.width, ui.hud.height);
+  ctx.drawImage(result.canvas, 0, 0);
+
+  const videoMs = (state.frame * 1000) / state.data.fps;
+  ui.readVideo.textContent = formatSeconds(videoMs);
+  ui.readMotion.textContent = formatSeconds(result.timeMs);
+  ui.readDistance.textContent = result.metrics.distanceM == null
+    ? '—' : `${(result.metrics.distanceM / 1000).toFixed(3)} km`;
+  ui.readOffset.textContent = `${state.offset} ms`;
+
+  const active = result.active;
+  ui.badge.textContent = active ? 'HUD 有效' : '区间外 · HUD 透明';
+  ui.badge.classList.toggle('off', !active);
+  ui.frameNo.textContent = `帧 ${state.frame} / ${state.data.totalFrames - 1}`;
+}
+
+/** 定位到帧；seekVideo=false 用于播放时跟随视频、不再反向 seek。 */
+function setFrame(frame, seekVideo = true) {
+  const total = state.data?.totalFrames ?? 1;
+  state.frame = clamp(Math.round(frame), 0, total - 1);
+  ui.frameRange.value = String(state.frame);
+  if (seekVideo) {
+    const target = state.frame / state.data.fps;
+    if (Math.abs(ui.video.currentTime - target) > 0.005) ui.video.currentTime = target;
+  }
+  draw();
+}
+
+/** 设置偏移；拖动时只重建渲染规则、复用静态层。 */
+function setOffset(ms, syncInputs = true) {
+  const value = clamp(Math.round(ms), -60000, 60000);
+  if (value === state.offset && state.renderer !== null) return;
+  state.offset = value;
+  if (syncInputs) {
+    ui.offsetRange.value = String(value);
+    ui.offsetNumber.value = String(value);
+  }
+  rebuildRenderer();
+  draw();
+  ui.saveStatus.textContent = '';
+  ui.saveStatus.className = 'status';
+}
+
+/** 在采样点里按累计距离线性插值出运动时刻；找不到返回 null。 */
+function motionTimeOfDistance(target) {
+  const samples = state.data.activity.samples;
+  if (samples.length === 0) return null;
+  for (let i = 0; i + 1 < samples.length; i += 1) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    const da = a.distanceM;
+    const db = b.distanceM;
+    if (da == null || db == null || db < da) continue;
+    if (target >= da && target <= db) {
+      const ratio = db === da ? 0 : (target - da) / (db - da);
+      return a.tMs + (b.tMs - a.tMs) * ratio;
+    }
+  }
+  return samples.find((sample) => sample.distanceM >= target)?.tMs ?? null;
+}
+
+/** 按当前偏移，把时间轴跳到给定距离对应的视频帧。 */
+function locateDistance() {
+  const target = Number(ui.anchorDistance.value);
+  const total = state.data.activity.totalDistanceM;
+  if (!Number.isFinite(target) || target < 0) {
+    ui.anchorStatus.textContent = '请输入非负的累计距离（米）。';
+    ui.anchorStatus.className = 'status err';
+    return;
+  }
+  if (target > total) {
+    ui.anchorStatus.textContent = `目标 ${target} m 超过活动总距离 ${total.toFixed(1)} m。`;
+    ui.anchorStatus.className = 'status err';
+    return;
+  }
+  const timeMs = motionTimeOfDistance(target);
+  if (timeMs === null) {
+    ui.anchorStatus.textContent = '没有找到该距离对应的采样点。';
+    ui.anchorStatus.className = 'status err';
+    return;
+  }
+  // 与 frameTimeMs 反解一致：frame = (运动时刻 - 偏移) × fps / 1000。
+  const frame = Math.round(((timeMs - state.offset) * state.data.fps) / 1000);
+  if (frame < 0 || frame >= state.data.totalFrames) {
+    ui.anchorStatus.textContent = `该距离对应视频帧 ${frame}，超出视频范围（0–${state.data.totalFrames - 1}）；请调整偏移。`;
+    ui.anchorStatus.className = 'status err';
+    return;
+  }
+  ui.video.pause();
+  setFrame(frame);
+  ui.anchorStatus.textContent = `已定位：${target} m → 帧 ${frame}（视频 ${formatSeconds(frame * 1000 / state.data.fps)}）。核对画面对上后点「对齐此刻」。`;
+  ui.anchorStatus.className = 'status ok';
+}
+
+/** 按视频当前帧与给定距离反算偏移：让该帧的运动时刻落在距离对应的采样时刻。 */
+function alignByDistance() {
+  const target = Number(ui.anchorDistance.value);
+  const total = state.data.activity.totalDistanceM;
+  if (!Number.isFinite(target) || target < 0) {
+    ui.anchorStatus.textContent = '请输入非负的累计距离（米）。';
+    ui.anchorStatus.className = 'status err';
+    return;
+  }
+  if (target > total) {
+    ui.anchorStatus.textContent = `目标 ${target} m 超过活动总距离 ${total.toFixed(1)} m。`;
+    ui.anchorStatus.className = 'status err';
+    return;
+  }
+  const timeMs = motionTimeOfDistance(target);
+  if (timeMs === null) {
+    ui.anchorStatus.textContent = '没有找到该距离对应的采样点。';
+    ui.anchorStatus.className = 'status err';
+    return;
+  }
+
+  const videoMs = (state.frame * 1000) / state.data.fps;
+  const nextOffset = Math.round(timeMs - videoMs);
+  const limit = Number(ui.offsetRange.max);
+  if (Math.abs(nextOffset) > limit) {
+    ui.anchorStatus.textContent = `该地标需要偏移 ${nextOffset} ms，超出原型 ±${limit} ms 范围；`
+      + '请先把时间轴拖到更接近该地标的帧，再对齐。';
+    ui.anchorStatus.className = 'status err';
+    return;
+  }
+  setOffset(nextOffset);
+  ui.anchorStatus.textContent = `已对齐：${target} m ↔ 视频帧 ${state.frame}，偏移 ${nextOffset} ms。`;
+  ui.anchorStatus.className = 'status ok';
+}
+
+async function saveOffset() {
+  const { data } = state;
+  ui.save.disabled = true;
+  ui.saveStatus.textContent = '保存中…';
+  ui.saveStatus.className = 'status';
+  try {
+    const config = { ...data.config, alignmentOffsetMs: state.offset };
+    const response = await fetch(`/api/project?path=${encodeURIComponent(data.projectPath)}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || body.ok !== true) {
+      ui.saveStatus.textContent = `保存失败：${(body.errors ?? [`HTTP ${response.status}`]).join('；')}`;
+      ui.saveStatus.className = 'status err';
+      return;
+    }
+    ui.saveStatus.textContent = `已写入 ${state.offset} ms`;
+    ui.saveStatus.className = 'status ok';
+  } catch (error) {
+    ui.saveStatus.textContent = `保存失败：${error.message}`;
+    ui.saveStatus.className = 'status err';
+  } finally {
+    ui.save.disabled = false;
+  }
+}
+
+function bindEvents() {
+  ui.frameRange.addEventListener('input', () => setFrame(Number(ui.frameRange.value)));
+  ui.offsetRange.addEventListener('input', () => setOffset(Number(ui.offsetRange.value)));
+  ui.offsetNumber.addEventListener('change', () => setOffset(Number(ui.offsetNumber.value)));
+  ui.offsetZero.addEventListener('click', () => setOffset(0));
+  ui.toStart.addEventListener('click', () => { ui.video.pause(); setFrame(0); });
+  ui.toEnd.addEventListener('click', () => { ui.video.pause(); setFrame(state.data.totalFrames - 1); });
+  ui.anchorLocate.addEventListener('click', locateDistance);
+  ui.anchorApply.addEventListener('click', alignByDistance);
+  ui.save.addEventListener('click', saveOffset);
+
+  ui.play.addEventListener('click', () => {
+    if (ui.video.paused) ui.video.play(); else ui.video.pause();
+  });
+  ui.video.addEventListener('play', () => { ui.play.textContent = '❚❚ 暂停'; });
+  ui.video.addEventListener('pause', () => { ui.play.textContent = '▶ 播放'; });
+
+  // 播放时用 rAF 跟随视频时钟：HUD 仍按帧号走共享核心，与暂停拖动完全一致。
+  const tick = () => {
+    if (!ui.video.paused && state.data !== null) {
+      setFrame(ui.video.currentTime * state.data.fps, false);
+    }
+    state.raf = requestAnimationFrame(tick);
+  };
+  state.raf = requestAnimationFrame(tick);
+
+  document.addEventListener('keydown', (event) => {
+    if (event.target instanceof HTMLInputElement) return;
+    if (event.code === 'Space') {
+      event.preventDefault();
+      if (ui.video.paused) ui.video.play(); else ui.video.pause();
+    } else if (event.code === 'ArrowLeft') {
+      event.preventDefault(); ui.video.pause(); setFrame(state.frame - 1);
+    } else if (event.code === 'ArrowRight') {
+      event.preventDefault(); ui.video.pause(); setFrame(state.frame + 1);
+    }
+  });
+}
+
+/**
+ * 画幅与解码状态的显式说明。
+ *
+ * 视口按画布预设的宽高比撑开、HUD 画布像素尺寸与预设一致，所以两者永远 1:1 对齐；
+ * 露出黑边只有两个来源，且都不是成片构图，必须明说是哪一个：
+ *   1. 源视频本身与预设不符（尺寸不同，contain 留边）；
+ *   2. 浏览器解不出这段素材（典型是 HEVC Main 10），`videoWidth` 停在 0，画面区全黑。
+ * `videoWidth` / `videoHeight` 已包含容器旋转标记，与 ffprobe 的旋转换算等价。
+ */
+function reportFrameMismatch() {
+  const { width, height, id } = state.data.preset;
+  const videoWidth = ui.video.videoWidth;
+  const videoHeight = ui.video.videoHeight;
+
+  // 元数据已就绪但拿不到画面尺寸：容器能读、解码器不吃这个编码。
+  if (videoWidth <= 0 || videoHeight <= 0) {
+    ui.frameMismatch.hidden = false;
+    ui.frameMismatch.textContent = '浏览器无法解码这段源视频（画面尺寸读不到，典型原因是 HEVC / '
+      + '10-bit 素材）。校准页不能用它认地标；出片仍走 ffmpeg，不受浏览器解码能力影响。';
+    return;
+  }
+
+  if (videoWidth === width && videoHeight === height) {
+    ui.frameMismatch.hidden = true;
+    return;
+  }
+  ui.frameMismatch.hidden = false;
+  ui.frameMismatch.textContent = `画幅不符：源视频 ${videoWidth}×${videoHeight}，`
+    + `画布预设 ${width}×${height}（${id}）。画面按 contain 显示，因此出现黑边；`
+    + '黑边不是成片构图，出片前必须换成同画幅素材。';
+}
+
+async function main() {
+  const projectPath = new URLSearchParams(location.search).get('project') ?? 'project.json';
+  try {
+    await registerFonts();
+
+    const response = await fetch(`/api/timeline/data?project=${encodeURIComponent(projectPath)}`);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || body.ok !== true) {
+      throw new Error((body.errors ?? [`HTTP ${response.status}`]).join('；'));
+    }
+    state.data = body;
+    state.offset = body.alignmentOffsetMs ?? 0;
+
+    // 视口宽高比跟画布预设走：竖屏 0.5625、横屏 1.7778，不再硬编码 9:16。
+    document.documentElement.style.setProperty(
+      '--preset-ar', String(body.preset.width / body.preset.height),
+    );
+
+    state.motion = buildMotion(body.activity.samples, { kmMarkers: body.activity.kmMarkers });
+    ui.hud.width = body.preset.width;
+    ui.hud.height = body.preset.height;
+
+    ui.maxFrame.textContent = String(body.totalFrames - 1);
+    ui.fps.textContent = String(body.fps);
+    ui.duration.textContent = formatSeconds(body.durationSec * 1000);
+    ui.frameRange.max = String(body.totalFrames - 1);
+    ui.offsetRange.value = String(state.offset);
+    ui.offsetNumber.value = String(state.offset);
+
+    const interval = state.motion;
+    ui.intervalLegend.innerHTML = ''
+      + `<span>HUD 有效区间 <b>${formatSeconds(interval.startMs)} – ${formatSeconds(interval.endMs)}</b></span>`;
+
+    rebuildRenderer();
+    ui.video.addEventListener('loadedmetadata', reportFrameMismatch);
+    ui.video.src = body.videoUrl;
+    bindEvents();
+    setFrame(0);
+
+    ui.loading.hidden = true;
+    ui.app.hidden = false;
+  } catch (error) {
+    ui.loading.textContent = `载入失败：${error.message}`;
+    ui.loading.style.color = 'var(--bad)';
+  }
+}
+
+main();
+</script>
+</body>
+</html>
