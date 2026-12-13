@@ -14,6 +14,7 @@ import {
   PREVIEW_ACTIVITY_LIMIT,
 } from '../editor/preview-activity.mjs';
 import { applyProgressLine, createProgressSnapshot } from '../editor/render-progress.mjs';
+import { WARNING_EVENT } from '../shared/progress-protocol.js';
 
 const AT = () => '2026-11-28T20:22:15.000Z';
 const urlFor = (frame) => `/api/preview/image?path=out/preview/x/frame-${String(frame).padStart(6, '0')}.png`;
@@ -24,6 +25,25 @@ function task() {
 
 const frameEvent = (index, total, frameIndex, timeSec = frameIndex / 30) =>
   JSON.stringify({ version: 1, type: 'preview-frame', index, total, frameIndex, timeSec });
+const warningEvent = (text) => JSON.stringify({ version: 1, type: WARNING_EVENT, text });
+
+test('warning 投影成一条提示活动，不改图片与帧进度', () => {
+  const warningText = '源视频色深 10 bit（hevc yuv420p10le）：出片前需准备 8 bit 副本';
+  const target = { ...task(), progress: { frame: null, totalFrames: null, percent: null } };
+  applyPreviewActivityToTask(target, warningEvent(warningText), { at: AT, toImageUrl: urlFor });
+
+  assert.equal(target.events.length, 1);
+  assert.equal(target.events[0].kind, 'warning');
+  assert.equal(target.events[0].text, warningText);
+  assert.equal(target.events[0].at, AT());
+  assert.deepEqual(target.images, [], '提示不产生预览图');
+  assert.deepEqual(target.progress, { frame: null, totalFrames: null, percent: null });
+
+  const snapshot = createProgressSnapshot();
+  assert.equal(applyProgressLine(snapshot, warningEvent(warningText)), snapshot, '提示不进入进度消费者');
+  assert.equal(snapshot.progress.percent, null);
+  assert.equal(snapshot.progress.frame, null);
+});
 
 test('preview-frame 投影成一条活动流条目与一张可展示图片', () => {
   const target = task();
@@ -87,4 +107,17 @@ test('活动流保留上限：超过 100 条只留最近 100 条', () => {
   assert.equal(target.events.length, PREVIEW_ACTIVITY_LIMIT);
   assert.equal(target.events[0].text, '第 21 张');
   assert.equal(target.events.at(-1).text, `第 ${PREVIEW_ACTIVITY_LIMIT + 20} 张`);
+});
+
+test('warning 投影同样守住 100 条上限，且不追加图片', () => {
+  const target = task();
+  for (let i = 1; i <= PREVIEW_ACTIVITY_LIMIT + 20; i += 1) {
+    applyPreviewActivityToTask(target, warningEvent(`规格提示 ${i}`), { at: AT, toImageUrl: urlFor });
+  }
+
+  assert.equal(target.events.length, PREVIEW_ACTIVITY_LIMIT);
+  assert.equal(target.events[0].text, '规格提示 21');
+  assert.equal(target.events.at(-1).text, `规格提示 ${PREVIEW_ACTIVITY_LIMIT + 20}`);
+  assert.ok(target.events.every((event) => event.kind === 'warning'));
+  assert.deepEqual(target.images, []);
 });
