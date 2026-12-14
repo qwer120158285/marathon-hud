@@ -216,4 +216,4 @@
 
 ### 转码参数（实现基线，可调）
 
-`-c:v libx264 -crf 14 -preset medium -pix_fmt yuv420p -c:a copy -map 0`。出片还会用工程 `output.codec/crf` 再压一次，中间片必须足够干净；音频不改，直接 copy。bt709 SDR 源不做 tone mapping。HDR（HLG/PQ + BT.2020）源不在本轮范围，若要做 10 bit 出片属另一次改动（HUD 合成的 8 bit RGBA 管道与 PNG 编码都要升位）。
+`-c:v libx264 -crf 14 -preset medium -pix_fmt yuv420p -c:a copy -map 0:v:0 -map 0:a?`（ADR-0022 修订 1：只映射主视频与全部音轨，`-map 0` 会因 DJI 源片的 data / 副视频流让 MP4 封装失败）。出片还会用工程 `output.codec/crf` 再压一次，中间片必须足够干净；音频不改，直接 copy。bt709 SDR 源不做 tone mapping。HDR（HLG/PQ + BT.2020）源不在本轮范围，若要做 10 bit 出片属另一次改动（HUD 合成的 8 bit RGBA 管道与 PNG 编码都要升位）。

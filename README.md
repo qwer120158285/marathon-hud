@@ -271,7 +271,8 @@ node cli/prepare.mjs --project project.json --progress  # NDJSON：preparing / r
 
 - 成片编码固定 8 bit `yuv420p`（ADR 0020），所以 10 bit 源视频在导出环节被拒。本命令把它转成
   `out/derived/<源文件名>.8bit.<扩展名>`：`libx264` / `crf 14` / `preset medium` / `-pix_fmt yuv420p`，
-  音频 `-c:a copy`、`-map 0` 保留全部轨道。参数与出片错误里那条可照抄命令同源（`cli/prepare-plan.mjs`）。
+  音频 `-c:a copy`，只映射主视频与全部音轨（`-map 0:v:0 -map 0:a?`，ADR 0022 修订 1）——不映射 data /
+  副视频流，否则 MP4 封装会失败。参数与出片错误里那条可照抄命令同源（`cli/prepare-plan.mjs`）。
 - **派生物不是新的源**：`sourceVideo.path` 永不改动，只多一条 `prepared` 记录（路径、生成时的源时长、
   派生时长、色深、生成时间、所用命令）。校验时「合成源」= 记录新鲜就用派生物，否则回落源视频：
   新鲜 = 文件存在 + 可探测 + |记录的源时长 − 实测源时长| ≤ 1 s；过期或缺失只提示、不自动重转。

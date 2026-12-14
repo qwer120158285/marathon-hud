@@ -23,7 +23,9 @@ export function derivedPath(sourcePath) {
 
 /**
  * 8 bit 副本（派生素材）的参数：出片还会按 output.codec/crf 再压一次，这一遍必须足够干净；
- * 音频直接 copy（HUD 不改音频），`-map 0` 保留全部轨道。
+ * 音频直接 copy（HUD 不改音频）。只映射主视频与全部音轨——不能用 `-map 0` 保留全部流：
+ * DJI 等源片带 data 流（djmd/dbgi/tmcd）与 mjpeg 缩略图副视频流，MP4 容器没有它们的 tag，
+ * `-map 0` 会在写头时以 `Could not find tag for codec none` 失败（ADR 0022 修订 1）。
  */
 export const PREPARE_ENCODE_ARGS = Object.freeze([
   '-c:v', 'libx264',
@@ -31,7 +33,8 @@ export const PREPARE_ENCODE_ARGS = Object.freeze([
   '-preset', 'medium',
   '-pix_fmt', 'yuv420p',
   '-c:a', 'copy',
-  '-map', '0',
+  '-map', '0:v:0',
+  '-map', '0:a?',
 ]);
 
 function quote(value) {

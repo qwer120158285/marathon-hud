@@ -120,7 +120,7 @@ test('派生物文件名带 .8bit 标记，目录固定为 out/derived', () => {
 test('固定编码参数与可照抄命令包含像素格式与音频保留', () => {
   assert.deepEqual([...PREPARE_ENCODE_ARGS], [
     '-c:v', 'libx264', '-crf', '14', '-preset', 'medium',
-    '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-map', '0',
+    '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-map', '0:v:0', '-map', '0:a?',
   ]);
 
   // 命令要能独立粘贴执行：先建目录，再 `-y` 免去覆盖确认。
@@ -128,6 +128,9 @@ test('固定编码参数与可照抄命令包含像素格式与音频保留', ()
   assert.match(command, /^mkdir -p "out\/derived" && ffmpeg -y /);
   assert.match(command, /-pix_fmt yuv420p/);
   assert.match(command, /-c:a copy/);
+  assert.match(command, /-map 0:v:0/);
+  assert.match(command, /-map 0:a\?/);
+  assert.doesNotMatch(command, /-map 0(?![:\?])/, '不能映射全部流');
   assert.match(command, /"\/src\/run\.mp4"/);
   assert.match(command, /"out\/derived\/run\.8bit\.mp4"/);
 });

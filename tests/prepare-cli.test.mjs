@@ -68,7 +68,9 @@ test('准备计划：10 bit BT.709 SDR 需要转码，派生物路径带 .8bit�
   assert.match(plan.command, /-crf 14/);
   assert.match(plan.command, /-pix_fmt yuv420p/);
   assert.match(plan.command, /-c:a copy/);
-  assert.match(plan.command, /-map 0/);
+  assert.match(plan.command, /-map 0:v:0/);
+  assert.match(plan.command, /-map 0:a\?/);
+  assert.doesNotMatch(plan.command, /-map 0(?![:\?])/, '不能 -map 0 映射全部流：data / mjpeg 副流毒死 MP4 封装');
   assert.ok(plan.args.includes('-progress'), '真实进度必须走 -progress');
 });
 

@@ -135,6 +135,7 @@ const ui = {
   slotVideoPrepare: document.getElementById('slot-video-prepare'),
   slotVideoPrepareCancel: document.getElementById('slot-video-prepare-cancel'),
   slotVideoPrepareStatus: document.getElementById('slot-video-prepare-status'),
+  prepareErrors: document.getElementById('prepare-errors'),
   slotVideoChoose: document.getElementById('slot-video-choose'),
   slotTcxChoose: document.getElementById('slot-tcx-choose'),
   stageNav: document.getElementById('stage-nav'),
@@ -2076,6 +2077,14 @@ function renderPrepareSlot() {
   ui.slotVideoPrepareStatus.classList.toggle('ready', prepared?.ready === true);
   ui.slotVideoPrepareStatus.classList.toggle('bad', state.prepareActionErrors.length > 0
     || task?.status === 'failure');
+
+  // 准备失败时在槽位下方展示完整 CLI 错误（含 FFmpeg stderr 摘录），与渲染 / 预览一致；
+  // 槽位状态行仍只保留单行摘要，不撑破布局。
+  const cliError = task?.status === 'failure' && task.error
+    ? [messageItem('转码 CLI', task.error, true)]
+    : [];
+  ui.prepareErrors.replaceChildren(...cliError);
+  ui.prepareErrors.hidden = cliError.length === 0;
 }
 
 /**
