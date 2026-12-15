@@ -40,6 +40,7 @@ import { jointValidate } from '../shared/layout.js';
 import { projectPreset, resolvePreset } from '../shared/presets.js';
 
 import { listRemoteDirectories, uploadFinalVideo } from './ftp-transfer.mjs';
+import { cleanupIntermediateArtifacts } from './cleanup.mjs';
 import { createResponder } from './http-response.mjs';
 import {
   appendActivityEvent,
@@ -2254,6 +2255,47 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
     sendJson(202, { ok: true, task: transferSnapshot() });
   }
 
+  /**
+   * POST /api/cleanup：清理中间产物。请求体可省略；带 `paths` 时只清指定路径。
+   * 删除失败逐条带路径与原因返回，`ok` 只在实际没有失败时为 true。
+   */
+  async function handlePostCleanup(payload, { sendJson, sendErrors }) {
+    let paths;
+    if (payload !== undefined && payload.trim() !== '') {
+      let parsed;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        sendErrors(422, undefined, ['请求体不是合法 JSON']);
+        return;
+      }
+      if (parsed !== null && typeof parsed === 'object' && parsed.paths !== undefined) {
+        if (!Array.isArray(parsed.paths)) {
+          sendErrors(422, undefined, ['paths 必须是字符串数组']);
+          return;
+        }
+        paths = parsed.paths;
+      }
+    }
+
+    const outcome = cleanupIntermediateArtifacts({ root: absoluteRoot, paths });
+    if (outcome.rejected) {
+      sendErrors(403, undefined, [outcome.rejected.reason]);
+      return;
+    }
+
+    const { result } = outcome;
+    const deleted = [...result.preview.deleted, ...result.derived.deleted];
+    const failures = [...result.preview.failures, ...result.derived.failures];
+    sendJson(202, {
+      ok: failures.length === 0,
+      result,
+      deleted,
+      failures,
+      errors: failures.map(({ path: failedPath, reason }) => `${failedPath}：${reason}`),
+    });
+  }
+
   const server = createServer(async (request, response) => {
     const responder = createResponder(response);
     const { sendErrors, sendJson } = responder;
@@ -2386,6 +2428,23 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
           return;
         }
         sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET / POST`]);
+        return;
+      }
+
+      // 中间产物清理是独立动作：不读任务状态、不占渲染 / 预览单例槽。
+      if (url.pathname === '/api/cleanup') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        let payload;
+        try {
+          payload = await readBody(request);
+        } catch (error) {
+          sendErrors(413, undefined, [error.message]);
+          return;
+        }
+        await handlePostCleanup(payload, responder);
         return;
       }
 

@@ -229,6 +229,15 @@
         <p class="hint" id="render-calibration-hint" hidden></p>
         <ul id="render-errors" class="message-list error"></ul>
         <pre id="render-report" class="report" hidden></pre>
+        <div class="cleanup-panel">
+          <h3>中间产物</h3>
+          <p class="hint">只删除抽帧预览与 8 bit 派生素材；成片、工程配置与监管记录一律保留。</p>
+          <div class="row">
+            <button id="cleanup-start" type="button" class="mini">清理中间产物</button>
+            <span id="cleanup-status" class="summary">尚未清理</span>
+          </div>
+          <ul id="cleanup-failures" class="message-list error"></ul>
+        </div>
 
         <div class="ftp-panel" id="ftp-panel">
           <div class="row row-between">
