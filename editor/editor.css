@@ -229,8 +229,11 @@ body[data-stage="preview"] .inspector .panel[data-stages~="preview"] { display: 
 
 .ftp-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
 .ftp-panel .row { flex-wrap: wrap; gap: 8px; }
+/* .row 是 flex；必须显式压过它，匿名登录时凭据行才真正不可见。 */
+.ftp-panel .row[hidden] { display: none; }
 .ftp-panel input[type="text"] { flex: 1; min-width: 120px; }
 .ftp-panel input[type="number"] { width: 74px; }
+.ftp-panel input[type="password"] { flex: 1; min-width: 120px; }
 
 .ftp-tree {
   min-height: 34px;

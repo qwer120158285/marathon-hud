@@ -253,7 +253,16 @@
               <input id="ftp-port" type="number" min="1" max="65535" value="21" aria-label="FTP 端口">
               <button id="ftp-browse" type="button">浏览目录</button>
             </div>
-            <p class="hint">默认匿名登录，无需用户名 / 密码；地址与凭据只存服务端内存，任务终态后释放。远程目录只读，只能选已有目录。</p>
+            <div class="row">
+              <label class="toggle"><input id="ftp-anonymous" type="checkbox" checked> 匿名登录</label>
+            </div>
+            <div class="row" id="ftp-credentials" hidden>
+              <label class="hint" for="ftp-user">用户名</label>
+              <input id="ftp-user" type="text" spellcheck="false" autocomplete="off" aria-label="FTP 用户名">
+              <label class="hint" for="ftp-password">密码</label>
+              <input id="ftp-password" type="password" autocomplete="off" aria-label="FTP 密码">
+            </div>
+            <p class="hint">默认匿名登录（用户名留空）；关闭开关后填写用户名与密码，密码不回显。地址与凭据只存服务端内存，任务终态后释放。远程目录只读，选择只用于本次发送。</p>
             <div class="ftp-tree" id="ftp-dirs" data-readonly="true"></div>
             <p class="hint" id="ftp-dir-status">尚未浏览远程目录</p>
             <p class="hint" id="ftp-overwrite-warning" hidden></p>

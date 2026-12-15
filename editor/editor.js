@@ -102,6 +102,10 @@ const ui = {
   ftpBody: document.getElementById('ftp-body'),
   ftpHost: document.getElementById('ftp-host'),
   ftpPort: document.getElementById('ftp-port'),
+  ftpAnonymous: document.getElementById('ftp-anonymous'),
+  ftpCredentials: document.getElementById('ftp-credentials'),
+  ftpUser: document.getElementById('ftp-user'),
+  ftpPassword: document.getElementById('ftp-password'),
   ftpBrowse: document.getElementById('ftp-browse'),
   ftpDirs: document.getElementById('ftp-dirs'),
   ftpDirStatus: document.getElementById('ftp-dir-status'),
@@ -1340,7 +1344,7 @@ async function syncFtpTaskFromServer() {
   }
 }
 
-/** 界面只提供 IP + 端口，默认匿名；用户名 / 密码字段刻意不存在。 */
+/** 默认匿名（请求不带认证字段）；关闭开关才收集用户名与密码，密码框永不回显。 */
 function ftpTargetFromInputs() {
   const host = ui.ftpHost.value.trim();
   const port = Number(ui.ftpPort.value.trim() || '21');
@@ -1354,7 +1358,9 @@ function ftpTargetFromInputs() {
     renderFtpPanel();
     return null;
   }
-  return { host, port };
+  const target = { host, port };
+  if (ui.ftpAnonymous.checked) return target;
+  return { ...target, user: ui.ftpUser.value.trim(), password: ui.ftpPassword.value };
 }
 
 async function browseFtpDir(dir) {
@@ -3066,6 +3072,16 @@ ui.ftpToggle.addEventListener('click', () => {
   ui.ftpBody.hidden = !opened;
   ui.ftpToggle.textContent = opened ? '收起面板' : '展开面板';
   ui.ftpToggle.setAttribute('aria-expanded', String(opened));
+});
+
+ui.ftpAnonymous.addEventListener('change', () => {
+  const anonymous = ui.ftpAnonymous.checked;
+  ui.ftpCredentials.hidden = anonymous;
+  // 切回匿名立即丢弃已输入的凭据：既不回显，也不会随后续请求发出。
+  if (anonymous) {
+    ui.ftpUser.value = '';
+    ui.ftpPassword.value = '';
+  }
 });
 
 ui.ftpBrowse.addEventListener('click', () => {

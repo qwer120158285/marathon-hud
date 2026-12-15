@@ -7,12 +7,19 @@
 import path from 'node:path';
 import { Client } from 'basic-ftp';
 
-/** FTP 错误可能带命令原文；统一遮蔽密码字句，避免把凭据带进响应或日志。 */
-function readableError(error) {
+/**
+ * FTP 错误可能带命令原文，甚至被行为不端的服务器把密码原样回显；统一遮蔽，
+ * 避免把凭据带进响应、任务终态原因或日志。
+ */
+function readableError(error, password) {
   const raw = error instanceof Error ? error.message : String(error);
-  return raw
+  let message = raw
     .replace(/(PASS\s+)\S+/gi, '$1***')
     .replace(/(password[=:]\s*)\S+/gi, '$1***');
+  if (typeof password === 'string' && password !== '') {
+    message = message.split(password).join('***');
+  }
+  return message;
 }
 
 /** 建连并登录；用户名为空即匿名。错误一律归一化，不暴露密码。 */
@@ -29,7 +36,7 @@ async function connect({ host, port, user, password }) {
     return client;
   } catch (error) {
     client.close();
-    throw new Error(readableError(error));
+    throw new Error(readableError(error, password));
   }
 }
 
@@ -49,7 +56,7 @@ export async function listRemoteDirectories({ host, port, user, password, remote
       files: entries.filter((entry) => entry.isFile).map((entry) => entry.name).sort(),
     };
   } catch (error) {
-    throw new Error(readableError(error));
+    throw new Error(readableError(error, password));
   } finally {
     client.close();
   }
@@ -77,7 +84,7 @@ export async function uploadFinalVideo(
     await client.uploadFrom(localPath, remoteName);
     return { dir, remoteName };
   } catch (error) {
-    throw new Error(readableError(error));
+    throw new Error(readableError(error, password));
   } finally {
     client.trackProgress();
     client.close();

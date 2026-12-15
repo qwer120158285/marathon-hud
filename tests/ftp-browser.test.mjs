@@ -59,7 +59,7 @@ test(
         send: !!document.getElementById('ftp-send'),
         status: document.getElementById('ftp-status')?.textContent,
         errors: !!document.getElementById('ftp-errors'),
-        forbidden: ['ftp-user', 'ftp-password', 'ftp-cancel', 'ftp-auto-delete', 'ftp-create-dir']
+        forbidden: ['ftp-cancel', 'ftp-auto-delete', 'ftp-create-dir']
           .filter((id) => !!document.getElementById(id)),
         sendDisabled: document.getElementById('ftp-send')?.disabled,
       }))()`);

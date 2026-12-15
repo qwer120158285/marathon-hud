@@ -41,7 +41,7 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
  * @param {import('node:test').TestContext} t
  * @param {{dirs?: string[], files?: Record<string, string | Buffer>,
  *          auth?: {user: string, password: string} | null,
- *          uploadDelayMs?: number}} [options]
+ *          uploadDelayMs?: number, echoCredentialsInError?: boolean}} [options]
  */
 export async function startFakeFtp(t, options = {}) {
   const {
@@ -49,6 +49,8 @@ export async function startFakeFtp(t, options = {}) {
     files: initialFiles = {},
     auth = null,
     uploadDelayMs = 0,
+    // 模拟「行为不端的服务器」：把密码原样回显在 530 错误里，验证客户端会遮蔽。
+    echoCredentialsInError = false,
   } = options;
 
   const dirs = new Set(['/']);
@@ -152,7 +154,9 @@ export async function startFakeFtp(t, options = {}) {
           if (auth === null || password === auth.password) {
             socket.write('230 login successful\r\n');
           } else {
-            socket.write('530 login incorrect\r\n');
+            const echoed = echoCredentialsInError
+              ? ` for user ${user} password ${password}` : '';
+            socket.write(`530 login incorrect${echoed}\r\n`);
           }
           return;
         case 'FEAT':
