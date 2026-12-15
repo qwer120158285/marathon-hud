@@ -152,7 +152,8 @@ npm run editor          # 默认 http://127.0.0.1:8000/
   协议固定 FTP，不做 SFTP / FTPS；IP / 端口 / 认证参数只存在服务端内存，终态后释放，
   不写工程配置、不落盘、不进日志或监管记录，界面不回显密码。
   服务端端点：`POST /api/transfer/browse`（只读列目录）、`POST /api/transfer`（启动）、
-  `GET /api/transfer`（状态）、`POST /api/transfer/cancel`（最小端点，取消行为尚未实现）。
+  `GET /api/transfer`（状态）、`POST /api/transfer/cancel`（取消交付：终止在途传送、删除服务器端
+  半成品，本地成片在任何情况下都保留）。
 
 素材画幅是否匹配仍由渲染 CLI 的 ffprobe 校验链负责；画幅不符时拒绝导出，缩放 / 裁剪 / 填充需在素材
 准备阶段自行完成（见「准备素材」）。校验读的是**合成源**（新鲜的 8 bit 派生物，否则源视频）：
@@ -319,15 +320,29 @@ POST /api/transfer         {host, port?, remoteDir?, user?, password?}
   → 409 {ok:false, errors:['没有可交付的成片：请先渲染…']}
   → 409 {ok:false, errors:['已有 FTP 交付任务正在进行…'], task}
 GET  /api/transfer
-  → 200 {ok:true, task:{status:'running'|'success'|'failure', phase:'uploading'|'done',
-                         bytes, total, finishedAt?, error?, out, file, remoteDir}|null}
-POST /api/transfer/cancel  → 202 {ok:true, task}   #61 只返回当前状态，取消行为见后续实现
+  → 200 {ok:true, task:{status:'running'|'success'|'failure'|'canceled',
+                         phase:'uploading'|'deleting'|'done',
+                         bytes, total, finishedAt?, error?, out, file, remoteDir,
+                         deletedLocal?, cancelRequestedAt?, canceledAt?}|null}
+POST /api/transfer/cancel  → 200 {ok:true, task}   取消交付并返回当前任务快照
 ```
 
-`status` 的终态明确区分 `success` 与 `failure`，失败时 `error` 给出可读原因；`phase` 目前只有
-`uploading` 与 `done`，为后续阶段留出扩展。成片只来自最近一次成功渲染任务的 `out`；
-同名文件由 FTP 的 `STOR` 直接覆盖；服务端不创建远程目录、不删除本地成片。
+`status` 的终态明确区分 `success`、`failure` 与 `canceled`，失败时 `error` 给出可读原因；
+`phase` 有 `uploading`（传送中）与 `deleting`（删除本地成片中）两个阶段，终态为 `done`，
+为后续阶段留出扩展。成片只来自最近一次成功渲染任务的 `out`；
+同名文件由 FTP 的 `STOR` 直接覆盖；服务端不创建远程目录。
+是否删除本地成片由下面的「传送完自动删除」开关决定，**取消交付从不删除本地成片**。
 凭据只在这一次连接的内存里，终态立即释放，任何错误文案都不含密码（ADR 0024）。
+
+#### 传送完自动删除（默认关闭）
+
+「成片交付（FTP）」面板的「传送完自动删除」开关（默认关闭）决定传送成功后是否删掉本地刚交付的那份成片：
+
+- **不可逆**：勾选时界面给出明确提示；删除只作用于刚交付的那份成片，不碰源视频、派生物、预览图或监管记录。
+- **只在交付成功后执行**：传送未成功、或中途取消（含 `deleting` 阶段取消）都不删本地成片。
+- **删除失败单独报告**：FTP 上传成功（收到 226）但本地删除失败时，交付仍记为 `success`，
+  `deletedLocal:false` 且 `error` 写明路径与原因，绝不谎报已删除、也不回滚已成功的传送。
+- **仅会话内有效**：勾选状态只在当前会话内记忆，不写工程配置、不落盘，服务重启即清空。
 
 ## HUD 能力与编码
 

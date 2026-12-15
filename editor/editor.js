@@ -1249,12 +1249,12 @@ function ftpTaskStatusText(task) {
     return finalVideoOfRender() === null ? '没有成功成片，请先渲染' : '尚未发送';
   }
   if (task.status === 'running') {
-    const phase = task.phase === 'uploading' ? '上传中'
+    const phase = task.phase === 'uploading' ? '传送中'
       : task.phase === 'deleting' ? '删除本地成片中' : '处理中';
     const percent = task.total > 0 ? Math.min(100, Math.floor(task.bytes * 100 / task.total)) : 0;
     return `FTP 传送中 · ${phase} ${percent}%`;
   }
-  if (task.status === 'canceled') return '已取消 · FTP 传送已中止，本地成片已保留';
+  if (task.status === 'canceled') return '已取消 · FTP 传送已取消，本地成片已保留';
   if (task.status === 'success') {
     // 交付结果与自动删除结果分开说：删除失败不能把已成功的交付说成失败。
     if (task.deletedLocal === true) return '交付成功 · FTP 传送完成；本地成片已删除';
@@ -1286,6 +1286,15 @@ function renderFtpPanel() {
   heading.className = 'hint';
   heading.textContent = `当前目录 ${state.ftpDir}（只读）`;
   nodes.push(heading);
+  // 只读浏览也能回到上级：根目录之外给一个「.. 返回上级」，与子目录按钮走同一套 browse 调用。
+  if (state.ftpDir !== '/') {
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.className = 'ftp-dir ftp-dir-up';
+    up.dataset.ftpUp = parentFtpDir(state.ftpDir);
+    up.textContent = '.. 返回上级';
+    nodes.push(up);
+  }
   for (const dir of state.ftpDirs) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -1314,7 +1323,7 @@ function renderFtpPanel() {
   ui.ftpAutoDelete.checked = state.ftpAutoDelete;
   ui.ftpAutoDeleteWarning.hidden = !state.ftpAutoDelete;
   ui.ftpAutoDeleteWarning.textContent = state.ftpAutoDelete
-    ? '已勾选「传送完自动删除」：上传成功后将永久删除刚交付的本地成片，操作不可逆；取消传送不会删除本地成片。'
+    ? '已勾选「传送完自动删除」：FTP 传送成功后将永久删除刚交付的本地成片，操作不可逆；取消传送不会删除本地成片。'
     : '';
 
   ui.ftpErrors.replaceChildren(
@@ -1386,6 +1395,14 @@ function ftpTargetFromInputs() {
   const target = { host, port };
   if (ui.ftpAnonymous.checked) return target;
   return { ...target, user: ui.ftpUser.value.trim(), password: ui.ftpPassword.value };
+}
+
+/** POSIX 语义的父目录：吃掉尾部斜杠，根目录的父目录仍是根，供只读的「返回上级」使用。 */
+function parentFtpDir(dir) {
+  const trimmed = String(dir ?? '/').replace(/\/+$/, '');
+  if (trimmed === '' || !trimmed.includes('/')) return '/';
+  const parent = trimmed.slice(0, trimmed.lastIndexOf('/'));
+  return parent === '' ? '/' : parent;
 }
 
 async function browseFtpDir(dir) {
@@ -3062,7 +3079,7 @@ async function requestQuit() {
   if (state.previewTask?.status === 'running') running.push('抽帧预览');
   if (state.prepareTask?.status === 'running') running.push('准备 8 bit 副本');
   const message = running.length > 0
-    ? `「${running.join('」「')}」还在跑，退出会中止它们。确定退出？`
+    ? `「${running.join('」「')}」还在跑，退出会取消它们。确定退出？`
     : '退出编辑器并停止本地服务？';
   if (!window.confirm(message)) return;
 
@@ -3084,7 +3101,7 @@ async function requestQuit() {
     }
     ui.shutdownOverlay.hidden = false;
     if (running.length > 0) {
-      ui.shutdownText.textContent = `已中止「${running.join('」「')}」，本地服务已停止。可以关掉这个标签页了。`;
+      ui.shutdownText.textContent = `已取消「${running.join('」「')}」，本地服务已停止。可以关掉这个标签页了。`;
     }
   } catch (error) {
     // 退出失败要把界面还原，否则用户既退不出去也点不动别的。
@@ -3147,6 +3164,11 @@ ui.ftpBrowse.addEventListener('click', () => {
 });
 
 ui.ftpDirs.addEventListener('click', (event) => {
+  const up = event.target.closest('[data-ftp-up]');
+  if (up !== null) {
+    browseFtpDir(up.dataset.ftpUp);
+    return;
+  }
   const button = event.target.closest('[data-ftp-dir]');
   if (button !== null) browseFtpDir(button.dataset.ftpDir);
 });

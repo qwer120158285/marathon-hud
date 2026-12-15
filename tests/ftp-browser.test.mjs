@@ -176,6 +176,22 @@ test(
       assert.equal(result.consoleErrors, '0');
       assert.equal(ftp.uploads.length, 1);
       assert.equal(ftp.uploads[0].path, '/uploads/final.mp4');
+
+      // 只读浏览也要能回到上级：进入子目录后出现「.. 返回上级」，点击后回到父目录（根）。
+      assert.equal(await evaluate(cdp, sessionId,
+        `document.querySelectorAll('[data-ftp-up]').length`), 1, '子目录应显示返回上级控件');
+      assert.match(await evaluate(cdp, sessionId,
+        `document.querySelector('[data-ftp-up]').textContent`), /返回上级/);
+      await evaluate(cdp, sessionId, `document.querySelector('[data-ftp-up]').click()`);
+      await waitFor(
+        cdp,
+        sessionId,
+        'document.getElementById("ftp-dir-status").textContent',
+        (value) => typeof value === 'string' && /^远程目录 \/（/.test(value),
+        '返回上级回到根目录',
+      );
+      assert.equal(await evaluate(cdp, sessionId,
+        `document.querySelectorAll('[data-ftp-up]').length`), 0, '根目录不应显示返回上级控件');
     });
   },
 );

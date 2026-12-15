@@ -2252,26 +2252,29 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
    * 删除成功或跳过都进 done；删除失败仍报交付 success，但 error 单独写明删除失败与路径。
    * 取消一旦先行（含 deleting 窗口内），直接跳过删除并落成 canceled。
    */
-  async function finishSuccessfulUpload(run, task) {
+  async function finishSuccessfulUpload(transferRunHandle, task) {
     if (transferTask !== task || task.status !== 'running') return;
-    if (run.controller.signal.aborted) {
+    if (transferRunHandle.controller.signal.aborted) {
       settleTransfer('canceled', undefined);
       return;
     }
-    if (!run.autoDelete) {
+    if (!transferRunHandle.autoDelete) {
       settleTransfer('success', undefined);
       return;
     }
 
     task.phase = 'deleting';
+    // #64 要求「取消（含删除阶段）时绝不执行自动删除」：这个短暂窗口让 deleting 阶段可被观察到，
+    // 也给删除阶段到达的取消请求留出进入时间；取消一旦先行，下面再次判定 signal 即跳过 unlink。
+    // 切勿移除该延迟——移除后 deleting 阶段取消的验收条件无法满足。
     await new Promise((resolve) => { setTimeout(resolve, AUTO_DELETE_CANCEL_GRACE_MS); });
     if (transferTask !== task || task.status !== 'running') return;
-    if (run.controller.signal.aborted) {
+    if (transferRunHandle.controller.signal.aborted) {
       settleTransfer('canceled', undefined);
       return;
     }
 
-    const outcome = deleteDeliveredFinalVideo(run, task);
+    const outcome = deleteDeliveredFinalVideo(transferRunHandle, task);
     if (outcome.ok) settleTransfer('success', undefined, true);
     else settleTransfer('success', outcome.error, false);
   }

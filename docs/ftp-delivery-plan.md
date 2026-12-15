@@ -30,7 +30,7 @@ POST /api/transfer                 {host, port?, user?, password?, remoteDir?, a
 GET  /api/transfer
   → {ok:true, task:{status, phase, bytes, total, finishedAt, error?, deletedLocal?}}
 POST /api/transfer/cancel
-  → 202 {ok:true}   中止上传、删服务器端半成品、保留本地成片
+  → 200 {ok:true, task}   中止上传、删服务器端半成品、保留本地成片；task 为当前任务快照
 ```
 
 - **成片来源**：`task.out`（最近一次成功渲染的成片），与渲染 / 预览共用同一份任务状态的
