@@ -41,7 +41,7 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
  * @param {import('node:test').TestContext} t
  * @param {{dirs?: string[], files?: Record<string, string | Buffer>,
  *          auth?: {user: string, password: string} | null,
- *          uploadDelayMs?: number}} [options]
+ *          uploadDelayMs?: number, deleteFailsFor?: string[]}} [options]
  */
 export async function startFakeFtp(t, options = {}) {
   const {
@@ -49,6 +49,7 @@ export async function startFakeFtp(t, options = {}) {
     files: initialFiles = {},
     auth = null,
     uploadDelayMs = 0,
+    deleteFailsFor = [],
   } = options;
 
   const dirs = new Set(['/']);
@@ -63,6 +64,8 @@ export async function startFakeFtp(t, options = {}) {
   const uploads = [];
   const logins = [];
   const sockets = new Set();
+  /** 人为让某些路径的 DELE 失败，用来走取消失败的分支。 */
+  const deleteFailures = new Set(deleteFailsFor.map(normalizePath));
 
   const server = createServer((socket) => {
     sockets.add(socket);
@@ -73,10 +76,12 @@ export async function startFakeFtp(t, options = {}) {
     let dataServer = null;
     let dataReady = null;
     let queue = Promise.resolve();
+    /** 控制连接提前断开 = 客户端中止了传输：STOR 留下的半成品不再补写完成标记。 */
+    let controlClosed = false;
 
     socket.write('220 fake-ftp ready\r\n');
-    socket.on('close', () => sockets.delete(socket));
-    socket.on('error', () => sockets.delete(socket));
+    socket.on('close', () => { controlClosed = true; sockets.delete(socket); });
+    socket.on('error', () => { controlClosed = true; sockets.delete(socket); });
     socket.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
       let index = buffer.indexOf('\r\n');
@@ -205,8 +210,18 @@ export async function startFakeFtp(t, options = {}) {
           await withData(async (dataSocket) => {
             socket.write('150 opening data connection\r\n');
             const chunks = [];
-            for await (const chunk of dataSocket) chunks.push(chunk);
+            // 逐块落半成品：传输未完成时也能在假服务上观察到部分内容。
+            files.set(target, Buffer.alloc(0));
+            for await (const chunk of dataSocket) {
+              chunks.push(chunk);
+              files.set(target, Buffer.concat(chunks));
+            }
             if (uploadDelayMs > 0) await sleep(uploadDelayMs);
+            if (controlClosed) {
+              // 客户端已断开：保留半成品、不记完成上传、不回 226。
+              dataSocket.end();
+              return;
+            }
             const content = Buffer.concat(chunks);
             files.set(target, content);
             uploads.push({ path: target, bytes: content.length, content });
@@ -217,6 +232,10 @@ export async function startFakeFtp(t, options = {}) {
         }
         case 'DELE': {
           const target = joinPath(cwd, argument);
+          if (deleteFailures.has(target)) {
+            socket.write('550 delete failed\r\n');
+            return;
+          }
           if (!files.delete(target)) {
             socket.write('550 file not found\r\n');
             return;

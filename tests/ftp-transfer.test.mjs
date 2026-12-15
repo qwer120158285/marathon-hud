@@ -179,7 +179,7 @@ test('发送最近一次成功渲染的成片到已有目录：同名覆盖、�
   assert.ok(!logs.join('\n').includes(secret), logs.join('\n'));
 });
 
-test('交付单例独立于渲染槽：并发 409、取消端点是最小 stub、失败有可读终态', async (t) => {
+test('交付单例独立于渲染槽：并发 409、取消真正中止、失败有可读终态', async (t) => {
   const { server } = await renderFinalVideo(t);
   const ftp = await startFakeFtp(t, { uploadDelayMs: 1200 });
 
@@ -197,15 +197,16 @@ test('交付单例独立于渲染槽：并发 409、取消端点是最小 stub�
   });
   assert.equal(renderAttempt.status, 422, JSON.stringify(renderAttempt.body));
 
-  // #61 的取消端点只回当前状态，不实现取消（#63）。
+  // #63：取消端点真正中止在途上传，200 + 当前快照，终态 canceled。
   const cancelled = await post(server, '/api/transfer/cancel', {});
-  assert.equal(cancelled.status, 202, JSON.stringify(cancelled.body));
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
   assert.equal(cancelled.body.task.status, 'running');
-  assert.equal(ftp.uploads.length, 0);
+  assert.ok(cancelled.body.task.cancelRequestedAt);
 
   const done = await waitTransferTerminal(server);
-  assert.equal(done.status, 'success');
-  assert.equal(ftp.uploads.length, 1);
+  assert.equal(done.status, 'canceled', JSON.stringify(done));
+  assert.equal(done.deletedLocal, undefined);
+  assert.equal(ftp.uploads.length, 0);
 
   const badFtp = await startFakeFtp(t, { auth: { user: 'right', password: 'right-pass' } });
   const failedStart = await post(server, '/api/transfer', {

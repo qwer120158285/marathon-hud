@@ -39,7 +39,12 @@ import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
 import { projectPreset, resolvePreset } from '../shared/presets.js';
 
-import { listRemoteDirectories, uploadFinalVideo } from './ftp-transfer.mjs';
+import {
+  listRemoteDirectories,
+  TransferCanceledError,
+  TransferCancelFailedError,
+  uploadFinalVideo,
+} from './ftp-transfer.mjs';
 import { cleanupIntermediateArtifacts } from './cleanup.mjs';
 import { createResponder } from './http-response.mjs';
 import {
@@ -2111,11 +2116,33 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
   }
 
   /**
-   * POST /api/transfer/cancel：#61 只提供最小端点与当前状态，不实现取消行为（#63）。
-   * 不终止上传、不改任务状态；返回 202 与当前快照，让下游可以沿用同一形状。
+   * POST /api/transfer/cancel：与渲染取消同构的幂等入口。
+   *
+   * 无任务 / 已终态 / 已请求过取消，都只回 200 + 当前快照，不重复投递取消动作。
+   * 首次请求立刻写 cancelRequestedAt，再由 AbortSignal 在后台中止上传、清理半成品；
+   * 终态只有 canceled（清理成功）或 failure（清理失败且写明原因）两种。
    */
   function handlePostTransferCancel({ sendJson }) {
-    sendJson(202, { ok: true, task: transferSnapshot() });
+    const task = transferTask;
+    if (task === null || task.status !== 'running' || task.cancelRequestedAt !== undefined) {
+      sendJson(200, { ok: true, task });
+      return;
+    }
+
+    task.cancelRequestedAt = new Date().toISOString();
+    const run = transferRun;
+    if (run === null || run.task !== task) {
+      // running 却没握住连接句柄：绝不谎报取消，显式失败。
+      task.status = 'failure';
+      task.phase = 'done';
+      task.finishedAt = new Date().toISOString();
+      task.error = '取消失败：找不到当前 FTP 连接记录，请人工检查服务器端半成品';
+      transferRun = null;
+      sendJson(200, { ok: true, task });
+      return;
+    }
+    run.controller.abort();
+    sendJson(200, { ok: true, task });
   }
 
   /** 交付与目录浏览共用的请求参数校验；凭据只在返回的临时对象里。 */
@@ -2171,6 +2198,8 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
         bytes: status === 'success' ? transferTask.total : transferTask.bytes,
         finishedAt: new Date().toISOString(),
         error,
+        // 只有清理成功的取消才给 canceledAt；清理失败落在 failure，不谎报已取消。
+        canceledAt: status === 'canceled' ? new Date().toISOString() : undefined,
       });
     }
     transferRun = null;
@@ -2183,13 +2212,22 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
     uploadFinalVideo(
       { ...run, localPath: run.finalVideo },
       {
+        signal: run.controller.signal,
         onProgress: (bytes) => {
           if (transferTask === task && task.status === 'running') task.bytes = bytes;
         },
       },
     ).then(
       () => settleTransfer('success', undefined),
-      (error) => settleTransfer('failure', `FTP 传送失败：${error.message}`),
+      (error) => {
+        if (error instanceof TransferCanceledError) {
+          settleTransfer('canceled', undefined);
+        } else if (error instanceof TransferCancelFailedError) {
+          settleTransfer('failure', error.message);
+        } else {
+          settleTransfer('failure', `FTP 传送失败：${error.message}`);
+        }
+      },
     );
   }
 
@@ -2245,12 +2283,18 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
       finishedAt: undefined,
       error: undefined,
       deletedLocal: undefined,
+      cancelRequestedAt: undefined,
+      canceledAt: undefined,
       out: finalVideo,
       file: path.basename(finalVideo),
       remoteDir,
     };
-    // 连接参数只进 transferRun，任务终态立即释放；不写入 task / 日志 / 监管记录。
-    transferRun = { host, port, user, password, remoteDir, finalVideo };
+    // 连接参数与取消句柄只进 transferRun，任务终态立即释放；不写入 task / 日志 / 监管记录。
+    transferRun = {
+      task: transferTask,
+      controller: new AbortController(),
+      host, port, user, password, remoteDir, finalVideo,
+    };
     launchTransfer();
     sendJson(202, { ok: true, task: transferSnapshot() });
   }
