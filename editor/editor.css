@@ -420,6 +420,20 @@ body[data-stage="preview"] .inspector .panel[data-stages~="preview"] { display: 
   gap: 6px;
 }
 
+/* 中间产物清理（#60）：成片区里的独立动作，按类别展示结果与逐条失败路径。 */
+.cleanup-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cleanup-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
+.cleanup-panel .hint { margin: 0; }
+.cleanup-panel .summary { flex: 1; }
+
 .preview-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
 .preview-panel .hint { margin: 0; }
 

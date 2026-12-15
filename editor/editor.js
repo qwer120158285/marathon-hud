@@ -97,6 +97,9 @@ const ui = {
   renderStatus: document.getElementById('render-status'),
   renderErrors: document.getElementById('render-errors'),
   renderReport: document.getElementById('render-report'),
+  cleanupStart: document.getElementById('cleanup-start'),
+  cleanupStatus: document.getElementById('cleanup-status'),
+  cleanupFailures: document.getElementById('cleanup-failures'),
   previewFrames: document.getElementById('preview-frames'),
   previewStart: document.getElementById('preview-start'),
   previewHint: document.getElementById('preview-hint'),
@@ -1188,6 +1191,57 @@ function renderRenderPanel() {
 
   renderFadePanel();
   renderPreviewPanel();
+}
+
+/** 清理结果只认服务端响应：按类别汇总删除项，失败逐条带路径展示。 */
+function showCleanupResult(body) {
+  const result = body?.result ?? {};
+  const preview = result.preview?.deleted ?? [];
+  const derived = result.derived?.deleted ?? [];
+  const failures = body?.failures ?? [];
+  const parts = [];
+  if (preview.length > 0) parts.push(`抽帧预览 ${preview.length} 项（${preview.join('、')}）`);
+  if (derived.length > 0) parts.push(`派生素材 ${derived.length} 项（${derived.join('、')}）`);
+  const head = failures.length > 0 ? '清理完成，但有失败' : '已清理';
+  ui.cleanupStatus.textContent = `${head}：${parts.length > 0 ? parts.join('；') : '没有可清理的中间产物'}；成片与监管记录未改动`;
+  ui.cleanupStatus.classList.toggle('good', failures.length === 0);
+  ui.cleanupStatus.classList.toggle('bad', failures.length > 0);
+  ui.cleanupFailures.replaceChildren(
+    ...failures.map(({ path, reason }) => messageItem('清理失败', `${path}：${reason}`, true)),
+  );
+}
+
+/** 清理中间产物：不依赖成功渲染，也不进任何任务槽；失败逐条上报，不谎报全部成功。 */
+async function cleanupIntermediateArtifacts() {
+  ui.cleanupStart.disabled = true;
+  ui.cleanupStatus.textContent = '清理中…';
+  ui.cleanupStatus.classList.remove('good', 'bad');
+  ui.cleanupFailures.replaceChildren();
+  try {
+    const response = await fetch('/api/cleanup', { method: 'POST' });
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (response.status === 202 && body?.result !== undefined) {
+      showCleanupResult(body);
+      return;
+    }
+    const errors = body?.errors ?? [`清理请求失败（HTTP ${response.status}）`];
+    ui.cleanupStatus.textContent = '清理失败';
+    ui.cleanupStatus.classList.add('bad');
+    ui.cleanupFailures.replaceChildren(
+      ...errors.map((error) => messageItem('清理请求', error, true)),
+    );
+  } catch (error) {
+    ui.cleanupStatus.textContent = '清理失败';
+    ui.cleanupStatus.classList.add('bad');
+    ui.cleanupFailures.replaceChildren(
+      messageItem('清理请求', `清理请求失败：${error.message}`, true),
+    );
+  } finally {
+    ui.cleanupStart.disabled = false;
+  }
 }
 
 /**
@@ -2766,6 +2820,10 @@ ui.save.addEventListener('click', () => {
 
 ui.renderStart.addEventListener('click', () => {
   startRender();
+});
+
+ui.cleanupStart.addEventListener('click', () => {
+  cleanupIntermediateArtifacts();
 });
 
 ui.renderCancel.addEventListener('click', () => {
