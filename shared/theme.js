@@ -31,6 +31,25 @@ export const COLORS = {
   heartRate: '#FF667D',
 };
 
+/**
+ * 数值色阶（Metric Color Ramp）：数值 → 强度的平滑着色规则（术语见 GLOSSARY）。
+ *
+ * 五档色（绿 → 黄绿 → 琥珀 → 橙 → 红）在阈值间线性插值；阈值是全局固定的绝对分界，
+ * 来自四份真实 TCX 的合并分布，不随单场变化——因此颜色表示客观强度、跨场可比。
+ * `invert: true` 表示原值越小越强（配速秒数），插值前统一取负成「越大越强」。
+ * 颜色是当前帧数值的纯函数，不做时间平滑，保证同一帧号恒定输出（ADR 0007/0011）。
+ */
+const INTENSITY_COLORS = ['#2ECC71', '#B4D34A', '#F2C14E', '#F28C3C', '#FF4D4F'];
+
+export const VALUE_RAMPS = {
+  /** 心率（bpm）：<120 绿 → ≥175 红。 */
+  heartRate: { thresholds: [120, 140, 155, 175], colors: INTENSITY_COLORS, invert: false },
+  /** 步频（spm）：<160 绿 → ≥192 红。 */
+  cadence: { thresholds: [160, 176, 184, 192], colors: INTENSITY_COLORS, invert: false },
+  /** 配速（sec/km）：按强度递增（慢→快）排列，≥5:40 绿 → ≤3:40 红。 */
+  pace: { thresholds: [340, 300, 255, 220], colors: INTENSITY_COLORS, invert: true },
+};
+
 /** 数据卡（指标组件）在 1080 短边下的样式。 */
 export const METRICS_CARD = {
   radius: 20,
