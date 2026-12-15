@@ -234,6 +234,8 @@ body[data-stage="preview"] .inspector .panel[data-stages~="preview"] { display: 
 .ftp-panel input[type="text"] { flex: 1; min-width: 120px; }
 .ftp-panel input[type="number"] { width: 74px; }
 .ftp-panel input[type="password"] { flex: 1; min-width: 120px; }
+/* #64：勾选自动删除后的不可逆警告，必须足够醒目。 */
+.ftp-panel .auto-delete-warning { color: var(--error); }
 
 .ftp-tree {
   min-height: 34px;

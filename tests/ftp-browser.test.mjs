@@ -56,11 +56,13 @@ test(
         dirs: !!document.getElementById('ftp-dirs'),
         dirStatus: !!document.getElementById('ftp-dir-status'),
         warning: !!document.getElementById('ftp-overwrite-warning'),
+        autoDeleteChecked: document.getElementById('ftp-auto-delete')?.checked,
+        autoDeleteWarningHidden: document.getElementById('ftp-auto-delete-warning')?.hidden,
         send: !!document.getElementById('ftp-send'),
         cancel: !!document.getElementById('ftp-cancel'),
         status: document.getElementById('ftp-status')?.textContent,
         errors: !!document.getElementById('ftp-errors'),
-        forbidden: ['ftp-auto-delete', 'ftp-create-dir']
+        forbidden: ['ftp-create-dir']
           .filter((id) => !!document.getElementById(id)),
         sendDisabled: document.getElementById('ftp-send')?.disabled,
         cancelDisabled: document.getElementById('ftp-cancel')?.disabled,
@@ -75,6 +77,8 @@ test(
         dirs: true,
         dirStatus: true,
         warning: true,
+        autoDeleteChecked: false,
+        autoDeleteWarningHidden: true,
         send: true,
         cancel: true,
         status: '没有成功成片，请先渲染',

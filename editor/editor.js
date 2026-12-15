@@ -110,6 +110,8 @@ const ui = {
   ftpDirs: document.getElementById('ftp-dirs'),
   ftpDirStatus: document.getElementById('ftp-dir-status'),
   ftpOverwriteWarning: document.getElementById('ftp-overwrite-warning'),
+  ftpAutoDelete: document.getElementById('ftp-auto-delete'),
+  ftpAutoDeleteWarning: document.getElementById('ftp-auto-delete-warning'),
   ftpSend: document.getElementById('ftp-send'),
   ftpCancel: document.getElementById('ftp-cancel'),
   ftpStatus: document.getElementById('ftp-status'),
@@ -215,6 +217,8 @@ const state = {
   renderOutTouched: false,
   /** 成片交付（#61）：独立任务槽与只读远程目录选择，只存会话内存。 */
   ftpTask: null,
+  /** #64：自动删除只在当前页面会话内记住，绝不写工程配置或浏览器存储。 */
+  ftpAutoDelete: ui.ftpAutoDelete.checked === true,
   ftpPollingTimer: null,
   ftpPollingInFlight: false,
   ftpActionErrors: [],
@@ -1245,12 +1249,20 @@ function ftpTaskStatusText(task) {
     return finalVideoOfRender() === null ? '没有成功成片，请先渲染' : '尚未发送';
   }
   if (task.status === 'running') {
-    const phase = task.phase === 'uploading' ? '上传中' : task.phase === 'deleting' ? '删除中' : '处理中';
+    const phase = task.phase === 'uploading' ? '上传中'
+      : task.phase === 'deleting' ? '删除本地成片中' : '处理中';
     const percent = task.total > 0 ? Math.min(100, Math.floor(task.bytes * 100 / task.total)) : 0;
     return `FTP 传送中 · ${phase} ${percent}%`;
   }
   if (task.status === 'canceled') return '已取消 · FTP 传送已中止，本地成片已保留';
-  if (task.status === 'success') return '交付成功 · FTP 传送完成';
+  if (task.status === 'success') {
+    // 交付结果与自动删除结果分开说：删除失败不能把已成功的交付说成失败。
+    if (task.deletedLocal === true) return '交付成功 · FTP 传送完成；本地成片已删除';
+    if (task.deletedLocal === false) {
+      return `交付成功 · FTP 传送完成；自动删除失败：${task.error ?? '本地成片未删除'}`;
+    }
+    return '交付成功 · FTP 传送完成';
+  }
   return `交付失败 · ${task.error ?? '未知原因'}`;
 }
 
@@ -1299,9 +1311,17 @@ function renderFtpPanel() {
     ? `目标目录已有同名文件「${fileName}」，发送时将直接覆盖。`
     : '';
 
+  ui.ftpAutoDelete.checked = state.ftpAutoDelete;
+  ui.ftpAutoDeleteWarning.hidden = !state.ftpAutoDelete;
+  ui.ftpAutoDeleteWarning.textContent = state.ftpAutoDelete
+    ? '已勾选「传送完自动删除」：上传成功后将永久删除刚交付的本地成片，操作不可逆；取消传送不会删除本地成片。'
+    : '';
+
   ui.ftpErrors.replaceChildren(
     ...state.ftpActionErrors.map((message) => messageItem('交付请求', message, true)),
     ...state.ftpDirErrors.map((message) => messageItem('目录浏览', message, true)),
+    ...(state.ftpTask?.deletedLocal === false
+      ? [messageItem('自动删除', state.ftpTask.error ?? '本地成片删除失败', true)] : []),
   );
 }
 
@@ -1410,7 +1430,7 @@ async function startFtpTransfer() {
     const response = await fetch('/api/transfer', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...target, remoteDir: state.ftpDir }),
+      body: JSON.stringify({ ...target, remoteDir: state.ftpDir, autoDelete: state.ftpAutoDelete }),
     });
     const body = await response.json().catch(() => ({
       ok: false,
@@ -3104,6 +3124,12 @@ ui.ftpToggle.addEventListener('click', () => {
   ui.ftpBody.hidden = !opened;
   ui.ftpToggle.textContent = opened ? '收起面板' : '展开面板';
   ui.ftpToggle.setAttribute('aria-expanded', String(opened));
+});
+
+ui.ftpAutoDelete.addEventListener('change', () => {
+  // 只在 JS 会话内存里切换；不落盘、不写 localStorage / sessionStorage。
+  state.ftpAutoDelete = ui.ftpAutoDelete.checked;
+  renderFtpPanel();
 });
 
 ui.ftpAnonymous.addEventListener('change', () => {

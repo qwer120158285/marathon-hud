@@ -11,6 +11,7 @@
 import { spawn } from 'node:child_process';
 import {
   createReadStream, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync,
+  unlinkSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -93,6 +94,13 @@ const INDEX_PATH = '/editor/index.html';
 
 /** 请求体上限：project.json 正常只有几 KB，给 4 MB 足够且能挡住误传的大文件。 */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+/**
+ * 自动删除进入 deleting 阶段后的短暂让出窗口（#64）：
+ * 让 UI 能看到删除阶段，也让删除阶段到达的取消请求先取到 cancelRequestedAt；
+ * 取消一旦先行，后续绝不执行 unlink。窗口结束仍以 signal.aborted 再判一次。
+ */
+const AUTO_DELETE_CANCEL_GRACE_MS = 150;
 
 /**
  * 取消的信号时序（ADR-0009 取消一节 / docs/service-supervision.md §4）：
@@ -2155,10 +2163,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       return { ok: false, status: 422, message: 'FTP 端口必须是 1–65535 的整数' };
     }
+    // 缺省即关闭；只认真正的布尔值，避免字符串 "false" 被误当成开启删除。
+    if (body?.autoDelete !== undefined && typeof body.autoDelete !== 'boolean') {
+      return { ok: false, status: 422, message: 'autoDelete 必须是布尔值' };
+    }
     return {
       ok: true,
       host,
       port,
+      autoDelete: body?.autoDelete === true,
       remoteDir: body.remoteDir === undefined || body.remoteDir === null || body.remoteDir === ''
         ? '/'
         : String(body.remoteDir),
@@ -2190,7 +2203,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
   }
 
   /** 终态统一收口：阶段进 done、写终态时间、释放本次连接参数（含凭据）。 */
-  function settleTransfer(status, error) {
+  function settleTransfer(status, error, deletedLocal) {
     if (transferTask !== null && transferTask.status === 'running') {
       Object.assign(transferTask, {
         status,
@@ -2198,11 +2211,69 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
         bytes: status === 'success' ? transferTask.total : transferTask.bytes,
         finishedAt: new Date().toISOString(),
         error,
+        deletedLocal,
         // 只有清理成功的取消才给 canceledAt；清理失败落在 failure，不谎报已取消。
         canceledAt: status === 'canceled' ? new Date().toISOString() : undefined,
       });
     }
     transferRun = null;
+  }
+
+  /**
+   * #64：自动删除只认本次交付的那一份成片。先核对它就是 transferRun.finalVideo
+   * 与 task.out 指向的同一个文件，再核对真实路径仍落在授权根内；只 unlink 这一个文件，
+   * 绝不递归、绝不碰其他成片或中间产物。失败返回带路径的独立错误文案。
+   */
+  function deleteDeliveredFinalVideo(run, task) {
+    const candidate = run.finalVideo;
+    if (typeof candidate !== 'string' || candidate === '' || candidate !== task.out
+      || path.resolve(candidate) !== path.resolve(task.out)) {
+      return {
+        ok: false,
+        error: `自动删除失败：本地成片路径与本次交付的成片不一致：${String(candidate)}`,
+      };
+    }
+    try {
+      if (lstatSync(candidate).isDirectory()) {
+        return { ok: false, error: `自动删除失败：成片路径是目录，拒绝删除：${candidate}` };
+      }
+      if (!isInsideRoots(realRoots, realpathSync(candidate))) {
+        return { ok: false, error: `自动删除失败：成片真实路径越界，拒绝删除：${candidate}` };
+      }
+      unlinkSync(candidate);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: `自动删除失败：本地成片 ${candidate} 删除失败：${error.message}` };
+    }
+  }
+
+  /**
+   * 上传成功后才进入 deleting：先给取消请求一个进入窗口，再删本地成片。
+   * 删除成功或跳过都进 done；删除失败仍报交付 success，但 error 单独写明删除失败与路径。
+   * 取消一旦先行（含 deleting 窗口内），直接跳过删除并落成 canceled。
+   */
+  async function finishSuccessfulUpload(run, task) {
+    if (transferTask !== task || task.status !== 'running') return;
+    if (run.controller.signal.aborted) {
+      settleTransfer('canceled', undefined);
+      return;
+    }
+    if (!run.autoDelete) {
+      settleTransfer('success', undefined);
+      return;
+    }
+
+    task.phase = 'deleting';
+    await new Promise((resolve) => { setTimeout(resolve, AUTO_DELETE_CANCEL_GRACE_MS); });
+    if (transferTask !== task || task.status !== 'running') return;
+    if (run.controller.signal.aborted) {
+      settleTransfer('canceled', undefined);
+      return;
+    }
+
+    const outcome = deleteDeliveredFinalVideo(run, task);
+    if (outcome.ok) settleTransfer('success', undefined, true);
+    else settleTransfer('success', outcome.error, false);
   }
 
   /** 在占用的槽内异步上传；进度只更新任务快照，不碰渲染 / 预览槽。 */
@@ -2218,7 +2289,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
         },
       },
     ).then(
-      () => settleTransfer('success', undefined),
+      () => { void finishSuccessfulUpload(run, task); },
       (error) => {
         if (error instanceof TransferCanceledError) {
           settleTransfer('canceled', undefined);
@@ -2263,7 +2334,7 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
       sendErrors(target.status, undefined, [target.message]);
       return;
     }
-    const { host, port, remoteDir, user, password } = target;
+    const { host, port, remoteDir, user, password, autoDelete } = target;
 
     const finalVideo = renderTask?.status === 'success' && typeof renderTask.out === 'string'
       ? renderTask.out
@@ -2289,11 +2360,12 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
       file: path.basename(finalVideo),
       remoteDir,
     };
-    // 连接参数与取消句柄只进 transferRun，任务终态立即释放；不写入 task / 日志 / 监管记录。
+    // 连接参数、取消句柄与自动删除开关只进 transferRun，任务终态立即释放；
+    // 不写入 task / 日志 / 监管记录；task 上只保留最终的 deletedLocal 结果。
     transferRun = {
       task: transferTask,
       controller: new AbortController(),
-      host, port, user, password, remoteDir, finalVideo,
+      host, port, user, password, remoteDir, finalVideo, autoDelete,
     };
     launchTransfer();
     sendJson(202, { ok: true, task: transferSnapshot() });
