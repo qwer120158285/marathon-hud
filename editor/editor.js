@@ -111,6 +111,7 @@ const ui = {
   ftpDirStatus: document.getElementById('ftp-dir-status'),
   ftpOverwriteWarning: document.getElementById('ftp-overwrite-warning'),
   ftpSend: document.getElementById('ftp-send'),
+  ftpCancel: document.getElementById('ftp-cancel'),
   ftpStatus: document.getElementById('ftp-status'),
   ftpErrors: document.getElementById('ftp-errors'),
   cleanupStart: document.getElementById('cleanup-start'),
@@ -1248,6 +1249,7 @@ function ftpTaskStatusText(task) {
     const percent = task.total > 0 ? Math.min(100, Math.floor(task.bytes * 100 / task.total)) : 0;
     return `FTP 传送中 · ${phase} ${percent}%`;
   }
+  if (task.status === 'canceled') return '已取消 · FTP 传送已中止，本地成片已保留';
   if (task.status === 'success') return '交付成功 · FTP 传送完成';
   return `交付失败 · ${task.error ?? '未知原因'}`;
 }
@@ -1261,8 +1263,11 @@ function renderFtpPanel() {
   if (state.ftpTask?.status === 'success') ui.ftpStatus.classList.add('good');
   if (state.ftpTask?.status === 'failure') ui.ftpStatus.classList.add('bad');
   ui.ftpStatus.textContent = ftpTaskStatusText(state.ftpTask);
+  const canceling = running && state.ftpTask?.cancelRequestedAt !== undefined;
   ui.ftpSend.disabled = finalVideo === null || running;
-  ui.ftpSend.textContent = running ? '交付中…' : '发送到 FTP';
+  ui.ftpSend.textContent = canceling ? '取消中…' : running ? '交付中…' : '发送到 FTP';
+  ui.ftpCancel.disabled = !running || canceling;
+  ui.ftpCancel.textContent = canceling ? '取消中…' : '取消交付';
 
   const nodes = [];
   const heading = document.createElement('div');
@@ -1419,6 +1424,33 @@ async function startFtpTransfer() {
     state.ftpActionErrors = body.errors ?? [`HTTP ${response.status}`];
   } catch (error) {
     state.ftpActionErrors = [`交付请求失败：${error.message}`];
+  } finally {
+    renderFtpPanel();
+  }
+}
+
+/** 取消交付：服务端幂等，界面只发一次；终态文案由轮询或响应快照带回。 */
+async function cancelFtpTransfer() {
+  state.ftpActionErrors = [];
+  ui.ftpCancel.disabled = true;
+  try {
+    const response = await fetch('/api/transfer/cancel', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (response.status === 200 && body.ok === true) {
+      state.ftpTask = body.task;
+      if (body.task?.status === 'running') startFtpPolling();
+      return;
+    }
+    state.ftpActionErrors = body.errors ?? [`HTTP ${response.status}`];
+  } catch (error) {
+    state.ftpActionErrors = [`取消交付失败：${error.message}`];
   } finally {
     renderFtpPanel();
   }
@@ -3095,6 +3127,10 @@ ui.ftpDirs.addEventListener('click', (event) => {
 
 ui.ftpSend.addEventListener('click', () => {
   startFtpTransfer();
+});
+
+ui.ftpCancel.addEventListener('click', () => {
+  cancelFtpTransfer();
 });
 
 ui.previewStart.addEventListener('click', () => {
