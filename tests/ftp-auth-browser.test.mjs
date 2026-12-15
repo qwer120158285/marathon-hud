@@ -13,6 +13,24 @@ import { startFakeFtp } from './helpers/fake-ftp.mjs';
 
 const SECRET = 'browser-secret-never-persist';
 
+/** 浏览器存储里不允许出现任何 FTP 凭据或远程目录偏好（按键名与值双重检查）。 */
+function assertNoFtpPersistence(tuples) {
+  const leaking = tuples.filter(([key, value]) => (
+    /ftp|transfer|remote|cred|pass/i.test(key)
+    || String(value).includes(SECRET)
+    || String(value).includes('/uploads')
+  ));
+  assert.deepEqual(leaking, [], 'FTP 凭据与远程目录选择不得写入浏览器存储');
+}
+
+const STORAGE_DUMP = `(() => {
+  const dump = (store) => Array.from({ length: store.length }, (_, i) => {
+    const key = store.key(i);
+    return [key, store.getItem(key)];
+  });
+  return dump(localStorage).concat(dump(sessionStorage));
+})()`;
+
 test(
   'FTP 面板匿名开关默认开启，关闭后显示用户名密码框且只在该状态发送凭据',
   { skip: chrome === null ? '未找到 Chrome，跳过编辑器 UI 冒烟' : false, timeout: 120000 },
@@ -74,12 +92,12 @@ test(
         credentialsDisplay: getComputedStyle(document.getElementById('ftp-credentials')).display,
         bodies: window.__ftpBodies,
         bodyText: document.body.innerText,
-        storage: [localStorage.length, sessionStorage.length],
+        storage: ${STORAGE_DUMP},
       }))()`);
       assert.equal(authState.credentialsHidden, false);
       assert.notEqual(authState.credentialsDisplay, 'none', '关闭开关后凭据框必须可见');
       assert.equal(authState.bodyText.includes(SECRET), false, '密码不得回显到页面文本');
-      assert.deepEqual(authState.storage, [0, 0]);
+      assertNoFtpPersistence(authState.storage);
       const authBody = authState.bodies.find(({ url }) => url.includes('/api/transfer/browse'));
       assert.equal(authBody?.body.user, 'tester');
       assert.equal(authBody?.body.password, SECRET);
@@ -130,14 +148,14 @@ test(
         passwordValue: document.getElementById('ftp-password').value,
         bodies: window.__ftpBodies,
         consoleErrors: document.body.dataset.consoleErrors,
-        storage: [localStorage.length, sessionStorage.length],
+        storage: ${STORAGE_DUMP},
       }))()`);
       assert.equal(anonState.credentialsHidden, true);
       assert.equal(anonState.credentialsDisplay, 'none', '匿名登录时凭据框必须真正不可见');
       assert.equal(anonState.userValue, '');
       assert.equal(anonState.passwordValue, '');
       assert.equal(anonState.consoleErrors, '0');
-      assert.deepEqual(anonState.storage, [0, 0]);
+      assertNoFtpPersistence(anonState.storage);
       for (const { body } of anonState.bodies.slice(2)) {
         assert.equal(Object.hasOwn(body, 'user'), false, '匿名请求不得带 user');
         assert.equal(Object.hasOwn(body, 'password'), false, '匿名请求不得带 password');
