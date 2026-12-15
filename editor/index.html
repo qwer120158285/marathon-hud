@@ -229,6 +229,32 @@
         <p class="hint" id="render-calibration-hint" hidden></p>
         <ul id="render-errors" class="message-list error"></ul>
         <pre id="render-report" class="report" hidden></pre>
+
+        <div class="ftp-panel" id="ftp-panel">
+          <div class="row row-between">
+            <h3>成片交付（FTP）</h3>
+            <button id="ftp-toggle" type="button" class="mini" aria-expanded="false">展开面板</button>
+          </div>
+          <div id="ftp-body" hidden>
+            <p class="hint">只交付最近一次成功渲染的成片；点「发送到 FTP」才联网，渲染期仍离线。协议固定 FTP，不做 SFTP / FTPS。</p>
+            <div class="row">
+              <label class="hint" for="ftp-host">服务器 IP</label>
+              <input id="ftp-host" type="text" spellcheck="false" aria-label="FTP 服务器 IP">
+              <label class="hint" for="ftp-port">端口</label>
+              <input id="ftp-port" type="number" min="1" max="65535" value="21" aria-label="FTP 端口">
+              <button id="ftp-browse" type="button">浏览目录</button>
+            </div>
+            <p class="hint">默认匿名登录，无需用户名 / 密码；地址与凭据只存服务端内存，任务终态后释放。远程目录只读，只能选已有目录。</p>
+            <div class="ftp-tree" id="ftp-dirs" data-readonly="true"></div>
+            <p class="hint" id="ftp-dir-status">尚未浏览远程目录</p>
+            <p class="hint" id="ftp-overwrite-warning" hidden></p>
+            <div class="row row-between">
+              <div id="ftp-status" class="summary">没有成功成片，请先渲染</div>
+              <button id="ftp-send" type="button" class="primary" disabled>发送到 FTP</button>
+            </div>
+            <ul id="ftp-errors" class="message-list error"></ul>
+          </div>
+        </div>
       </section>
 
       <section class="panel" data-stages="preview">

@@ -215,6 +215,54 @@ body[data-stage="preview"] .inspector .panel[data-stages~="preview"] { display: 
   cursor: pointer;
 }
 
+/* 成片交付（#61）：渲染之外的独立面板，远程目录只读、只能选已有目录。 */
+.ftp-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(110, 200, 255, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ftp-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
+.ftp-panel .row { flex-wrap: wrap; gap: 8px; }
+.ftp-panel input[type="text"] { flex: 1; min-width: 120px; }
+.ftp-panel input[type="number"] { width: 74px; }
+
+.ftp-tree {
+  min-height: 34px;
+  max-height: 150px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ftp-tree .ftp-dir {
+  text-align: left;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ftp-tree .ftp-dir[data-selected="true"] {
+  border-color: var(--accent);
+  background: rgba(110, 200, 255, 0.12);
+}
+
+.ftp-tree .ftp-file { color: var(--muted); font-size: 11px; padding-left: 8px; }
+
 .sub-row:hover { background: rgba(110, 200, 255, 0.06); }
 .sub-row input { margin: 3px 0 0; accent-color: var(--accent); }
 .sub-row .sub-main { min-width: 0; }

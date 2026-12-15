@@ -3,7 +3,11 @@
 把运动记录（TCX）渲染成带透明通道的 HUD 帧，再用 FFmpeg 与源视频合成成片。这是一个**离线**工具链：
 渲染期不联网、不读时钟，同一份配置与素材每次都得到同一段视频。
 
-首版只交付一条链路，没有第二条：
+联网边界：全项目只有两个联网点——显式的**天气快照**取数与使用者主动发起的 **FTP 成片交付**；
+两者都不参与渲染。渲染链路仍离线、确定性不变；FTP 只在点「发送到 FTP」之后联网，
+交付成功或失败都不改变渲染终态（ADR 0023）。
+
+首版只交付一条渲染链路，没有第二条：
 
 ```
 编辑器（原生 HTML + Canvas 2D，零构建）
@@ -50,7 +54,7 @@ marathon-hud/
 - 可选：本机 Chrome（基准图的浏览器侧比对；没有则跳过浏览器侧）
 
 ```bash
-npm install     # 只装一个运行时依赖 @napi-rs/canvas
+npm install     # 运行时依赖：@napi-rs/canvas（绘图）与 basic-ftp（成片交付）
 ```
 
 ## 准备素材
@@ -132,6 +136,17 @@ npm run editor          # 默认 http://127.0.0.1:8000/
   复用与正式渲染完全相同的 HUD 核心与 FFmpeg 合成规则，产物落在 `out/preview/<UTC 时间戳>/`，
   面板显示缩略图网格、可点开原图。预览与正式渲染共用单例：一方在跑时另一方 409；
   预览不支持暂停，失败也不会覆盖上一次正式渲染的报告与成片。
+- **发送到 FTP（成片交付）**：渲染成功后，渲染面板下方的「成片交付（FTP）」面板可用。
+  填服务器 IP 与端口（默认 21），默认匿名登录（界面没有用户名 / 密码与认证开关）；
+  点「浏览目录」以**只读**方式列出远程目录，只能点选已有目录，不能新建。
+  目标目录已有同名成片时界面先提示「将被覆盖」，点「发送到 FTP」后直接覆盖，不做断点续传。
+  发送对象是最近一次成功渲染任务的成片路径，不扫描目录猜文件；没有成功成片时按钮禁用并提示先渲染。
+  交付有独立单例槽，不占渲染 / 预览 / 转码槽，同一时刻只许一个交付；
+  任务状态在服务端内存，重启清空，界面显示阶段、真实字节进度与成功 / 失败终态（失败给出可读原因）。
+  协议固定 FTP，不做 SFTP / FTPS；IP / 端口 / 认证参数只存在服务端内存，终态后释放，
+  不写工程配置、不落盘、不进日志或监管记录，界面不回显密码。
+  服务端端点：`POST /api/transfer/browse`（只读列目录）、`POST /api/transfer`（启动）、
+  `GET /api/transfer`（状态）、`POST /api/transfer/cancel`（最小端点，取消行为尚未实现）。
 
 素材画幅是否匹配仍由渲染 CLI 的 ffprobe 校验链负责；画幅不符时拒绝导出，缩放 / 裁剪 / 填充需在素材
 准备阶段自行完成（见「准备素材」）。校验读的是**合成源**（新鲜的 8 bit 派生物，否则源视频）：
@@ -147,7 +162,7 @@ node editor/serve.mjs --allow-root /Users/me/Movies --allow-root /Users/me/runs
 
 `node editor/serve.mjs --help` 列出全部启动参数。
 
-下面的 §2–§6 是 CLI 的直接用法，供脚本化、只校验、试跑或核对单帧等高级场景使用；日常出片走上面的编辑器即可。
+下面的 §2–§10 是 CLI 与交付端点的直接用法，供脚本化、只校验、试跑、核对单帧或对接 FTP 等场景使用；日常出片走上面的编辑器即可。
 
 ### 2. 只校验配置与数据源
 
@@ -208,7 +223,7 @@ node cli/render.mjs --project project.json --at-frame 90
 打印第 90 帧对应的时间、插值后的配速 / 心率 / 步频 / 距离与可用性。帧号是唯一时钟
 （`t = n / fps + alignmentOffsetMs`），与实际渲染耗时无关。
 
-### 6. 天气快照（可选，唯一的联网点）
+### 6. 天气快照（可选，两个联网点之一）
 
 ```bash
 npm run weather -- --project project.json
@@ -283,6 +298,30 @@ node cli/prepare.mjs --project project.json --progress  # NDJSON：preparing / r
   摊平成 JSON（动作、理由、派生物路径、秒数与字节数、可照抄命令），供界面确认弹窗直接使用。
 - 退出码：`0` 成功（含无需转码与 `--plan`）、`2` 配置 / 计划错误、`3` 编码 / 验证 / 落记录失败、
   `4` 数据源缺失、`130` / `143` 表示被 `SIGINT` / `SIGTERM` 取消（128 + 信号，便于与失败区分）。
+
+### 10. FTP 交付（成片交付，渲染之外的联网点）
+
+编辑器的「发送到 FTP」面板是这一节的界面入口；直接调服务端时契约如下（统一错误形状
+`{ok:false,errors:[...]}`）：
+
+```
+POST /api/transfer/browse  {host, port?, remoteDir?}
+  → 200 {ok:true, dir, dirs:[...], files:[...]}   只读列目录，绝不新建
+POST /api/transfer         {host, port?, remoteDir?, user?, password?}
+  → 202 {ok:true, task:{status:'running', phase:'uploading', bytes:0, total,
+                         out, file, remoteDir, startedAt}}
+  → 409 {ok:false, errors:['没有可交付的成片：请先渲染…']}
+  → 409 {ok:false, errors:['已有 FTP 交付任务正在进行…'], task}
+GET  /api/transfer
+  → 200 {ok:true, task:{status:'running'|'success'|'failure', phase:'uploading'|'done',
+                         bytes, total, finishedAt?, error?, out, file, remoteDir}|null}
+POST /api/transfer/cancel  → 202 {ok:true, task}   #61 只返回当前状态，取消行为见后续实现
+```
+
+`status` 的终态明确区分 `success` 与 `failure`，失败时 `error` 给出可读原因；`phase` 目前只有
+`uploading` 与 `done`，为后续阶段留出扩展。成片只来自最近一次成功渲染任务的 `out`；
+同名文件由 FTP 的 `STOR` 直接覆盖；服务端不创建远程目录、不删除本地成片。
+凭据只在这一次连接的内存里，终态立即释放，任何错误文案都不含密码（ADR 0024）。
 
 ## HUD 能力与编码
 

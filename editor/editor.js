@@ -97,6 +97,18 @@ const ui = {
   renderStatus: document.getElementById('render-status'),
   renderErrors: document.getElementById('render-errors'),
   renderReport: document.getElementById('render-report'),
+  ftpPanel: document.getElementById('ftp-panel'),
+  ftpToggle: document.getElementById('ftp-toggle'),
+  ftpBody: document.getElementById('ftp-body'),
+  ftpHost: document.getElementById('ftp-host'),
+  ftpPort: document.getElementById('ftp-port'),
+  ftpBrowse: document.getElementById('ftp-browse'),
+  ftpDirs: document.getElementById('ftp-dirs'),
+  ftpDirStatus: document.getElementById('ftp-dir-status'),
+  ftpOverwriteWarning: document.getElementById('ftp-overwrite-warning'),
+  ftpSend: document.getElementById('ftp-send'),
+  ftpStatus: document.getElementById('ftp-status'),
+  ftpErrors: document.getElementById('ftp-errors'),
   previewFrames: document.getElementById('preview-frames'),
   previewStart: document.getElementById('preview-start'),
   previewHint: document.getElementById('preview-hint'),
@@ -193,6 +205,16 @@ const state = {
   renderActionErrors: [],
   /** 输出框被用户改过后，不再用项目配置的默认值覆盖。 */
   renderOutTouched: false,
+  /** 成片交付（#61）：独立任务槽与只读远程目录选择，只存会话内存。 */
+  ftpTask: null,
+  ftpPollingTimer: null,
+  ftpPollingInFlight: false,
+  ftpActionErrors: [],
+  ftpDir: '/',
+  ftpDirs: [],
+  ftpFiles: [],
+  ftpDirStatus: '尚未浏览远程目录',
+  ftpDirErrors: [],
   /** 抽帧预览任务（#42）：与正式渲染分开保存，预览失败不覆盖渲染报告。 */
   previewTask: null,
   previewPollingTimer: null,
@@ -355,6 +377,14 @@ async function loadProject(projectPath) {
   stopRenderPolling();
   stopPreviewPolling();
   stopPreparePolling();
+  stopFtpPolling();
+  state.ftpTask = null;
+  state.ftpActionErrors = [];
+  state.ftpDir = '/';
+  state.ftpDirs = [];
+  state.ftpFiles = [];
+  state.ftpDirStatus = '尚未浏览远程目录';
+  state.ftpDirErrors = [];
   state.prepareTask = null;
   state.prepareActionErrors = [];
   state.prepareSnapshot = null;
@@ -398,6 +428,7 @@ async function loadProject(projectPath) {
   await syncRenderTaskFromServer();
   await syncPreviewTaskFromServer();
   await syncPrepareTaskFromServer();
+  await syncFtpTaskFromServer();
 }
 
 /**
@@ -1188,6 +1219,200 @@ function renderRenderPanel() {
 
   renderFadePanel();
   renderPreviewPanel();
+  renderFtpPanel();
+}
+
+// ---------------------------------------------------------------------------
+// 成片交付（#61）：渲染之外的独立动作，只发最近一次成功渲染的成片
+// ---------------------------------------------------------------------------
+
+/** 成片只认成功渲染任务快照里的 out，绝不扫目录猜文件。 */
+function finalVideoOfRender() {
+  const task = state.renderTask;
+  return task?.status === 'success' && typeof task.out === 'string' ? task.out : null;
+}
+
+function ftpTaskStatusText(task) {
+  if (task === null) {
+    return finalVideoOfRender() === null ? '没有成功成片，请先渲染' : '尚未发送';
+  }
+  if (task.status === 'running') {
+    const phase = task.phase === 'uploading' ? '上传中' : task.phase === 'deleting' ? '删除中' : '处理中';
+    const percent = task.total > 0 ? Math.min(100, Math.floor(task.bytes * 100 / task.total)) : 0;
+    return `FTP 传送中 · ${phase} ${percent}%`;
+  }
+  if (task.status === 'success') return '交付成功 · FTP 传送完成';
+  return `交付失败 · ${task.error ?? '未知原因'}`;
+}
+
+/** 只读目录树：目录是按钮（可进入），文件只是文字（不可选为交付目标）。 */
+function renderFtpPanel() {
+  const finalVideo = finalVideoOfRender();
+  const running = state.ftpTask?.status === 'running';
+
+  ui.ftpStatus.classList.remove('good', 'bad');
+  if (state.ftpTask?.status === 'success') ui.ftpStatus.classList.add('good');
+  if (state.ftpTask?.status === 'failure') ui.ftpStatus.classList.add('bad');
+  ui.ftpStatus.textContent = ftpTaskStatusText(state.ftpTask);
+  ui.ftpSend.disabled = finalVideo === null || running;
+  ui.ftpSend.textContent = running ? '交付中…' : '发送到 FTP';
+
+  const nodes = [];
+  const heading = document.createElement('div');
+  heading.className = 'hint';
+  heading.textContent = `当前目录 ${state.ftpDir}（只读）`;
+  nodes.push(heading);
+  for (const dir of state.ftpDirs) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ftp-dir';
+    button.dataset.ftpDir = dir;
+    button.dataset.selected = String(dir === state.ftpDir);
+    button.textContent = `▸ ${dir}/`;
+    nodes.push(button);
+  }
+  for (const file of state.ftpFiles) {
+    const label = document.createElement('span');
+    label.className = 'ftp-file';
+    label.textContent = `· ${file}`;
+    nodes.push(label);
+  }
+  ui.ftpDirs.replaceChildren(...nodes);
+  ui.ftpDirStatus.textContent = state.ftpDirStatus;
+
+  const fileName = finalVideo === null ? null : finalVideo.split(/[\\/]/).pop();
+  const overwrite = fileName !== null && state.ftpFiles.includes(fileName);
+  ui.ftpOverwriteWarning.hidden = !overwrite;
+  ui.ftpOverwriteWarning.textContent = overwrite
+    ? `目标目录已有同名文件「${fileName}」，发送时将直接覆盖。`
+    : '';
+
+  ui.ftpErrors.replaceChildren(
+    ...state.ftpActionErrors.map((message) => messageItem('交付请求', message, true)),
+    ...state.ftpDirErrors.map((message) => messageItem('目录浏览', message, true)),
+  );
+}
+
+function stopFtpPolling() {
+  if (state.ftpPollingTimer !== null) {
+    clearInterval(state.ftpPollingTimer);
+    state.ftpPollingTimer = null;
+  }
+  state.ftpPollingInFlight = false;
+}
+
+function startFtpPolling() {
+  stopFtpPolling();
+  state.ftpPollingTimer = setInterval(async () => {
+    if (state.quitting || state.ftpPollingInFlight) return;
+    state.ftpPollingInFlight = true;
+    try {
+      const response = await fetch('/api/transfer');
+      const body = await response.json().catch(() => null);
+      if (body?.ok === true && body.task !== null) {
+        state.ftpTask = body.task;
+        renderFtpPanel();
+        if (body.task.status !== 'running') stopFtpPolling();
+      }
+    } catch (error) {
+      state.ftpActionErrors = [`查询交付任务失败：${error.message}`];
+      renderFtpPanel();
+    } finally {
+      state.ftpPollingInFlight = false;
+    }
+  }, 1000);
+}
+
+async function syncFtpTaskFromServer() {
+  try {
+    const response = await fetch('/api/transfer');
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) return;
+    state.ftpTask = body.task;
+    renderFtpPanel();
+    if (body.task?.status === 'running') startFtpPolling();
+  } catch (error) {
+    state.ftpActionErrors = [`查询交付任务失败：${error.message}`];
+    renderFtpPanel();
+  }
+}
+
+/** 界面只提供 IP + 端口，默认匿名；用户名 / 密码字段刻意不存在。 */
+function ftpTargetFromInputs() {
+  const host = ui.ftpHost.value.trim();
+  const port = Number(ui.ftpPort.value.trim() || '21');
+  if (host === '') {
+    state.ftpActionErrors = ['请填写 FTP 服务器 IP'];
+    renderFtpPanel();
+    return null;
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    state.ftpActionErrors = ['FTP 端口必须是 1–65535 的整数'];
+    renderFtpPanel();
+    return null;
+  }
+  return { host, port };
+}
+
+async function browseFtpDir(dir) {
+  const target = ftpTargetFromInputs();
+  if (target === null) return;
+  state.ftpDirErrors = [];
+  ui.ftpBrowse.disabled = true;
+  try {
+    const response = await fetch('/api/transfer/browse', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...target, remoteDir: dir }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) {
+      throw new Error((body?.errors ?? [`HTTP ${response.status}`])[0]);
+    }
+    state.ftpDir = body.dir;
+    state.ftpDirs = body.dirs ?? [];
+    state.ftpFiles = body.files ?? [];
+    state.ftpDirStatus = state.ftpDirs.length === 0
+      ? `远程目录 ${body.dir}（只读，无子目录）`
+      : `远程目录 ${body.dir}（只读，已有子目录：${state.ftpDirs.join('、')}）`;
+  } catch (error) {
+    state.ftpDirErrors = [`浏览 FTP 目录失败：${error.message}`];
+    state.ftpDirStatus = '远程目录浏览失败';
+  } finally {
+    ui.ftpBrowse.disabled = false;
+    renderFtpPanel();
+  }
+}
+
+async function startFtpTransfer() {
+  const finalVideo = finalVideoOfRender();
+  if (finalVideo === null) return;
+  const target = ftpTargetFromInputs();
+  if (target === null) return;
+
+  state.ftpActionErrors = [];
+  ui.ftpSend.disabled = true;
+  try {
+    const response = await fetch('/api/transfer', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...target, remoteDir: state.ftpDir }),
+    });
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (response.status === 202 && body.ok === true) {
+      state.ftpTask = body.task;
+      startFtpPolling();
+      return;
+    }
+    state.ftpActionErrors = body.errors ?? [`HTTP ${response.status}`];
+  } catch (error) {
+    state.ftpActionErrors = [`交付请求失败：${error.message}`];
+  } finally {
+    renderFtpPanel();
+  }
 }
 
 /**
@@ -2733,6 +2958,7 @@ async function requestQuit() {
   stopRenderPolling();
   stopPreviewPolling();
   stopPreparePolling();
+  stopFtpPolling();
   ui.quit.disabled = true;
 
   try {
@@ -2774,6 +3000,27 @@ ui.renderCancel.addEventListener('click', () => {
 
 ui.renderPause.addEventListener('click', () => {
   toggleRenderPause();
+});
+
+// 成片交付面板：折叠 / 只读目录浏览 / 发送，都不写工程配置。
+ui.ftpToggle.addEventListener('click', () => {
+  const opened = ui.ftpBody.hidden;
+  ui.ftpBody.hidden = !opened;
+  ui.ftpToggle.textContent = opened ? '收起面板' : '展开面板';
+  ui.ftpToggle.setAttribute('aria-expanded', String(opened));
+});
+
+ui.ftpBrowse.addEventListener('click', () => {
+  browseFtpDir(state.ftpDir);
+});
+
+ui.ftpDirs.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-ftp-dir]');
+  if (button !== null) browseFtpDir(button.dataset.ftpDir);
+});
+
+ui.ftpSend.addEventListener('click', () => {
+  startFtpTransfer();
 });
 
 ui.previewStart.addEventListener('click', () => {

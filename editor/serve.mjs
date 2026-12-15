@@ -39,6 +39,7 @@ import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
 import { projectPreset, resolvePreset } from '../shared/presets.js';
 
+import { listRemoteDirectories, uploadFinalVideo } from './ftp-transfer.mjs';
 import { createResponder } from './http-response.mjs';
 import {
   appendActivityEvent,
@@ -1018,6 +1019,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
    */
   let prepareTask = null;
   let prepareRun = null;
+
+  /**
+   * 成片交付（#61）：与渲染 / 预览 / 转码都无关的独立单例槽。
+   *
+   * 只有 `transferRun` 持有本次连接的 host / port / user / password，任务一终态就清空；
+   * `transferTask` 只放可展示的任务快照，绝不回显凭据。两者都只存在进程内存，重启即空。
+   */
+  let transferTask = null;
+  let transferRun = null;
 
   function runningPrepare() {
     if (prepareTask !== null && prepareTask.status === 'running') return prepareTask;
@@ -2089,6 +2099,161 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
     }
   }
 
+  /** 交付快照只放可展示字段；凭据从不进入这里，也就不会进响应或监管记录。 */
+  function transferSnapshot() {
+    return transferTask === null ? null : { ...transferTask };
+  }
+
+  /** GET /api/transfer：没有任务时明确 task:null，形状与 /api/render 一致。 */
+  function handleGetTransfer({ sendJson }) {
+    sendJson(200, { ok: true, task: transferSnapshot() });
+  }
+
+  /**
+   * POST /api/transfer/cancel：#61 只提供最小端点与当前状态，不实现取消行为（#63）。
+   * 不终止上传、不改任务状态；返回 202 与当前快照，让下游可以沿用同一形状。
+   */
+  function handlePostTransferCancel({ sendJson }) {
+    sendJson(202, { ok: true, task: transferSnapshot() });
+  }
+
+  /** 交付与目录浏览共用的请求参数校验；凭据只在返回的临时对象里。 */
+  function parseTransferTarget(body) {
+    const host = typeof body?.host === 'string' ? body.host.trim() : '';
+    if (host === '') return { ok: false, status: 422, message: '缺少 FTP 服务器 IP' };
+    const port = body.port === undefined || body.port === null || body.port === ''
+      ? 21
+      : Number(body.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { ok: false, status: 422, message: 'FTP 端口必须是 1–65535 的整数' };
+    }
+    return {
+      ok: true,
+      host,
+      port,
+      remoteDir: body.remoteDir === undefined || body.remoteDir === null || body.remoteDir === ''
+        ? '/'
+        : String(body.remoteDir),
+      user: typeof body.user === 'string' ? body.user : undefined,
+      password: typeof body.password === 'string' ? body.password : undefined,
+    };
+  }
+
+  /** POST /api/transfer/browse：只读列目录，绝不占用交付槽。 */
+  async function handlePostTransferBrowse(payload, { sendJson, sendErrors }) {
+    let body;
+    try {
+      body = JSON.parse(payload);
+    } catch (error) {
+      sendErrors(422, undefined, [`请求体不是合法 JSON：${error.message}`]);
+      return;
+    }
+    const target = parseTransferTarget(body);
+    if (!target.ok) {
+      sendErrors(target.status, undefined, [target.message]);
+      return;
+    }
+    try {
+      const listing = await listRemoteDirectories(target);
+      sendJson(200, { ok: true, ...listing });
+    } catch (error) {
+      sendErrors(502, undefined, [`浏览 FTP 目录失败：${error.message}`]);
+    }
+  }
+
+  /** 终态统一收口：阶段进 done、写终态时间、释放本次连接参数（含凭据）。 */
+  function settleTransfer(status, error) {
+    if (transferTask !== null && transferTask.status === 'running') {
+      Object.assign(transferTask, {
+        status,
+        phase: 'done',
+        bytes: status === 'success' ? transferTask.total : transferTask.bytes,
+        finishedAt: new Date().toISOString(),
+        error,
+      });
+    }
+    transferRun = null;
+  }
+
+  /** 在占用的槽内异步上传；进度只更新任务快照，不碰渲染 / 预览槽。 */
+  function launchTransfer() {
+    const run = transferRun;
+    const task = transferTask;
+    uploadFinalVideo(
+      { ...run, localPath: run.finalVideo },
+      {
+        onProgress: (bytes) => {
+          if (transferTask === task && task.status === 'running') task.bytes = bytes;
+        },
+      },
+    ).then(
+      () => settleTransfer('success', undefined),
+      (error) => settleTransfer('failure', `FTP 传送失败：${error.message}`),
+    );
+  }
+
+  /**
+   * POST /api/transfer：独立单例槽；占用后异步上传，立即回 202 与初始快照。
+   * 成片只认最近一次成功渲染任务的 `out`，绝不扫描目录猜文件。
+   */
+  function handlePostTransfer(payload, { sendJson, sendErrors }) {
+    let body;
+    try {
+      body = JSON.parse(payload);
+    } catch (error) {
+      sendErrors(422, undefined, [`请求体不是合法 JSON：${error.message}`]);
+      return;
+    }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      sendErrors(422, undefined, ['请求体必须是 JSON 对象']);
+      return;
+    }
+
+    // 忙检查 FIRST：与渲染 / 预览的单例口径一致，后到请求立刻 409。
+    if (transferTask !== null && transferTask.status === 'running') {
+      sendJson(409, {
+        ok: false,
+        errors: ['已有 FTP 交付任务正在进行，请等待本次交付结束后再发送'],
+        task: transferSnapshot(),
+      });
+      return;
+    }
+
+    const target = parseTransferTarget(body);
+    if (!target.ok) {
+      sendErrors(target.status, undefined, [target.message]);
+      return;
+    }
+    const { host, port, remoteDir, user, password } = target;
+
+    const finalVideo = renderTask?.status === 'success' && typeof renderTask.out === 'string'
+      ? renderTask.out
+      : null;
+    if (finalVideo === null || !existsSync(finalVideo)) {
+      sendErrors(409, undefined, ['没有可交付的成片：请先渲染并等待成功，再发送到 FTP']);
+      return;
+    }
+
+    const total = statSync(finalVideo).size;
+    transferTask = {
+      status: 'running',
+      phase: 'uploading',
+      bytes: 0,
+      total,
+      startedAt: new Date().toISOString(),
+      finishedAt: undefined,
+      error: undefined,
+      deletedLocal: undefined,
+      out: finalVideo,
+      file: path.basename(finalVideo),
+      remoteDir,
+    };
+    // 连接参数只进 transferRun，任务终态立即释放；不写入 task / 日志 / 监管记录。
+    transferRun = { host, port, user, password, remoteDir, finalVideo };
+    launchTransfer();
+    sendJson(202, { ok: true, task: transferSnapshot() });
+  }
+
   const server = createServer(async (request, response) => {
     const responder = createResponder(response);
     const { sendErrors, sendJson } = responder;
@@ -2247,6 +2412,52 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
             return;
           }
           await handlePostPreview(payload, responder);
+          return;
+        }
+        sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET / POST`]);
+        return;
+      }
+
+      // 成片交付（#61）：独立单例槽，不占渲染 / 预览 / 转码。
+      if (url.pathname === '/api/transfer/cancel') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        handlePostTransferCancel(responder);
+        return;
+      }
+
+      if (url.pathname === '/api/transfer/browse') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        let payload;
+        try {
+          payload = await readBody(request);
+        } catch (error) {
+          sendErrors(413, undefined, [error.message]);
+          return;
+        }
+        await handlePostTransferBrowse(payload, responder);
+        return;
+      }
+
+      if (url.pathname === '/api/transfer') {
+        if (request.method === 'GET') {
+          handleGetTransfer(responder);
+          return;
+        }
+        if (request.method === 'POST') {
+          let payload;
+          try {
+            payload = await readBody(request);
+          } catch (error) {
+            sendErrors(413, undefined, [error.message]);
+            return;
+          }
+          handlePostTransfer(payload, responder);
           return;
         }
         sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET / POST`]);
