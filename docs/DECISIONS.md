@@ -32,6 +32,9 @@
 | 0020 | 色深硬拒、帧率只提示 | Accepted（2026-12-13 修订 1：作用范围，见 ADR-0022） | spec #19 C2（素材规格门槛） |
 | 0021 | 读取工程时丢弃遗留画幅字段 | Accepted | 旧工程兼容 |
 | 0022 | 素材准入与派生素材：预览不挡色深 | Accepted | Q40–Q43（色深门禁的作用范围） |
+| 0025 | Three.js 地理场景与本地化授权素材包 | Accepted | 3D Race Video：地理引擎与场景资源策略 |
+| 0026 | 独立 3D 渲染进程与确定性 RGBA 帧管线 | Accepted | 3D Race Video：渲染进程、帧确定性与 FFmpeg 集成 |
+| 0027 | 摄像机时间轴、可复用视频模板与 Web 编辑器 | Accepted | 3D Race Video：镜头编排、模板与编辑器 |
 
 术语定义见仓库根 `GLOSSARY.md`；首版冻结规格见 `docs/SPEC-v1.md`；配置 Schema 见 `docs/schema/project.schema.json`。
 
@@ -217,3 +220,29 @@
 ### 转码参数（实现基线，可调）
 
 `-c:v libx264 -crf 14 -preset medium -pix_fmt yuv420p -c:a copy -map 0:v:0 -map 0:a?`（ADR-0022 修订 1：只映射主视频与全部音轨，`-map 0` 会因 DJI 源片的 data / 副视频流让 MP4 封装失败）。出片还会用工程 `output.codec/crf` 再压一次，中间片必须足够干净；音频不改，直接 copy。bt709 SDR 源不做 tone mapping。HDR（HLG/PQ + BT.2020）源不在本轮范围，若要做 10 bit 出片属另一次改动（HUD 合成的 8 bit RGBA 管道与 PNG 编码都要升位）。
+
+
+## 第五轮（2026-12-16）：3D Race Video 架构收敛
+
+- **状态**：Q1–Q4 决策已确认；架构基线落点 ADR-0025、ADR-0026、ADR-0027。
+- **目标**：同时支持赛事赛道预览与个人 TCX 比赛回放；采用模板自动生成初稿 + Web 编辑器人工精修。
+- **实施计划**：`docs/3d-race-video-implementation-plan.md`。
+- **第一张实施票**：[#65 Phase 0：Three.js → RGBA → FFmpeg 技术验证](https://github.com/qwer120158285/marathon-hud/issues/65)。
+
+| 决策 | 选择 | 约束 |
+| --- | --- | --- |
+| Q1 3D 引擎 | Three.js 为核心；必要时借鉴 Cesium 地理数据体系 | 地理领域模型不依赖 Three.js 类型；Cesium/3D Tiles 仅作为可选互操作来源 |
+| Q2 地图数据 | 开放数据 + 自建 3D 场景 + 精细地标模型 | 通过素材准入记录来源、许可证、归属、离线缓存与视频导出权限；正式渲染使用本地 Scene Package |
+| Q3 渲染架构 | 独立 3D 渲染进程，RGBA 流接入现有 FFmpeg | 固定帧规格、背压、有界内存、异常进程组清理；不生成逐帧 PNG 中间文件 |
+| Q4 编辑方式 | 轻量 Web 编辑器，支持镜头时间轴和属性调整 | 编辑器与正式渲染共享时间轴求值；项目与模板分离并版本化 |
+
+### 实施顺序
+
+1. Phase 0：Three.js/WebGL → RGBA → FFmpeg 技术验证，先量化目标硬件性能。
+2. Phase 1：地理数据适配与 Scene Package。
+3. Phase 2：路线动画、Camera Timeline 与自动镜头初稿。
+4. Phase 3：TCX 个人回放、HUD 对齐与 FFmpeg 合成。
+5. Phase 4：Web 镜头编辑器与模板。
+6. Phase 5：资源缓存、长任务稳定性与批量生产。
+
+本轮不改变现有 HUD-only 默认行为；Phase 0 通过前不开始大规模领域实现。
