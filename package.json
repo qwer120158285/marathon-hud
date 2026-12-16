@@ -16,10 +16,14 @@
     "golden:browser": "node tests/golden-browser.mjs",
     "golden:compare": "node tests/golden-compare.mjs",
     "accept:golden": "node tests/accept-golden.mjs",
-    "accept:video": "node tests/acceptance-video.mjs"
+    "accept:video": "node tests/acceptance-video.mjs",
+    "race3d:render": "node cli/race-3d-render.mjs",
+    "race3d:benchmark": "node scripts/race-3d-benchmark.mjs"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.100",
-    "basic-ftp": "^6.2.6"
+    "basic-ftp": "^6.2.6",
+    "puppeteer-core": "^26.2.0",
+    "three": "^0.187.0"
   }
 }

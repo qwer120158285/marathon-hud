@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Race 3D Phase 0 场景</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; overflow: hidden; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "/three/three.module.js" } }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+
+/**
+ * Phase 0 最小场景（ADR-0025）：地面、道路折线、简单建筑盒体、可移动相机。
+ *
+ * 确定性契约（ADR-0026 决策 4/5）：
+ * - 不启动 requestAnimationFrame 实时循环；只在 renderFrame(index) 调用时渲染一次；
+ * - 相机位姿只由 frameIndex 推导，不读墙钟、不依赖上一帧；
+ * - preserveDrawingBuffer + readPixels 读回 RGBA，行序翻转为 FFmpeg rawvideo 期望的
+ *   自上而下（WebGL 原点在左下）。
+ */
+const state = { ready: false, error: null, width: 0, height: 0, fps: 30 };
+
+function paramsFromQuery() {
+  const q = new URLSearchParams(location.search);
+  state.width = Math.max(1, Number(q.get('w')) || 320);
+  state.height = Math.max(1, Number(q.get('h')) || 180);
+  state.fps = Math.max(1, Number(q.get('fps')) || 30);
+}
+
+let renderer, scene, camera, gl;
+
+function buildScene(width, height) {
+  renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(width, height, false);
+  document.body.appendChild(renderer.domElement);
+  gl = renderer.getContext();
+
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x87b7d6);
+
+  // 地面
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(400, 400),
+    new THREE.MeshLambertMaterial({ color: 0x6f8f5f }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  scene.add(ground);
+
+  // 道路折线：用细长盒体沿折线段铺出可见道路
+  const roadPoints = [
+    new THREE.Vector3(-120, 0, -90),
+    new THREE.Vector3(-40, 0, -30),
+    new THREE.Vector3(30, 0, 10),
+    new THREE.Vector3(110, 0, 80),
+  ];
+  const roadMat = new THREE.MeshLambertMaterial({ color: 0x3c3c3c });
+  for (let i = 0; i < roadPoints.length - 1; i += 1) {
+    const a = roadPoints[i];
+    const b = roadPoints[i + 1];
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    const len = a.distanceTo(b);
+    const seg = new THREE.Mesh(new THREE.BoxGeometry(len, 0.4, 8), roadMat);
+    seg.position.set(mid.x, 0.2, mid.z);
+    seg.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
+    scene.add(seg);
+  }
+
+  // 简单建筑盒体：固定布局，确定性
+  const buildingMat = new THREE.MeshLambertMaterial({ color: 0xb98b6a });
+  const layout = [
+    [-70, -55, 16, 24], [-30, -70, 20, 40], [10, -50, 14, 18],
+    [50, -40, 22, 55], [-60, 30, 18, 30], [-10, 45, 26, 48],
+    [40, 55, 16, 22], [80, 20, 20, 35],
+  ];
+  for (const [x, z, w, h] of layout) {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), buildingMat);
+    box.position.set(x, h / 2, z);
+    scene.add(box);
+  }
+
+  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.1);
+  sun.position.set(60, 120, 40);
+  scene.add(sun);
+
+  camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 1000);
+}
+
+/** 相机位姿完全由 frameIndex 推导：绕场景中心缓慢移动并俯视。 */
+function placeCamera(frameIndex) {
+  const t = frameIndex / state.fps;
+  const angle = -0.6 + t * 0.04;
+  const radius = 180 - Math.min(t * 1.5, 60);
+  camera.position.set(Math.cos(angle) * radius, 70 + Math.sin(t * 0.05) * 20, Math.sin(angle) * radius);
+  camera.lookAt(0, 10, 0);
+  camera.updateProjectionMatrix();
+}
+
+function encodeBase64(bytes) {
+  // 分块转字符串，避免 String.fromCharCode(...大数组) 触发调用栈上限。
+  const CHUNK = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+/** 渲染指定帧并返回自上而下行序的 RGBA base64。 */
+function renderFrame(frameIndex) {
+  if (!Number.isInteger(frameIndex) || frameIndex < 0) {
+    throw new Error(`frameIndex 必须是非负整数，实际为 ${frameIndex}`);
+  }
+  placeCamera(frameIndex);
+  renderer.render(scene, camera);
+
+  const w = state.width;
+  const h = state.height;
+  const raw = new Uint8Array(w * h * 4);
+  gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+
+  // WebGL 原点在左下；FFmpeg rawvideo 期望自上而下，翻转行序。
+  const flipped = new Uint8Array(raw.length);
+  const stride = w * 4;
+  for (let row = 0; row < h; row += 1) {
+    flipped.set(raw.subarray((h - 1 - row) * stride, (h - row) * stride), row * stride);
+  }
+  return encodeBase64(flipped);
+}
+
+try {
+  paramsFromQuery();
+  buildScene(state.width, state.height);
+  window.__race3d = {
+    renderFrame,
+    meta: {
+      renderer: gl.getParameter(
+        gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER,
+      ),
+      version: gl.getParameter(gl.VERSION),
+      width: state.width,
+      height: state.height,
+      fps: state.fps,
+    },
+  };
+  state.ready = true;
+} catch (error) {
+  state.error = String(error?.stack ?? error);
+}
+
+window.__race3dReady = () => ({ ready: state.ready, error: state.error });
+</script>
+</body>
+</html>
