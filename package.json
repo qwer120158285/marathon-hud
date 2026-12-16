@@ -18,7 +18,10 @@
     "accept:golden": "node tests/accept-golden.mjs",
     "accept:video": "node tests/acceptance-video.mjs",
     "race3d:render": "node cli/race-3d-render.mjs",
-    "race3d:benchmark": "node scripts/race-3d-benchmark.mjs"
+    "race3d:benchmark": "node scripts/race-3d-benchmark.mjs",
+    "race3d:scene:build": "node scripts/race-3d-scene-build.mjs",
+    "race3d:scene:verify": "node scripts/race-3d-scene-build.mjs --verify-only",
+    "race3d:scene:benchmark": "node scripts/race-3d-scene-benchmark.mjs"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.100",

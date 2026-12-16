@@ -1,0 +1,174 @@
+{
+  "schemaVersion": "1.0",
+  "packageId": "guangzhou-marathon-start",
+  "name": "广州马拉松起点周边自建示意场景",
+  "version": "1.0.0",
+  "generatedAt": "2026-12-17T00:00:00Z",
+  "notes": "自建简化示意几何；非实测数据。起点坐标、道路中心线与建筑高度待官方路线与实测数据校准。详见包内 docs/self-authored-provenance.md。",
+  "builder": {
+    "name": "scripts/race-3d-scene-build.mjs",
+    "version": "0.1.0",
+    "commit": "7c08963"
+  },
+  "build": {
+    "parameters": {
+      "origin": {
+        "lon": 113.323,
+        "lat": 23.133,
+        "h": 0
+      },
+      "gridSizeMeters": 50,
+      "defaultHeightMeters": 24,
+      "extentMeters": {
+        "eastWest": 1000,
+        "northSouth": 1000
+      },
+      "geometrySource": "self-authored-v1",
+      "terrain": "flat-placeholder-grid-not-surveyed"
+    },
+    "inputVersions": {
+      "geometry": "self-authored-v1",
+      "provenanceDoc": "self-authored-provenance-v1",
+      "coordinateContract": "WGS84-ECEF-ENU-v1",
+      "tool": "0.1.0",
+      "gitCommit": "7c08963"
+    },
+    "deterministic": true
+  },
+  "extent": {
+    "minLon": 113.31811839094706,
+    "minLat": 23.128485082202772,
+    "maxLon": 113.32788193587231,
+    "maxLat": 23.13751476408604
+  },
+  "origin": {
+    "lon": 113.323,
+    "lat": 23.133,
+    "h": 0,
+    "verticalDatum": "WGS84_ELLIPSOID",
+    "verticalOffsetMeters": 0,
+    "defaultHeightMeters": 24
+  },
+  "coordinate": {
+    "inputCRS": "WGS84",
+    "localCRS": "ENU",
+    "unit": "m",
+    "axes": [
+      "+east",
+      "+north",
+      "+up"
+    ]
+  },
+  "resources": [
+    {
+      "id": "guangzhou-start-roads",
+      "role": "roads",
+      "path": "data/roads.geojson",
+      "bytes": 3028,
+      "sha256": "9672d74a4cfc95686ed1153b7d2530a100ce21124bdb3fc8690e8ebc95a1c894",
+      "featureCount": 5,
+      "license": {
+        "licenseId": "SELF-AUTHORED",
+        "licenseUrl": "https://github.com/qwer120158285/marathon-hud",
+        "attribution": "marathon-hud 自建简化示意几何，详见包内 docs/self-authored-provenance.md",
+        "source": "self-authored: Guangzhou Marathon start schematic geometry",
+        "sourceVersion": "self-authored-v1",
+        "accessedAt": "2026-12-17T00:00:00Z",
+        "redistributionAllowed": true,
+        "modificationAllowed": true,
+        "offlineCachingAllowed": true,
+        "shareAlike": false,
+        "videoExportAllowed": true,
+        "evidence": "docs/self-authored-provenance.md"
+      }
+    },
+    {
+      "id": "guangzhou-start-buildings",
+      "role": "buildings",
+      "path": "data/buildings.geojson",
+      "bytes": 17677,
+      "sha256": "f0630f6f5160e0e49875b2322f1ff512875d00df162ed19bda95691a8aea9cb8",
+      "featureCount": 21,
+      "license": {
+        "licenseId": "SELF-AUTHORED",
+        "licenseUrl": "https://github.com/qwer120158285/marathon-hud",
+        "attribution": "marathon-hud 自建简化示意几何，详见包内 docs/self-authored-provenance.md",
+        "source": "self-authored: Guangzhou Marathon start schematic geometry",
+        "sourceVersion": "self-authored-v1",
+        "accessedAt": "2026-12-17T00:00:00Z",
+        "redistributionAllowed": true,
+        "modificationAllowed": true,
+        "offlineCachingAllowed": true,
+        "shareAlike": false,
+        "videoExportAllowed": true,
+        "evidence": "docs/self-authored-provenance.md"
+      }
+    },
+    {
+      "id": "guangzhou-start-landmarks",
+      "role": "landmarks",
+      "path": "data/landmarks.geojson",
+      "bytes": 2971,
+      "sha256": "c81fc0696fb7c13c8840b136a851eeadd064412cd46932083d9629d4d564b6f1",
+      "featureCount": 8,
+      "license": {
+        "licenseId": "SELF-AUTHORED",
+        "licenseUrl": "https://github.com/qwer120158285/marathon-hud",
+        "attribution": "marathon-hud 自建简化示意几何，详见包内 docs/self-authored-provenance.md",
+        "source": "self-authored: Guangzhou Marathon start schematic geometry",
+        "sourceVersion": "self-authored-v1",
+        "accessedAt": "2026-12-17T00:00:00Z",
+        "redistributionAllowed": true,
+        "modificationAllowed": true,
+        "offlineCachingAllowed": true,
+        "shareAlike": false,
+        "videoExportAllowed": true,
+        "evidence": "docs/self-authored-provenance.md"
+      }
+    },
+    {
+      "id": "guangzhou-start-terrain",
+      "role": "terrain",
+      "path": "data/terrain.json",
+      "bytes": 4733,
+      "sha256": "27ee0f6b7e9fa86fd30472766a496b2b714f5984257bc73759b79be51139806a",
+      "featureCount": 0,
+      "license": {
+        "licenseId": "SELF-AUTHORED",
+        "licenseUrl": "https://github.com/qwer120158285/marathon-hud",
+        "attribution": "marathon-hud 自建简化示意几何，详见包内 docs/self-authored-provenance.md",
+        "source": "self-authored: Guangzhou Marathon start schematic geometry",
+        "sourceVersion": "self-authored-v1",
+        "accessedAt": "2026-12-17T00:00:00Z",
+        "redistributionAllowed": true,
+        "modificationAllowed": true,
+        "offlineCachingAllowed": true,
+        "shareAlike": false,
+        "videoExportAllowed": true,
+        "evidence": "docs/self-authored-provenance.md"
+      }
+    },
+    {
+      "id": "guangzhou-start-attribution",
+      "role": "attribution",
+      "path": "docs/self-authored-provenance.md",
+      "bytes": 1538,
+      "sha256": "93f041fa7a9c393860303dbd665fa361ff534a0ec939c7fc272a9c0912562c95",
+      "featureCount": 0,
+      "license": {
+        "licenseId": "SELF-AUTHORED",
+        "licenseUrl": "https://github.com/qwer120158285/marathon-hud",
+        "attribution": "marathon-hud 自建简化示意几何，详见包内 docs/self-authored-provenance.md",
+        "source": "self-authored: Guangzhou Marathon start schematic geometry",
+        "sourceVersion": "self-authored-v1",
+        "accessedAt": "2026-12-17T00:00:00Z",
+        "redistributionAllowed": true,
+        "modificationAllowed": true,
+        "offlineCachingAllowed": true,
+        "shareAlike": false,
+        "videoExportAllowed": true,
+        "evidence": "docs/self-authored-provenance.md"
+      }
+    }
+  ]
+}

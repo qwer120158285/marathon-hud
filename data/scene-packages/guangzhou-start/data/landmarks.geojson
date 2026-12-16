@@ -1,0 +1,141 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "start-tianhe-south-square",
+        "kind": "landmark",
+        "name": "天河体育中心南广场（起点示意）",
+        "category": "start"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          113.323,
+          23.133,
+          0
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "tianhe-stadium",
+        "kind": "landmark",
+        "name": "天河体育中心体育场（示意）",
+        "category": "stadium"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          113.3239763,
+          23.131465,
+          0.003
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "teemall",
+        "kind": "landmark",
+        "name": "天河城（示意）",
+        "category": "mall"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          113.3222189,
+          23.1356186,
+          0.007
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "victoria-plaza",
+        "kind": "landmark",
+        "name": "维多利广场（示意）",
+        "category": "plaza"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          113.3260268,
+          23.1356186,
+          0.014
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "route-control-west",
+        "kind": "landmark",
+        "name": "冼村路/南广场连接路控制点",
+        "category": "route-control"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          113.3205591,
+          23.1335418,
+          0.005
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "route-control-east",
+        "kind": "landmark",
+        "name": "体育东路/南广场连接路控制点",
+        "category": "route-control"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          113.3244645,
+          23.1335418,
+          0.002
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "route-control-north",
+        "kind": "landmark",
+        "name": "天河路/体育东路控制点",
+        "category": "route-control"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          113.3244646,
+          23.1353477,
+          0.007
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "route-control-south",
+        "kind": "landmark",
+        "name": "天河路/冼村路控制点",
+        "category": "route-control"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          113.3205591,
+          23.1353477,
+          0.01
+        ]
+      }
+    }
+  ]
+}

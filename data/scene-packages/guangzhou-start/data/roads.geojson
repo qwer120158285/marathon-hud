@@ -1,0 +1,160 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "tianhe-road",
+        "kind": "road",
+        "name": "天河路",
+        "roadClass": "primary",
+        "width": 42
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            113.3181181,
+            23.1353476,
+            0.025
+          ],
+          [
+            113.3214378,
+            23.1354199,
+            0.008
+          ],
+          [
+            113.3245622,
+            23.1353296,
+            0.007
+          ],
+          [
+            113.3278819,
+            23.1353657,
+            0.025
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "sports-east-road",
+        "kind": "road",
+        "name": "体育东路",
+        "roadClass": "secondary",
+        "width": 26
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            113.3244645,
+            23.1284852,
+            0.021
+          ],
+          [
+            113.3244645,
+            23.1319164,
+            0.003
+          ],
+          [
+            113.3245036,
+            23.1346253,
+            0.004
+          ],
+          [
+            113.3244646,
+            23.1375148,
+            0.021
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "xiancun-road",
+        "kind": "road",
+        "name": "冼村路",
+        "roadClass": "secondary",
+        "width": 24
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            113.3205592,
+            23.1284851,
+            0.025
+          ],
+          [
+            113.3205591,
+            23.1333612,
+            0.005
+          ],
+          [
+            113.3205981,
+            23.1375148,
+            0.024
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "sports-west-road",
+        "kind": "road",
+        "name": "体育西路",
+        "roadClass": "tertiary",
+        "width": 20
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            113.3188994,
+            23.1284851,
+            0.034
+          ],
+          [
+            113.3188992,
+            23.1375148,
+            0.034
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "square-link",
+        "kind": "road",
+        "name": "南广场连接路",
+        "roadClass": "service",
+        "width": 16
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            113.3205591,
+            23.1335418,
+            0.005
+          ],
+          [
+            113.3226095,
+            23.1335418,
+            0
+          ],
+          [
+            113.3244645,
+            23.1335418,
+            0.002
+          ]
+        ]
+      }
+    }
+  ]
+}

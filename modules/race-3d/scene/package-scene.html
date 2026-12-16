@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Race 3D Scene Package 场景</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; overflow: hidden; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "/three/three.module.js" } }
+</script>
+</head>
+<body>
+<script type="module">
+/**
+ * Phase 1 / ADR-0025：从本机 Scene Package 加载规范化模型并构建 Three.js 场景。
+ *
+ * 离线契约：所有 fetch 都是同源 127.0.0.1 相对路径，每个资源按 manifest 的
+ * 字节数与 SHA-256 校验后才解析；不在渲染期请求任何在线地图/地理 API。
+ * 确定性契约（ADR-0026）：不启动 rAF，相机只由 frameIndex 推导，readPixels
+ * 行序翻转为 FFmpeg rawvideo 期望的自上而下 RGBA。
+ *
+ * 扩展边界：道路以带状几何铺设、建筑以挤出体块表达、地标为占位模型；分块、
+ * 视锥裁剪、LOD 与 dispose 都集中在本页，替换精细地标模型不影响领域模型。
+ */
+import * as THREE from 'three';
+import { createGeoOrigin } from '/geo/coordinate.mjs';
+import { geoJsonToNormalized } from '/geo/adapter.mjs';
+
+const CHUNK_SIZE_METERS = 120;
+const state = {
+  ready: false, error: null, width: 0, height: 0, fps: 30,
+  scene: null, camera: null, renderer: null, gl: null,
+  chunks: [], lod: 'full', visibleChunks: 0, disposed: false,
+  counts: { roads: 0, buildings: 0, landmarks: 0, routeControls: 0, terrainVertices: 0 },
+  buildings: [], landmarks: [], materials: [],
+};
+
+function paramsFromQuery() {
+  const q = new URLSearchParams(location.search);
+  state.width = Math.max(1, Number(q.get('w')) || 320);
+  state.height = Math.max(1, Number(q.get('h')) || 180);
+  state.fps = Math.max(1, Number(q.get('fps')) || 30);
+  return q.get('pkg') || '/pkg/manifest.json';
+}
+
+function toHex(buffer) {
+  return [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** 加载并逐资源校验场景包；失败时抛出带资源路径的错误。 */
+async function loadPackage(pkgPath) {
+  const packageBase = new URL(pkgPath, location.href);
+  const manifestResponse = await fetch(packageBase.href);
+  if (!manifestResponse.ok) throw new Error(`Scene Package manifest 加载失败: ${pkgPath}`);
+  const manifest = await manifestResponse.json();
+
+  // 准入 defense-in-depth：构建期已校验，加载期再拒绝不可缓存/不可导出的包。
+  for (const entry of manifest.resources) {
+    const license = entry.license ?? {};
+    if (license.redistributionAllowed !== true || license.modificationAllowed !== true
+      || license.offlineCachingAllowed !== true || license.videoExportAllowed !== true) {
+      throw new Error(`Scene Package 资源许可不满足离线缓存/视频导出要求: ${entry.path}`);
+    }
+  }
+
+  const resources = {};
+  for (const entry of manifest.resources) {
+    const url = new URL(entry.path, packageBase);
+    // 正式渲染禁止跨源请求：manifest 中任何绝对/外部路径在此被拒绝。
+    if (url.origin !== location.origin) {
+      throw new Error(`Scene Package 资源必须是同源本地文件: ${entry.path}`);
+    }
+    const response = await fetch(url.href);
+    if (!response.ok) throw new Error(`Scene Package 资源加载失败: ${entry.path}`);
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength !== entry.bytes) {
+      throw new Error(`Scene Package 资源字节数不符: ${entry.path}`);
+    }
+    const digest = await crypto.subtle.digest('SHA-256', buffer);
+    const actual = toHex(digest);
+    if (actual !== entry.sha256) {
+      throw new Error(`Scene Package 资源 SHA-256 不匹配: ${entry.path} (${actual})`);
+    }
+    // 只有几何类资源需要解析；归属声明等文本资源只做哈希校验，不进入场景。
+    if (['roads', 'buildings', 'landmarks', 'terrain'].includes(entry.role)) {
+      resources[entry.role] = JSON.parse(new TextDecoder().decode(buffer));
+    }
+  }
+  return { manifest, resources };
+}
+
+function material(color) {
+  const result = new THREE.MeshLambertMaterial({ color });
+  state.materials.push(result);
+  return result;
+}
+
+function scenePoint(point) {
+  // ENU: +east → +x, +up → +y, +north → -z （右手系）
+  return { x: point.e, y: point.u, z: -point.n };
+}
+
+/** 道路折线 → 带宽度的水平带几何，位于地形之上 5 cm。 */
+function roadGeometry(road, verticalOffset) {
+  const positions = [];
+  const indices = [];
+  const half = road.widthMeters / 2;
+  for (let i = 0; i < road.centerline.length - 1; i += 1) {
+    const a = scenePoint(road.centerline[i]);
+    const b = scenePoint(road.centerline[i + 1]);
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const length = Math.hypot(dx, dz);
+    if (length < 1e-6) continue;
+    const px = (-dz / length) * half;
+    const pz = (dx / length) * half;
+    const y = a.y + verticalOffset + 0.05;
+    const base = positions.length / 3;
+    positions.push(
+      a.x + px, y, a.z + pz,
+      a.x - px, y, a.z - pz,
+      b.x + px, y, b.z + pz,
+      b.x - px, y, b.z - pz,
+    );
+    // 法线朝 +y（从上方可见）；顺序反了会被背面剔除，只剩悬空建筑。
+    indices.push(base, base + 2, base + 1, base + 2, base + 3, base + 1);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+/** 建筑闭合轮廓 → 挤出体块；simple LOD 用外包盒近似。 */
+function buildingGeometries(building, verticalOffset) {
+  const shape = new THREE.Shape();
+  building.footprint.forEach((point, index) => {
+    if (index === 0) shape.moveTo(point.e, point.n);
+    else shape.lineTo(point.e, point.n);
+  });
+  shape.closePath();
+  const full = new THREE.ExtrudeGeometry(shape, {
+    depth: building.heightMeters, bevelEnabled: false, steps: 1,
+  });
+  full.rotateX(-Math.PI / 2); // Shape 的 (e,n,d) → 场景 (e,d,-n)
+  const baseU = building.footprint.reduce((sum, p) => sum + p.u, 0) / building.footprint.length;
+  full.translate(0, baseU + verticalOffset, 0);
+
+  const es = building.footprint.map((p) => p.e);
+  const ns = building.footprint.map((p) => p.n);
+  const width = Math.max(...es) - Math.min(...es);
+  const depth = Math.max(...ns) - Math.min(...ns);
+  const simple = new THREE.BoxGeometry(Math.max(width, 0.1), building.heightMeters, Math.max(depth, 0.1));
+  simple.translate(
+    (Math.min(...es) + Math.max(...es)) / 2,
+    baseU + verticalOffset + building.heightMeters / 2,
+    -(Math.min(...ns) + Math.max(...ns)) / 2,
+  );
+  return { full, simple };
+}
+
+/** 地形网格：规则的 ENU 采样点，up 值来自场景包，不把 30 m DSM 当道路级高程。 */
+function terrainGeometry(grid, terrainModel) {
+  const { columns, rows, upMeters, bounds } = grid;
+  if (!Number.isInteger(columns) || !Number.isInteger(rows) || columns < 2 || rows < 2) {
+    throw new Error('TerrainGrid 至少需要 2×2 采样点');
+  }
+  if (!Array.isArray(upMeters) || upMeters.length !== columns * rows) {
+    throw new Error('TerrainGrid upMeters 数量必须等于 columns × rows');
+  }
+  // 垂直偏移以规范化 Terrain 模型为准；网格可以合法地比要素范围更大，但必须覆盖它。
+  const modelBounds = terrainModel.bounds;
+  if (bounds.minE > modelBounds.minE + 0.01 || bounds.minN > modelBounds.minN + 0.01
+    || bounds.maxE < modelBounds.maxE - 0.01 || bounds.maxN < modelBounds.maxN - 0.01) {
+    throw new Error('TerrainGrid 范围未覆盖规范化模型中的要素范围');
+  }
+  const verticalOffset = terrainModel.verticalOffsetMeters;
+  const positions = [];
+  const indices = [];
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < columns; col += 1) {
+      const e = bounds.minE + (bounds.maxE - bounds.minE) * (col / (columns - 1));
+      const n = bounds.minN + (bounds.maxN - bounds.minN) * (row / (rows - 1));
+      positions.push(e, upMeters[row * columns + col] + verticalOffset, -n);
+    }
+  }
+  for (let row = 0; row < rows - 1; row += 1) {
+    for (let col = 0; col < columns - 1; col += 1) {
+      const a = row * columns + col;
+      const b = a + 1;
+      const c = a + columns;
+      const d = c + 1;
+      // ENU 北向映射为场景 -z，按 a→b→c 绕序才能让法线朝 +y。
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  state.counts.terrainVertices = positions.length / 3;
+  return geometry;
+}
+
+function addToChunk(object, x, z) {
+  const key = `${Math.floor(x / CHUNK_SIZE_METERS)},${Math.floor(z / CHUNK_SIZE_METERS)}`;
+  let chunk = state.chunks.find((candidate) => candidate.key === key);
+  if (chunk === undefined) {
+    chunk = { key, group: new THREE.Group(), box: new THREE.Box3() };
+    state.chunks.push(chunk);
+    state.scene.add(chunk.group);
+  }
+  chunk.group.add(object);
+}
+
+function buildScene(manifest, resources) {
+  const origin = createGeoOrigin(manifest.origin);
+  const verticalOffset = manifest.origin.verticalOffsetMeters;
+  const source = { sourceId: manifest.packageId, licenseId: 'SEE_MANIFEST' };
+  const adapterOptions = {
+    origin, source,
+    defaultHeightMeters: manifest.origin.defaultHeightMeters,
+  };
+  const roadModel = geoJsonToNormalized(resources.roads, adapterOptions);
+  const buildingModel = geoJsonToNormalized(resources.buildings, adapterOptions);
+  const landmarkModel = geoJsonToNormalized(resources.landmarks, adapterOptions);
+  const terrainModel = roadModel.terrain;
+  state.counts.roads = roadModel.roads.length;
+  state.counts.buildings = buildingModel.buildings.length;
+  state.counts.landmarks = landmarkModel.landmarks.filter((item) => item.category !== 'route-control').length;
+  state.counts.routeControls = landmarkModel.landmarks.filter((item) => item.category === 'route-control').length;
+
+  const roadMat = material(0x42474b);
+  const buildingMat = material(0xb98b6a);
+  const startMat = material(0xd6272b);
+  const poiMat = material(0x3974c4);
+  const routeMat = material(0xe8a12b);
+
+  for (const road of roadModel.roads) {
+    const mesh = new THREE.Mesh(roadGeometry(road, verticalOffset), roadMat);
+    mesh.frustumCulled = true;
+    const mid = scenePoint(road.centerline[Math.floor(road.centerline.length / 2)]);
+    addToChunk(mesh, mid.x, mid.z);
+  }
+
+  for (const building of buildingModel.buildings) {
+    const { full, simple } = buildingGeometries(building, verticalOffset);
+    const fullMesh = new THREE.Mesh(full, buildingMat);
+    const simpleMesh = new THREE.Mesh(simple, buildingMat);
+    simpleMesh.visible = false;
+    fullMesh.frustumCulled = true;
+    simpleMesh.frustumCulled = true;
+    const centre = scenePoint(building.footprint[0]);
+    addToChunk(fullMesh, centre.x, centre.z);
+    addToChunk(simpleMesh, centre.x, centre.z);
+    state.buildings.push({ full: fullMesh, simple: simpleMesh });
+  }
+
+  if (resources.terrain) {
+    const mesh = new THREE.Mesh(terrainGeometry(resources.terrain, terrainModel), material(0x6f8f5f));
+    mesh.frustumCulled = true;
+    addToChunk(mesh, 0, 0);
+  }
+
+  for (const landmark of landmarkModel.landmarks) {
+    const group = new THREE.Group();
+    const position = scenePoint(landmark.position);
+    // 路线控制点用更小的琥珀色标记，与地标/起点区分；仍走同一规范化 Landmark 模型。
+    const isRouteControl = landmark.category === 'route-control';
+    const landmarkMat = isRouteControl ? routeMat
+      : (landmark.category === 'start' ? startMat : poiMat);
+    const pillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(isRouteControl ? 0.8 : 1.2, isRouteControl ? 0.8 : 1.2, 12, 8),
+      landmarkMat,
+    );
+    pillar.position.set(position.x, position.y + 6, position.z);
+    const marker = new THREE.Mesh(
+      new THREE.SphereGeometry(isRouteControl ? 2 : 3, 10, 8),
+      landmarkMat,
+    );
+    marker.position.set(position.x, position.y + 14, position.z);
+    group.add(pillar, marker);
+    group.frustumCulled = true;
+    addToChunk(group, position.x, position.z);
+    state.landmarks.push(group);
+  }
+
+  state.scene.updateMatrixWorld(true);
+  for (const chunk of state.chunks) chunk.box.setFromObject(chunk.group);
+}
+
+/**
+ * 仅为场景包加载验证服务的确定性验证镜头（继承 Phase 0）。
+ * 注意与 ADR-0027 决策 1/2「镜头编排独立于路线与地理场景」存在边界冲突：
+ * 这里没有 CameraTimeline / CameraShot，也不是可编辑的镜头编排；Phase 2 应由
+ * 时间轴求值器替换。保留最小运动只是为了让指定帧画面可区分。
+ */
+function placeCamera(frameIndex) {
+  const t = frameIndex / state.fps;
+  const angle = -0.6 + t * 0.04;
+  const radius = 180 - Math.min(t * 1.5, 60);
+  state.camera.position.set(
+    Math.cos(angle) * radius,
+    70 + Math.sin(t * 0.05) * 20,
+    Math.sin(angle) * radius,
+  );
+  state.camera.lookAt(0, 10, 0);
+  state.camera.updateProjectionMatrix();
+  state.camera.updateMatrixWorld();
+}
+
+const frustum = new THREE.Frustum();
+const viewProjection = new THREE.Matrix4();
+function updateChunkVisibility() {
+  viewProjection.multiplyMatrices(state.camera.projectionMatrix, state.camera.matrixWorldInverse);
+  frustum.setFromProjectionMatrix(viewProjection);
+  state.visibleChunks = 0;
+  for (const chunk of state.chunks) {
+    const visible = frustum.intersectsBox(chunk.box);
+    chunk.group.visible = visible;
+    if (visible) state.visibleChunks += 1;
+  }
+}
+
+function encodeBase64(bytes) {
+  const CHUNK = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
+function renderFrame(frameIndex) {
+  if (state.disposed) throw new Error('场景资源已释放，无法继续渲染');
+  if (!Number.isInteger(frameIndex) || frameIndex < 0) {
+    throw new Error(`frameIndex 必须是非负整数，实际为 ${frameIndex}`);
+  }
+  placeCamera(frameIndex);
+  updateChunkVisibility();
+  state.renderer.render(state.scene, state.camera);
+
+  const w = state.width;
+  const h = state.height;
+  const raw = new Uint8Array(w * h * 4);
+  state.gl.readPixels(0, 0, w, h, state.gl.RGBA, state.gl.UNSIGNED_BYTE, raw);
+  const flipped = new Uint8Array(raw.length);
+  const stride = w * 4;
+  for (let row = 0; row < h; row += 1) {
+    flipped.set(raw.subarray((h - 1 - row) * stride, (h - row) * stride), row * stride);
+  }
+  return encodeBase64(flipped);
+}
+
+function isEffectivelyVisible(object) {
+  let current = object;
+  while (current !== null) {
+    if (!current.visible) return false;
+    current = current.parent;
+  }
+  return true;
+}
+
+function stats() {
+  let objects = 0;
+  let triangles = 0;
+  if (!state.disposed) {
+    state.scene.traverse((object) => {
+      if (!object.isMesh || !isEffectivelyVisible(object)) return;
+      objects += 1;
+      const index = object.geometry.index;
+      triangles += (index ? index.count : object.geometry.attributes.position.count) / 3;
+    });
+  }
+  return {
+    disposed: state.disposed,
+    lod: state.lod,
+    chunks: state.chunks.length,
+    visibleChunks: state.visibleChunks,
+    objects,
+    triangles,
+    ...state.counts,
+  };
+}
+
+function dispose() {
+  if (state.disposed) return { disposed: true, objects: 0 };
+  state.scene.traverse((object) => {
+    if (object.geometry) object.geometry.dispose();
+  });
+  for (const meshMaterial of state.materials) meshMaterial.dispose();
+  state.scene.clear();
+  state.chunks.length = 0;
+  state.buildings.length = 0;
+  state.landmarks.length = 0;
+  state.disposed = true;
+  return { disposed: true, objects: state.scene.children.length };
+}
+
+function setLod(level) {
+  if (level !== 'full' && level !== 'simple') throw new Error(`不支持的 LOD: ${level}`);
+  state.lod = level;
+  for (const entry of state.buildings) {
+    entry.full.visible = level === 'full';
+    entry.simple.visible = level === 'simple';
+  }
+  for (const group of state.landmarks) group.visible = level === 'full';
+}
+
+try {
+  const pkgPath = paramsFromQuery();
+  state.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, preserveDrawingBuffer: true });
+  state.renderer.setPixelRatio(1);
+  state.renderer.setSize(state.width, state.height, false);
+  document.body.appendChild(state.renderer.domElement);
+  state.gl = state.renderer.getContext();
+
+  state.scene = new THREE.Scene();
+  state.scene.background = new THREE.Color(0x87b7d6);
+  state.scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.1);
+  sun.position.set(60, 120, 40);
+  state.scene.add(sun);
+  state.camera = new THREE.PerspectiveCamera(60, state.width / state.height, 0.1, 1000);
+
+  const { manifest, resources } = await loadPackage(pkgPath);
+  buildScene(manifest, resources);
+  placeCamera(0);
+  updateChunkVisibility();
+
+  window.__race3d = {
+    renderFrame,
+    stats,
+    dispose,
+    setLod,
+    meta: {
+      packageId: manifest.packageId,
+      packageVersion: manifest.version,
+      schemaVersion: manifest.schemaVersion,
+      renderer: state.gl.getParameter(
+        state.gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? state.gl.RENDERER,
+      ),
+      version: state.gl.getParameter(state.gl.VERSION),
+      width: state.width,
+      height: state.height,
+      fps: state.fps,
+    },
+  };
+  state.ready = true;
+} catch (error) {
+  state.error = String(error?.stack ?? error);
+}
+
+window.__race3dReady = () => ({ ready: state.ready, error: state.error });
+</script>
+</body>
+</html>
