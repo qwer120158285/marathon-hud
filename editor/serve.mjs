@@ -11,6 +11,7 @@
 import { spawn } from 'node:child_process';
 import {
   createReadStream, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync,
+  unlinkSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -39,6 +40,13 @@ import { classifyAsset, isSelectableAsset } from '../shared/asset-types.js';
 import { jointValidate } from '../shared/layout.js';
 import { projectPreset, resolvePreset } from '../shared/presets.js';
 
+import {
+  listRemoteDirectories,
+  TransferCanceledError,
+  TransferCancelFailedError,
+  uploadFinalVideo,
+} from './ftp-transfer.mjs';
+import { cleanupIntermediateArtifacts } from './cleanup.mjs';
 import { createResponder } from './http-response.mjs';
 import {
   appendActivityEvent,
@@ -86,6 +94,13 @@ const INDEX_PATH = '/editor/index.html';
 
 /** 请求体上限：project.json 正常只有几 KB，给 4 MB 足够且能挡住误传的大文件。 */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+/**
+ * 自动删除进入 deleting 阶段后的短暂让出窗口（#64）：
+ * 让 UI 能看到删除阶段，也让删除阶段到达的取消请求先取到 cancelRequestedAt；
+ * 取消一旦先行，后续绝不执行 unlink。窗口结束仍以 signal.aborted 再判一次。
+ */
+const AUTO_DELETE_CANCEL_GRACE_MS = 150;
 
 /**
  * 取消的信号时序（ADR-0009 取消一节 / docs/service-supervision.md §4）：
@@ -1018,6 +1033,15 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
    */
   let prepareTask = null;
   let prepareRun = null;
+
+  /**
+   * 成片交付（#61）：与渲染 / 预览 / 转码都无关的独立单例槽。
+   *
+   * 只有 `transferRun` 持有本次连接的 host / port / user / password，任务一终态就清空；
+   * `transferTask` 只放可展示的任务快照，绝不回显凭据。两者都只存在进程内存，重启即空。
+   */
+  let transferTask = null;
+  let transferRun = null;
 
   function runningPrepare() {
     if (prepareTask !== null && prepareTask.status === 'running') return prepareTask;
@@ -2089,6 +2113,308 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
     }
   }
 
+  /** 交付快照只放可展示字段；凭据从不进入这里，也就不会进响应或监管记录。 */
+  function transferSnapshot() {
+    return transferTask === null ? null : { ...transferTask };
+  }
+
+  /** GET /api/transfer：没有任务时明确 task:null，形状与 /api/render 一致。 */
+  function handleGetTransfer({ sendJson }) {
+    sendJson(200, { ok: true, task: transferSnapshot() });
+  }
+
+  /**
+   * POST /api/transfer/cancel：与渲染取消同构的幂等入口。
+   *
+   * 无任务 / 已终态 / 已请求过取消，都只回 200 + 当前快照，不重复投递取消动作。
+   * 首次请求立刻写 cancelRequestedAt，再由 AbortSignal 在后台中止上传、清理半成品；
+   * 终态只有 canceled（清理成功）或 failure（清理失败且写明原因）两种。
+   */
+  function handlePostTransferCancel({ sendJson }) {
+    const task = transferTask;
+    if (task === null || task.status !== 'running' || task.cancelRequestedAt !== undefined) {
+      sendJson(200, { ok: true, task });
+      return;
+    }
+
+    task.cancelRequestedAt = new Date().toISOString();
+    const run = transferRun;
+    if (run === null || run.task !== task) {
+      // running 却没握住连接句柄：绝不谎报取消，显式失败。
+      task.status = 'failure';
+      task.phase = 'done';
+      task.finishedAt = new Date().toISOString();
+      task.error = '取消失败：找不到当前 FTP 连接记录，请人工检查服务器端半成品';
+      transferRun = null;
+      sendJson(200, { ok: true, task });
+      return;
+    }
+    run.controller.abort();
+    sendJson(200, { ok: true, task });
+  }
+
+  /** 交付与目录浏览共用的请求参数校验；凭据只在返回的临时对象里。 */
+  function parseTransferTarget(body) {
+    const host = typeof body?.host === 'string' ? body.host.trim() : '';
+    if (host === '') return { ok: false, status: 422, message: '缺少 FTP 服务器 IP' };
+    const port = body.port === undefined || body.port === null || body.port === ''
+      ? 21
+      : Number(body.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { ok: false, status: 422, message: 'FTP 端口必须是 1–65535 的整数' };
+    }
+    // 缺省即关闭；只认真正的布尔值，避免字符串 "false" 被误当成开启删除。
+    if (body?.autoDelete !== undefined && typeof body.autoDelete !== 'boolean') {
+      return { ok: false, status: 422, message: 'autoDelete 必须是布尔值' };
+    }
+    return {
+      ok: true,
+      host,
+      port,
+      autoDelete: body?.autoDelete === true,
+      remoteDir: body.remoteDir === undefined || body.remoteDir === null || body.remoteDir === ''
+        ? '/'
+        : String(body.remoteDir),
+      user: typeof body.user === 'string' ? body.user : undefined,
+      password: typeof body.password === 'string' ? body.password : undefined,
+    };
+  }
+
+  /** POST /api/transfer/browse：只读列目录，绝不占用交付槽。 */
+  async function handlePostTransferBrowse(payload, { sendJson, sendErrors }) {
+    let body;
+    try {
+      body = JSON.parse(payload);
+    } catch (error) {
+      sendErrors(422, undefined, [`请求体不是合法 JSON：${error.message}`]);
+      return;
+    }
+    const target = parseTransferTarget(body);
+    if (!target.ok) {
+      sendErrors(target.status, undefined, [target.message]);
+      return;
+    }
+    try {
+      const listing = await listRemoteDirectories(target);
+      sendJson(200, { ok: true, ...listing });
+    } catch (error) {
+      sendErrors(502, undefined, [`浏览 FTP 目录失败：${error.message}`]);
+    }
+  }
+
+  /** 终态统一收口：阶段进 done、写终态时间、释放本次连接参数（含凭据）。 */
+  function settleTransfer(status, error, deletedLocal) {
+    if (transferTask !== null && transferTask.status === 'running') {
+      Object.assign(transferTask, {
+        status,
+        phase: 'done',
+        bytes: status === 'success' ? transferTask.total : transferTask.bytes,
+        finishedAt: new Date().toISOString(),
+        error,
+        deletedLocal,
+        // 只有清理成功的取消才给 canceledAt；清理失败落在 failure，不谎报已取消。
+        canceledAt: status === 'canceled' ? new Date().toISOString() : undefined,
+      });
+    }
+    transferRun = null;
+  }
+
+  /**
+   * #64：自动删除只认本次交付的那一份成片。先核对它就是 transferRun.finalVideo
+   * 与 task.out 指向的同一个文件，再核对真实路径仍落在授权根内；只 unlink 这一个文件，
+   * 绝不递归、绝不碰其他成片或中间产物。失败返回带路径的独立错误文案。
+   */
+  function deleteDeliveredFinalVideo(run, task) {
+    const candidate = run.finalVideo;
+    if (typeof candidate !== 'string' || candidate === '' || candidate !== task.out
+      || path.resolve(candidate) !== path.resolve(task.out)) {
+      return {
+        ok: false,
+        error: `自动删除失败：本地成片路径与本次交付的成片不一致：${String(candidate)}`,
+      };
+    }
+    try {
+      if (lstatSync(candidate).isDirectory()) {
+        return { ok: false, error: `自动删除失败：成片路径是目录，拒绝删除：${candidate}` };
+      }
+      if (!isInsideRoots(realRoots, realpathSync(candidate))) {
+        return { ok: false, error: `自动删除失败：成片真实路径越界，拒绝删除：${candidate}` };
+      }
+      unlinkSync(candidate);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: `自动删除失败：本地成片 ${candidate} 删除失败：${error.message}` };
+    }
+  }
+
+  /**
+   * 上传成功后才进入 deleting：先给取消请求一个进入窗口，再删本地成片。
+   * 删除成功或跳过都进 done；删除失败仍报交付 success，但 error 单独写明删除失败与路径。
+   * 取消一旦先行（含 deleting 窗口内），直接跳过删除并落成 canceled。
+   */
+  async function finishSuccessfulUpload(transferRunHandle, task) {
+    if (transferTask !== task || task.status !== 'running') return;
+    if (transferRunHandle.controller.signal.aborted) {
+      settleTransfer('canceled', undefined);
+      return;
+    }
+    if (!transferRunHandle.autoDelete) {
+      settleTransfer('success', undefined);
+      return;
+    }
+
+    task.phase = 'deleting';
+    // #64 要求「取消（含删除阶段）时绝不执行自动删除」：这个短暂窗口让 deleting 阶段可被观察到，
+    // 也给删除阶段到达的取消请求留出进入时间；取消一旦先行，下面再次判定 signal 即跳过 unlink。
+    // 切勿移除该延迟——移除后 deleting 阶段取消的验收条件无法满足。
+    await new Promise((resolve) => { setTimeout(resolve, AUTO_DELETE_CANCEL_GRACE_MS); });
+    if (transferTask !== task || task.status !== 'running') return;
+    if (transferRunHandle.controller.signal.aborted) {
+      settleTransfer('canceled', undefined);
+      return;
+    }
+
+    const outcome = deleteDeliveredFinalVideo(transferRunHandle, task);
+    if (outcome.ok) settleTransfer('success', undefined, true);
+    else settleTransfer('success', outcome.error, false);
+  }
+
+  /** 在占用的槽内异步上传；进度只更新任务快照，不碰渲染 / 预览槽。 */
+  function launchTransfer() {
+    const run = transferRun;
+    const task = transferTask;
+    uploadFinalVideo(
+      { ...run, localPath: run.finalVideo },
+      {
+        signal: run.controller.signal,
+        onProgress: (bytes) => {
+          if (transferTask === task && task.status === 'running') task.bytes = bytes;
+        },
+      },
+    ).then(
+      () => { void finishSuccessfulUpload(run, task); },
+      (error) => {
+        if (error instanceof TransferCanceledError) {
+          settleTransfer('canceled', undefined);
+        } else if (error instanceof TransferCancelFailedError) {
+          settleTransfer('failure', error.message);
+        } else {
+          settleTransfer('failure', `FTP 传送失败：${error.message}`);
+        }
+      },
+    );
+  }
+
+  /**
+   * POST /api/transfer：独立单例槽；占用后异步上传，立即回 202 与初始快照。
+   * 成片只认最近一次成功渲染任务的 `out`，绝不扫描目录猜文件。
+   */
+  function handlePostTransfer(payload, { sendJson, sendErrors }) {
+    let body;
+    try {
+      body = JSON.parse(payload);
+    } catch (error) {
+      sendErrors(422, undefined, [`请求体不是合法 JSON：${error.message}`]);
+      return;
+    }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      sendErrors(422, undefined, ['请求体必须是 JSON 对象']);
+      return;
+    }
+
+    // 忙检查 FIRST：与渲染 / 预览的单例口径一致，后到请求立刻 409。
+    if (transferTask !== null && transferTask.status === 'running') {
+      sendJson(409, {
+        ok: false,
+        errors: ['已有 FTP 交付任务正在进行，请等待本次交付结束后再发送'],
+        task: transferSnapshot(),
+      });
+      return;
+    }
+
+    const target = parseTransferTarget(body);
+    if (!target.ok) {
+      sendErrors(target.status, undefined, [target.message]);
+      return;
+    }
+    const { host, port, remoteDir, user, password, autoDelete } = target;
+
+    const finalVideo = renderTask?.status === 'success' && typeof renderTask.out === 'string'
+      ? renderTask.out
+      : null;
+    if (finalVideo === null || !existsSync(finalVideo)) {
+      sendErrors(409, undefined, ['没有可交付的成片：请先渲染并等待成功，再发送到 FTP']);
+      return;
+    }
+
+    const total = statSync(finalVideo).size;
+    transferTask = {
+      status: 'running',
+      phase: 'uploading',
+      bytes: 0,
+      total,
+      startedAt: new Date().toISOString(),
+      finishedAt: undefined,
+      error: undefined,
+      deletedLocal: undefined,
+      cancelRequestedAt: undefined,
+      canceledAt: undefined,
+      out: finalVideo,
+      file: path.basename(finalVideo),
+      remoteDir,
+    };
+    // 连接参数、取消句柄与自动删除开关只进 transferRun，任务终态立即释放；
+    // 不写入 task / 日志 / 监管记录；task 上只保留最终的 deletedLocal 结果。
+    transferRun = {
+      task: transferTask,
+      controller: new AbortController(),
+      host, port, user, password, remoteDir, finalVideo, autoDelete,
+    };
+    launchTransfer();
+    sendJson(202, { ok: true, task: transferSnapshot() });
+  }
+
+  /**
+   * POST /api/cleanup：清理中间产物。请求体可省略；带 `paths` 时只清指定路径。
+   * 删除失败逐条带路径与原因返回，`ok` 只在实际没有失败时为 true。
+   */
+  async function handlePostCleanup(payload, { sendJson, sendErrors }) {
+    let paths;
+    if (payload !== undefined && payload.trim() !== '') {
+      let parsed;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        sendErrors(422, undefined, ['请求体不是合法 JSON']);
+        return;
+      }
+      if (parsed !== null && typeof parsed === 'object' && parsed.paths !== undefined) {
+        if (!Array.isArray(parsed.paths)) {
+          sendErrors(422, undefined, ['paths 必须是字符串数组']);
+          return;
+        }
+        paths = parsed.paths;
+      }
+    }
+
+    const outcome = cleanupIntermediateArtifacts({ root: absoluteRoot, paths });
+    if (outcome.rejected) {
+      sendErrors(403, undefined, [outcome.rejected.reason]);
+      return;
+    }
+
+    const { result } = outcome;
+    const deleted = [...result.preview.deleted, ...result.derived.deleted];
+    const failures = [...result.preview.failures, ...result.derived.failures];
+    sendJson(202, {
+      ok: failures.length === 0,
+      result,
+      deleted,
+      failures,
+      errors: failures.map(({ path: failedPath, reason }) => `${failedPath}：${reason}`),
+    });
+  }
+
   const server = createServer(async (request, response) => {
     const responder = createResponder(response);
     const { sendErrors, sendJson } = responder;
@@ -2224,6 +2550,23 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
         return;
       }
 
+      // 中间产物清理是独立动作：不读任务状态、不占渲染 / 预览单例槽。
+      if (url.pathname === '/api/cleanup') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        let payload;
+        try {
+          payload = await readBody(request);
+        } catch (error) {
+          sendErrors(413, undefined, [error.message]);
+          return;
+        }
+        await handlePostCleanup(payload, responder);
+        return;
+      }
+
       if (url.pathname === '/api/preview/image') {
         if (request.method !== 'GET' && request.method !== 'HEAD') {
           sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET`]);
@@ -2247,6 +2590,52 @@ export function createEditorServer({ root = REPO_ROOT, allowRoots, probe = probe
             return;
           }
           await handlePostPreview(payload, responder);
+          return;
+        }
+        sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET / POST`]);
+        return;
+      }
+
+      // 成片交付（#61）：独立单例槽，不占渲染 / 预览 / 转码。
+      if (url.pathname === '/api/transfer/cancel') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        handlePostTransferCancel(responder);
+        return;
+      }
+
+      if (url.pathname === '/api/transfer/browse') {
+        if (request.method !== 'POST') {
+          sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 POST`]);
+          return;
+        }
+        let payload;
+        try {
+          payload = await readBody(request);
+        } catch (error) {
+          sendErrors(413, undefined, [error.message]);
+          return;
+        }
+        await handlePostTransferBrowse(payload, responder);
+        return;
+      }
+
+      if (url.pathname === '/api/transfer') {
+        if (request.method === 'GET') {
+          handleGetTransfer(responder);
+          return;
+        }
+        if (request.method === 'POST') {
+          let payload;
+          try {
+            payload = await readBody(request);
+          } catch (error) {
+            sendErrors(413, undefined, [error.message]);
+            return;
+          }
+          handlePostTransfer(payload, responder);
           return;
         }
         sendErrors(405, undefined, [`不支持的请求方法 ${request.method}，只允许 GET / POST`]);

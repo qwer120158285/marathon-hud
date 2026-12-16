@@ -14,7 +14,7 @@ import {
   isBottomAnchor,
   resolveComponentRect,
 } from './layout.js';
-import { COLORS, FONT_FAMILY, resolveTheme } from './theme.js';
+import { COLORS, FONT_FAMILY, resolveTheme, VALUE_RAMPS } from './theme.js';
 import {
   DEFAULT_TIMEZONE,
   mergeWeatherValues,
@@ -110,6 +110,51 @@ function formatPace(secPerKm) {
   return `${Math.floor(total / 60)}:${pad2(total % 60)}`;
 }
 
+/** `#RRGGBB` → `[r, g, b]`。 */
+function hexToRgb(hex) {
+  const n = Number.parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+}
+
+/** 两个 RGB 颜色按 t∈[0,1] 线性插值，取整回 `#RRGGBB`。色阶两端与插值都是纯函数。 */
+function mixRgb(from, to, t) {
+  const a = hexToRgb(from);
+  const b = hexToRgb(to);
+  const channel = (i) => Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, '0');
+  return `#${channel(0)}${channel(1)}${channel(2)}`;
+}
+
+/**
+ * 数值 → 色阶颜色（数值色阶，见 GLOSSARY）。
+ *
+ * 五档色对应五个锚点：thresholds 的四点 + 末端外推一个等距点。
+ * 值低于首锚点取第一色、高于末锚点取最后一色，落在两锚点之间线性插值，
+ * 因此颜色连续平滑、无跳变。`invert` 用于配速这类「越小越强」的指标。
+ *
+ * @param {number} value 当前帧的原始数值（非格式化字符串）
+ * @param {{ thresholds: number[], colors: string[], invert: boolean }} ramp
+ * @returns {string} `#RRGGBB`
+ */
+export function rampColorAt(value, ramp) {
+  if (!Number.isFinite(value)) return ramp.colors[0];
+  const sign = ramp.invert ? -1 : 1;
+  const scaled = value * sign;
+  // 按缩放后的值升序：invert 指标（配速）翻转后方向反转，排序让锚点始终「弱→强」。
+  const stops = ramp.thresholds.map((edge) => edge * sign).sort((a, b) => a - b);
+  const colors = ramp.colors;
+  // 五个颜色锚点：四个阈值 + 末端按最后一段间距外推，让最强一档也有完整色。
+  const anchors = [...stops, stops[3] + (stops[3] - stops[2])];
+  if (scaled <= anchors[0]) return colors[0];
+  if (scaled >= anchors[4]) return colors[4];
+  for (let i = 0; i < 4; i += 1) {
+    if (scaled <= anchors[i + 1]) {
+      const t = (scaled - anchors[i]) / (anchors[i + 1] - anchors[i]);
+      return mixRgb(colors[i], colors[i + 1], t);
+    }
+  }
+  return colors[4];
+}
+
 /**
  * 数据卡的行定义，顺序即绘制顺序（ADR 0004：默认三行 PACE / HR / CAD）。
  * `availability` 对应 data/availability.mjs 的字段名；带 `subcomponent` 的行是可选项，
@@ -123,6 +168,9 @@ const METRIC_ROWS = [
     availability: 'pace',
     field: 'paceSecPerKm',
     color: COLORS.value,
+    // 预留槽位：配速最长 m:ss（含两位分钟，如 10:12），单位固定在其右缘之外。
+    slot: '88:88',
+    ramp: VALUE_RAMPS.pace,
     format: formatPace,
   },
   {
@@ -131,7 +179,9 @@ const METRIC_ROWS = [
     unit: 'BPM',
     availability: 'heartRate',
     field: 'heartRateBpm',
-    color: COLORS.heartRate,
+    color: COLORS.value,
+    slot: '888',
+    ramp: VALUE_RAMPS.heartRate,
     format: (value) => (Number.isFinite(value) ? String(Math.round(value)) : null),
   },
   {
@@ -141,6 +191,8 @@ const METRIC_ROWS = [
     availability: 'cadence',
     field: 'cadenceSpm',
     color: COLORS.value,
+    slot: '888',
+    ramp: VALUE_RAMPS.cadence,
     format: (value) => (Number.isFinite(value) ? String(Math.round(value)) : null),
   },
   {
@@ -151,6 +203,7 @@ const METRIC_ROWS = [
     field: 'powerWatts',
     subcomponent: 'power',
     color: COLORS.value,
+    slot: '8888',
     format: (value) => (Number.isFinite(value) ? String(Math.round(value)) : null),
   },
   {
@@ -161,6 +214,7 @@ const METRIC_ROWS = [
     field: 'altitudeM',
     subcomponent: 'elevation',
     color: COLORS.value,
+    slot: '8888',
     format: (value) => (Number.isFinite(value) ? String(Math.round(value)) : null),
   },
 ];
@@ -244,15 +298,15 @@ function planMetrics(ctx, { preset, component, metrics }) {
       baseline: labelBaseline,
     });
 
-    // 单位位置以计划时的数值宽度为准；数值等宽，数字位数不变时不会推动单位。
-    const value = row.format(metrics?.[row.field]);
-    const valueWidth = value === null ? 0 : measureTabularText(ctx, value, valueTabular);
+    // 单位位置按该行的最大位数预留槽位（而非参考帧的实测宽度）：数值左对齐、单位固定，
+    // 任一场实时数值都不会比槽位更宽，因此不会推动单位、更不会盖住它（横屏三位数心率 bug）。
+    const slotWidth = measureTabularText(ctx, row.slot, valueTabular);
 
     staticTexts.push({
       text: row.unit,
       font: unitFont,
       color: COLORS.label,
-      x: textX + valueWidth + theme.unitGap,
+      x: textX + slotWidth + theme.unitGap,
       baseline: valueBaseline,
     });
 
@@ -262,9 +316,10 @@ function planMetrics(ctx, { preset, component, metrics }) {
       format: row.format,
       font: valueFont,
       color: row.color,
+      ramp: row.ramp,
       x: textX,
       baseline: valueBaseline,
-      value,
+      value: row.format(metrics?.[row.field]),
       tabular: valueTabular,
     });
   });
@@ -1256,7 +1311,10 @@ export function drawFrame(ctx, { preset, metrics, static: staticLayer }) {
       // 该时刻取不到值就不画数字：不留占位、不写 0（ADR 0004）。
       if (value === null) continue;
       ctx.font = entry.font;
-      ctx.fillStyle = entry.color;
+      // 有色阶的行按当前帧原始数值取色（纯函数、逐帧确定）；无则沿用固定色。
+      ctx.fillStyle = entry.ramp === undefined
+        ? entry.color
+        : rampColorAt(metrics?.[entry.field], entry.ramp);
       drawTabularText(ctx, value, entry.x, entry.baseline, entry.tabular);
     }
 

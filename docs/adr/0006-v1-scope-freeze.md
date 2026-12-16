@@ -31,7 +31,7 @@ HTML + Canvas 编辑器（原生、无构建）
 | 编辑器 | 原生 HTML + CSS + JavaScript |
 | 编辑器绘图 | 浏览器 Canvas 2D |
 | CLI | Node.js |
-| CLI 绘图 | `@napi-rs/canvas` |
+| CLI 绘图 | `@napi-rs/canvas`[^deps-revision] |
 | 共享绘制 | 独立 JS 绘制模块 |
 | 项目配置 | `project.json` |
 | 视频合成 | FFmpeg |
@@ -188,3 +188,6 @@ GET /api/render
 `ADR-0007` 已记录渲染核心与正式 / 预览适配器的分层；任务控制与进度协议已由 `ADR-0009`
 （`docs/adr/0009-render-task-control.md`）落地，本修订 2 的解禁条款以该 ADR 为实现口径。
 修订 1 / 修订 2 的决策内容不因 ADR-0009 的创建而改写。
+
+[^deps-revision]: 依赖冻结表的明确修订：成片交付新增单一运行时依赖 `basic-ftp`，见
+  `docs/adr/0024-ftp-dependency-and-credentials.md`。渲染链路的依赖范围不变。

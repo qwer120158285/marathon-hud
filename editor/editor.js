@@ -97,6 +97,28 @@ const ui = {
   renderStatus: document.getElementById('render-status'),
   renderErrors: document.getElementById('render-errors'),
   renderReport: document.getElementById('render-report'),
+  ftpPanel: document.getElementById('ftp-panel'),
+  ftpToggle: document.getElementById('ftp-toggle'),
+  ftpBody: document.getElementById('ftp-body'),
+  ftpHost: document.getElementById('ftp-host'),
+  ftpPort: document.getElementById('ftp-port'),
+  ftpAnonymous: document.getElementById('ftp-anonymous'),
+  ftpCredentials: document.getElementById('ftp-credentials'),
+  ftpUser: document.getElementById('ftp-user'),
+  ftpPassword: document.getElementById('ftp-password'),
+  ftpBrowse: document.getElementById('ftp-browse'),
+  ftpDirs: document.getElementById('ftp-dirs'),
+  ftpDirStatus: document.getElementById('ftp-dir-status'),
+  ftpOverwriteWarning: document.getElementById('ftp-overwrite-warning'),
+  ftpAutoDelete: document.getElementById('ftp-auto-delete'),
+  ftpAutoDeleteWarning: document.getElementById('ftp-auto-delete-warning'),
+  ftpSend: document.getElementById('ftp-send'),
+  ftpCancel: document.getElementById('ftp-cancel'),
+  ftpStatus: document.getElementById('ftp-status'),
+  ftpErrors: document.getElementById('ftp-errors'),
+  cleanupStart: document.getElementById('cleanup-start'),
+  cleanupStatus: document.getElementById('cleanup-status'),
+  cleanupFailures: document.getElementById('cleanup-failures'),
   previewFrames: document.getElementById('preview-frames'),
   previewStart: document.getElementById('preview-start'),
   previewHint: document.getElementById('preview-hint'),
@@ -194,6 +216,18 @@ const state = {
   renderActionErrors: [],
   /** 输出框被用户改过后，不再用项目配置的默认值覆盖。 */
   renderOutTouched: false,
+  /** 成片交付（#61）：独立任务槽与只读远程目录选择，只存会话内存。 */
+  ftpTask: null,
+  /** #64：自动删除只在当前页面会话内记住，绝不写工程配置或浏览器存储。 */
+  ftpAutoDelete: ui.ftpAutoDelete.checked === true,
+  ftpPollingTimer: null,
+  ftpPollingInFlight: false,
+  ftpActionErrors: [],
+  ftpDir: '/',
+  ftpDirs: [],
+  ftpFiles: [],
+  ftpDirStatus: '尚未浏览远程目录',
+  ftpDirErrors: [],
   /** 抽帧预览任务（#42）：与正式渲染分开保存，预览失败不覆盖渲染报告。 */
   previewTask: null,
   previewPollingTimer: null,
@@ -356,6 +390,14 @@ async function loadProject(projectPath) {
   stopRenderPolling();
   stopPreviewPolling();
   stopPreparePolling();
+  stopFtpPolling();
+  state.ftpTask = null;
+  state.ftpActionErrors = [];
+  state.ftpDir = '/';
+  state.ftpDirs = [];
+  state.ftpFiles = [];
+  state.ftpDirStatus = '尚未浏览远程目录';
+  state.ftpDirErrors = [];
   state.prepareTask = null;
   state.prepareActionErrors = [];
   state.prepareSnapshot = null;
@@ -399,6 +441,7 @@ async function loadProject(projectPath) {
   await syncRenderTaskFromServer();
   await syncPreviewTaskFromServer();
   await syncPrepareTaskFromServer();
+  await syncFtpTaskFromServer();
 }
 
 /**
@@ -1189,6 +1232,317 @@ function renderRenderPanel() {
 
   renderFadePanel();
   renderPreviewPanel();
+  renderFtpPanel();
+}
+
+// ---------------------------------------------------------------------------
+// 成片交付（#61）：渲染之外的独立动作，只发最近一次成功渲染的成片
+// ---------------------------------------------------------------------------
+
+/** 成片只认成功渲染任务快照里的 out，绝不扫目录猜文件。 */
+function finalVideoOfRender() {
+  const task = state.renderTask;
+  return task?.status === 'success' && typeof task.out === 'string' ? task.out : null;
+}
+
+function ftpTaskStatusText(task) {
+  if (task === null) {
+    return finalVideoOfRender() === null ? '没有成功成片，请先渲染' : '尚未发送';
+  }
+  if (task.status === 'running') {
+    const phase = task.phase === 'uploading' ? '传送中'
+      : task.phase === 'deleting' ? '删除本地成片中' : '处理中';
+    const percent = task.total > 0 ? Math.min(100, Math.floor(task.bytes * 100 / task.total)) : 0;
+    return `FTP 传送中 · ${phase} ${percent}%`;
+  }
+  if (task.status === 'canceled') return '已取消 · FTP 传送已取消，本地成片已保留';
+  if (task.status === 'success') {
+    // 交付结果与自动删除结果分开说：删除失败不能把已成功的交付说成失败。
+    if (task.deletedLocal === true) return '交付成功 · FTP 传送完成；本地成片已删除';
+    if (task.deletedLocal === false) {
+      return `交付成功 · FTP 传送完成；自动删除失败：${task.error ?? '本地成片未删除'}`;
+    }
+    return '交付成功 · FTP 传送完成';
+  }
+  return `交付失败 · ${task.error ?? '未知原因'}`;
+}
+
+/** 只读目录树：目录是按钮（可进入），文件只是文字（不可选为交付目标）。 */
+function renderFtpPanel() {
+  const finalVideo = finalVideoOfRender();
+  const running = state.ftpTask?.status === 'running';
+
+  ui.ftpStatus.classList.remove('good', 'bad');
+  if (state.ftpTask?.status === 'success') ui.ftpStatus.classList.add('good');
+  if (state.ftpTask?.status === 'failure') ui.ftpStatus.classList.add('bad');
+  ui.ftpStatus.textContent = ftpTaskStatusText(state.ftpTask);
+  const canceling = running && state.ftpTask?.cancelRequestedAt !== undefined;
+  ui.ftpSend.disabled = finalVideo === null || running;
+  ui.ftpSend.textContent = canceling ? '取消中…' : running ? '交付中…' : '发送到 FTP';
+  ui.ftpCancel.disabled = !running || canceling;
+  ui.ftpCancel.textContent = canceling ? '取消中…' : '取消交付';
+
+  const nodes = [];
+  const heading = document.createElement('div');
+  heading.className = 'hint';
+  heading.textContent = `当前目录 ${state.ftpDir}（只读）`;
+  nodes.push(heading);
+  // 只读浏览也能回到上级：根目录之外给一个「.. 返回上级」，与子目录按钮走同一套 browse 调用。
+  if (state.ftpDir !== '/') {
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.className = 'ftp-dir ftp-dir-up';
+    up.dataset.ftpUp = parentFtpDir(state.ftpDir);
+    up.textContent = '.. 返回上级';
+    nodes.push(up);
+  }
+  for (const dir of state.ftpDirs) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ftp-dir';
+    button.dataset.ftpDir = dir;
+    button.dataset.selected = String(dir === state.ftpDir);
+    button.textContent = `▸ ${dir}/`;
+    nodes.push(button);
+  }
+  for (const file of state.ftpFiles) {
+    const label = document.createElement('span');
+    label.className = 'ftp-file';
+    label.textContent = `· ${file}`;
+    nodes.push(label);
+  }
+  ui.ftpDirs.replaceChildren(...nodes);
+  ui.ftpDirStatus.textContent = state.ftpDirStatus;
+
+  const fileName = finalVideo === null ? null : finalVideo.split(/[\\/]/).pop();
+  const overwrite = fileName !== null && state.ftpFiles.includes(fileName);
+  ui.ftpOverwriteWarning.hidden = !overwrite;
+  ui.ftpOverwriteWarning.textContent = overwrite
+    ? `目标目录已有同名文件「${fileName}」，发送时将直接覆盖。`
+    : '';
+
+  ui.ftpAutoDelete.checked = state.ftpAutoDelete;
+  ui.ftpAutoDeleteWarning.hidden = !state.ftpAutoDelete;
+  ui.ftpAutoDeleteWarning.textContent = state.ftpAutoDelete
+    ? '已勾选「传送完自动删除」：FTP 传送成功后将永久删除刚交付的本地成片，操作不可逆；取消传送不会删除本地成片。'
+    : '';
+
+  ui.ftpErrors.replaceChildren(
+    ...state.ftpActionErrors.map((message) => messageItem('交付请求', message, true)),
+    ...state.ftpDirErrors.map((message) => messageItem('目录浏览', message, true)),
+    ...(state.ftpTask?.deletedLocal === false
+      ? [messageItem('自动删除', state.ftpTask.error ?? '本地成片删除失败', true)] : []),
+  );
+}
+
+function stopFtpPolling() {
+  if (state.ftpPollingTimer !== null) {
+    clearInterval(state.ftpPollingTimer);
+    state.ftpPollingTimer = null;
+  }
+  state.ftpPollingInFlight = false;
+}
+
+function startFtpPolling() {
+  stopFtpPolling();
+  state.ftpPollingTimer = setInterval(async () => {
+    if (state.quitting || state.ftpPollingInFlight) return;
+    state.ftpPollingInFlight = true;
+    try {
+      const response = await fetch('/api/transfer');
+      const body = await response.json().catch(() => null);
+      if (body?.ok === true && body.task !== null) {
+        state.ftpTask = body.task;
+        renderFtpPanel();
+        if (body.task.status !== 'running') stopFtpPolling();
+      }
+    } catch (error) {
+      state.ftpActionErrors = [`查询交付任务失败：${error.message}`];
+      renderFtpPanel();
+    } finally {
+      state.ftpPollingInFlight = false;
+    }
+  }, 1000);
+}
+
+async function syncFtpTaskFromServer() {
+  try {
+    const response = await fetch('/api/transfer');
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) return;
+    state.ftpTask = body.task;
+    renderFtpPanel();
+    if (body.task?.status === 'running') startFtpPolling();
+  } catch (error) {
+    state.ftpActionErrors = [`查询交付任务失败：${error.message}`];
+    renderFtpPanel();
+  }
+}
+
+/** 默认匿名（请求不带认证字段）；关闭开关才收集用户名与密码，密码框永不回显。 */
+function ftpTargetFromInputs() {
+  const host = ui.ftpHost.value.trim();
+  const port = Number(ui.ftpPort.value.trim() || '21');
+  if (host === '') {
+    state.ftpActionErrors = ['请填写 FTP 服务器 IP'];
+    renderFtpPanel();
+    return null;
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    state.ftpActionErrors = ['FTP 端口必须是 1–65535 的整数'];
+    renderFtpPanel();
+    return null;
+  }
+  const target = { host, port };
+  if (ui.ftpAnonymous.checked) return target;
+  return { ...target, user: ui.ftpUser.value.trim(), password: ui.ftpPassword.value };
+}
+
+/** POSIX 语义的父目录：吃掉尾部斜杠，根目录的父目录仍是根，供只读的「返回上级」使用。 */
+function parentFtpDir(dir) {
+  const trimmed = String(dir ?? '/').replace(/\/+$/, '');
+  if (trimmed === '' || !trimmed.includes('/')) return '/';
+  const parent = trimmed.slice(0, trimmed.lastIndexOf('/'));
+  return parent === '' ? '/' : parent;
+}
+
+async function browseFtpDir(dir) {
+  const target = ftpTargetFromInputs();
+  if (target === null) return;
+  state.ftpDirErrors = [];
+  ui.ftpBrowse.disabled = true;
+  try {
+    const response = await fetch('/api/transfer/browse', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...target, remoteDir: dir }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) {
+      throw new Error((body?.errors ?? [`HTTP ${response.status}`])[0]);
+    }
+    state.ftpDir = body.dir;
+    state.ftpDirs = body.dirs ?? [];
+    state.ftpFiles = body.files ?? [];
+    state.ftpDirStatus = state.ftpDirs.length === 0
+      ? `远程目录 ${body.dir}（只读，无子目录）`
+      : `远程目录 ${body.dir}（只读，已有子目录：${state.ftpDirs.join('、')}）`;
+  } catch (error) {
+    state.ftpDirErrors = [`浏览 FTP 目录失败：${error.message}`];
+    state.ftpDirStatus = '远程目录浏览失败';
+  } finally {
+    ui.ftpBrowse.disabled = false;
+    renderFtpPanel();
+  }
+}
+
+async function startFtpTransfer() {
+  const finalVideo = finalVideoOfRender();
+  if (finalVideo === null) return;
+  const target = ftpTargetFromInputs();
+  if (target === null) return;
+
+  state.ftpActionErrors = [];
+  ui.ftpSend.disabled = true;
+  try {
+    const response = await fetch('/api/transfer', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...target, remoteDir: state.ftpDir, autoDelete: state.ftpAutoDelete }),
+    });
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (response.status === 202 && body.ok === true) {
+      state.ftpTask = body.task;
+      startFtpPolling();
+      return;
+    }
+    state.ftpActionErrors = body.errors ?? [`HTTP ${response.status}`];
+  } catch (error) {
+    state.ftpActionErrors = [`交付请求失败：${error.message}`];
+  } finally {
+    renderFtpPanel();
+  }
+}
+
+/** 取消交付：服务端幂等，界面只发一次；终态文案由轮询或响应快照带回。 */
+async function cancelFtpTransfer() {
+  state.ftpActionErrors = [];
+  ui.ftpCancel.disabled = true;
+  try {
+    const response = await fetch('/api/transfer/cancel', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (response.status === 200 && body.ok === true) {
+      state.ftpTask = body.task;
+      if (body.task?.status === 'running') startFtpPolling();
+      return;
+    }
+    state.ftpActionErrors = body.errors ?? [`HTTP ${response.status}`];
+  } catch (error) {
+    state.ftpActionErrors = [`取消交付失败：${error.message}`];
+  } finally {
+    renderFtpPanel();
+  }
+}
+
+/** 清理结果只认服务端响应：按类别汇总删除项，失败逐条带路径展示。 */
+function showCleanupResult(body) {
+  const result = body?.result ?? {};
+  const preview = result.preview?.deleted ?? [];
+  const derived = result.derived?.deleted ?? [];
+  const failures = body?.failures ?? [];
+  const parts = [];
+  if (preview.length > 0) parts.push(`抽帧预览 ${preview.length} 项（${preview.join('、')}）`);
+  if (derived.length > 0) parts.push(`派生素材 ${derived.length} 项（${derived.join('、')}）`);
+  const head = failures.length > 0 ? '清理完成，但有失败' : '已清理';
+  ui.cleanupStatus.textContent = `${head}：${parts.length > 0 ? parts.join('；') : '没有可清理的中间产物'}；成片与监管记录未改动`;
+  ui.cleanupStatus.classList.toggle('good', failures.length === 0);
+  ui.cleanupStatus.classList.toggle('bad', failures.length > 0);
+  ui.cleanupFailures.replaceChildren(
+    ...failures.map(({ path, reason }) => messageItem('清理失败', `${path}：${reason}`, true)),
+  );
+}
+
+/** 清理中间产物：不依赖成功渲染，也不进任何任务槽；失败逐条上报，不谎报全部成功。 */
+async function cleanupIntermediateArtifacts() {
+  ui.cleanupStart.disabled = true;
+  ui.cleanupStatus.textContent = '清理中…';
+  ui.cleanupStatus.classList.remove('good', 'bad');
+  ui.cleanupFailures.replaceChildren();
+  try {
+    const response = await fetch('/api/cleanup', { method: 'POST' });
+    const body = await response.json().catch(() => ({
+      ok: false,
+      errors: [`服务返回的不是 JSON（HTTP ${response.status}）`],
+    }));
+    if (response.status === 202 && body?.result !== undefined) {
+      showCleanupResult(body);
+      return;
+    }
+    const errors = body?.errors ?? [`清理请求失败（HTTP ${response.status}）`];
+    ui.cleanupStatus.textContent = '清理失败';
+    ui.cleanupStatus.classList.add('bad');
+    ui.cleanupFailures.replaceChildren(
+      ...errors.map((error) => messageItem('清理请求', error, true)),
+    );
+  } catch (error) {
+    ui.cleanupStatus.textContent = '清理失败';
+    ui.cleanupStatus.classList.add('bad');
+    ui.cleanupFailures.replaceChildren(
+      messageItem('清理请求', `清理请求失败：${error.message}`, true),
+    );
+  } finally {
+    ui.cleanupStart.disabled = false;
+  }
 }
 
 /**
@@ -2734,7 +3088,7 @@ async function requestQuit() {
   if (state.previewTask?.status === 'running') running.push('抽帧预览');
   if (state.prepareTask?.status === 'running') running.push('准备 8 bit 副本');
   const message = running.length > 0
-    ? `「${running.join('」「')}」还在跑，退出会中止它们。确定退出？`
+    ? `「${running.join('」「')}」还在跑，退出会取消它们。确定退出？`
     : '退出编辑器并停止本地服务？';
   if (!window.confirm(message)) return;
 
@@ -2742,6 +3096,7 @@ async function requestQuit() {
   stopRenderPolling();
   stopPreviewPolling();
   stopPreparePolling();
+  stopFtpPolling();
   ui.quit.disabled = true;
 
   try {
@@ -2755,7 +3110,7 @@ async function requestQuit() {
     }
     ui.shutdownOverlay.hidden = false;
     if (running.length > 0) {
-      ui.shutdownText.textContent = `已中止「${running.join('」「')}」，本地服务已停止。可以关掉这个标签页了。`;
+      ui.shutdownText.textContent = `已取消「${running.join('」「')}」，本地服务已停止。可以关掉这个标签页了。`;
     }
   } catch (error) {
     // 退出失败要把界面还原，否则用户既退不出去也点不动别的。
@@ -2777,12 +3132,62 @@ ui.renderStart.addEventListener('click', () => {
   startRender();
 });
 
+ui.cleanupStart.addEventListener('click', () => {
+  cleanupIntermediateArtifacts();
+});
+
 ui.renderCancel.addEventListener('click', () => {
   cancelRender();
 });
 
 ui.renderPause.addEventListener('click', () => {
   toggleRenderPause();
+});
+
+// 成片交付面板：折叠 / 只读目录浏览 / 发送，都不写工程配置。
+ui.ftpToggle.addEventListener('click', () => {
+  const opened = ui.ftpBody.hidden;
+  ui.ftpBody.hidden = !opened;
+  ui.ftpToggle.textContent = opened ? '收起面板' : '展开面板';
+  ui.ftpToggle.setAttribute('aria-expanded', String(opened));
+});
+
+ui.ftpAutoDelete.addEventListener('change', () => {
+  // 只在 JS 会话内存里切换；不落盘、不写 localStorage / sessionStorage。
+  state.ftpAutoDelete = ui.ftpAutoDelete.checked;
+  renderFtpPanel();
+});
+
+ui.ftpAnonymous.addEventListener('change', () => {
+  const anonymous = ui.ftpAnonymous.checked;
+  ui.ftpCredentials.hidden = anonymous;
+  // 切回匿名立即丢弃已输入的凭据：既不回显，也不会随后续请求发出。
+  if (anonymous) {
+    ui.ftpUser.value = '';
+    ui.ftpPassword.value = '';
+  }
+});
+
+ui.ftpBrowse.addEventListener('click', () => {
+  browseFtpDir(state.ftpDir);
+});
+
+ui.ftpDirs.addEventListener('click', (event) => {
+  const up = event.target.closest('[data-ftp-up]');
+  if (up !== null) {
+    browseFtpDir(up.dataset.ftpUp);
+    return;
+  }
+  const button = event.target.closest('[data-ftp-dir]');
+  if (button !== null) browseFtpDir(button.dataset.ftpDir);
+});
+
+ui.ftpSend.addEventListener('click', () => {
+  startFtpTransfer();
+});
+
+ui.ftpCancel.addEventListener('click', () => {
+  cancelFtpTransfer();
 });
 
 ui.previewStart.addEventListener('click', () => {

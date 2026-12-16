@@ -230,6 +230,55 @@
         <p class="hint" id="render-calibration-hint" hidden></p>
         <ul id="render-errors" class="message-list error"></ul>
         <pre id="render-report" class="report" hidden></pre>
+        <div class="cleanup-panel">
+          <h3>中间产物</h3>
+          <p class="hint">只删除抽帧预览与 8 bit 派生素材；成片、工程配置与监管记录一律保留。</p>
+          <div class="row">
+            <button id="cleanup-start" type="button" class="mini">清理中间产物</button>
+            <span id="cleanup-status" class="summary">尚未清理</span>
+          </div>
+          <ul id="cleanup-failures" class="message-list error"></ul>
+        </div>
+
+        <div class="ftp-panel" id="ftp-panel">
+          <div class="row row-between">
+            <h3>成片交付（FTP）</h3>
+            <button id="ftp-toggle" type="button" class="mini" aria-expanded="false">展开面板</button>
+          </div>
+          <div id="ftp-body" hidden>
+            <p class="hint">只交付最近一次成功渲染的成片；点「发送到 FTP」才联网，渲染期仍离线。协议固定 FTP，不做 SFTP / FTPS。</p>
+            <div class="row">
+              <label class="hint" for="ftp-host">服务器 IP</label>
+              <input id="ftp-host" type="text" spellcheck="false" aria-label="FTP 服务器 IP">
+              <label class="hint" for="ftp-port">端口</label>
+              <input id="ftp-port" type="number" min="1" max="65535" value="21" aria-label="FTP 端口">
+              <button id="ftp-browse" type="button">浏览目录</button>
+            </div>
+            <div class="row">
+              <label class="toggle"><input id="ftp-anonymous" type="checkbox" checked> 匿名登录</label>
+            </div>
+            <div class="row" id="ftp-credentials" hidden>
+              <label class="hint" for="ftp-user">用户名</label>
+              <input id="ftp-user" type="text" spellcheck="false" autocomplete="off" aria-label="FTP 用户名">
+              <label class="hint" for="ftp-password">密码</label>
+              <input id="ftp-password" type="password" autocomplete="off" aria-label="FTP 密码">
+            </div>
+            <p class="hint">默认匿名登录（用户名留空）；关闭开关后填写用户名与密码，密码不回显。地址与凭据只存服务端内存，任务终态后释放。远程目录只读，选择只用于本次发送。</p>
+            <div class="ftp-tree" id="ftp-dirs" data-readonly="true"></div>
+            <p class="hint" id="ftp-dir-status">尚未浏览远程目录</p>
+            <p class="hint" id="ftp-overwrite-warning" hidden></p>
+            <div class="row">
+              <label class="toggle" for="ftp-auto-delete"><input id="ftp-auto-delete" type="checkbox"> 传送完自动删除</label>
+            </div>
+            <p class="hint auto-delete-warning" id="ftp-auto-delete-warning" hidden>已勾选「传送完自动删除」：FTP 传送成功后将永久删除刚交付的本地成片，操作不可逆；取消传送不会删除本地成片。</p>
+            <div class="row row-between">
+              <div id="ftp-status" class="summary">没有成功成片，请先渲染</div>
+              <button id="ftp-send" type="button" class="primary" disabled>发送到 FTP</button>
+              <button id="ftp-cancel" type="button" disabled>取消交付</button>
+            </div>
+            <ul id="ftp-errors" class="message-list error"></ul>
+          </div>
+        </div>
       </section>
 
       <section class="panel" data-stages="preview">

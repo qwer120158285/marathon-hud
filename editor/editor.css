@@ -215,6 +215,59 @@ body[data-stage="preview"] .inspector .panel[data-stages~="preview"] { display: 
   cursor: pointer;
 }
 
+/* 成片交付（#61）：渲染之外的独立面板，远程目录只读、只能选已有目录。 */
+.ftp-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(110, 200, 255, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ftp-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
+.ftp-panel .row { flex-wrap: wrap; gap: 8px; }
+/* .row 是 flex；必须显式压过它，匿名登录时凭据行才真正不可见。 */
+.ftp-panel .row[hidden] { display: none; }
+.ftp-panel input[type="text"] { flex: 1; min-width: 120px; }
+.ftp-panel input[type="number"] { width: 74px; }
+.ftp-panel input[type="password"] { flex: 1; min-width: 120px; }
+/* #64：勾选自动删除后的不可逆警告，必须足够醒目。 */
+.ftp-panel .auto-delete-warning { color: var(--error); }
+
+.ftp-tree {
+  min-height: 34px;
+  max-height: 150px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ftp-tree .ftp-dir {
+  text-align: left;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ftp-tree .ftp-dir[data-selected="true"] {
+  border-color: var(--accent);
+  background: rgba(110, 200, 255, 0.12);
+}
+
+.ftp-tree .ftp-file { color: var(--muted); font-size: 11px; padding-left: 8px; }
+
 .sub-row:hover { background: rgba(110, 200, 255, 0.06); }
 .sub-row input { margin: 3px 0 0; accent-color: var(--accent); }
 .sub-row .sub-main { min-width: 0; }
@@ -419,6 +472,20 @@ body[data-stage="preview"] .inspector .panel[data-stages~="preview"] { display: 
   flex-direction: column;
   gap: 6px;
 }
+
+/* 中间产物清理（#60）：成片区里的独立动作，按类别展示结果与逐条失败路径。 */
+.cleanup-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cleanup-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
+.cleanup-panel .hint { margin: 0; }
+.cleanup-panel .summary { flex: 1; }
 
 .preview-panel h3 { margin: 0; font-size: 13px; color: var(--text); }
 .preview-panel .hint { margin: 0; }
