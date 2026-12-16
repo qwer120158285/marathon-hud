@@ -93,6 +93,8 @@ TCX / Official Route / Landmarks / Scene Package
 
 ### Phase 1 — 地理数据与场景包（当前阶段）
 
+**数据许可决策：** Scene Package 可能开源/分享，第一版优先 CC0、CC BY 4.0、Apache-2.0、CDLA-Permissive-2.0 等许可明确且允许再分发的来源；默认排除 ODbL 和来源/许可不清的数据。Overture 必须按主题及单条记录来源检查，不能因其整体开放而视为统一许可；其 Buildings/Transportation 等主题可能为 ODbL，Places 按来源分别许可。Copernicus DEM GLO-30 可作为候选，但须附带专用许可要求的来源声明。详见 `docs/DECISIONS.md` 的 Phase 1 数据源策略决策。
+
 **目标：** 建立与渲染引擎解耦的地理数据标准化与 Scene Package 构建链路，并以广州马拉松起点周边代表性路段完成端到端样例。
 
 1. 评估并选定第一版地理数据来源，逐项记录覆盖范围、精度、更新时间、许可证、归属要求、离线缓存与视频导出权限；授权不明确的数据不得进入样例包。
