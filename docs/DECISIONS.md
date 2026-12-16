@@ -246,3 +246,13 @@
 6. Phase 5：资源缓存、长任务稳定性与批量生产。
 
 本轮不改变现有 HUD-only 默认行为；Phase 0 通过前不开始大规模领域实现。
+
+
+## 第六轮（2026-12-16）：3D Race Video 进入 Phase 1
+
+- **状态**：Phase 0 技术验证完成；继续 Chromium/WebGL2 + Three.js + 原始 RGBA → FFmpeg 路线。
+- **证据**：`docs/race-3d-phase0-report.md`；提交 `7c08963`；Issue [#65](https://github.com/qwer120158285/marathon-hud/issues/65)。
+- **当前阶段**：Phase 1 地理数据适配与 Scene Package；实施票 [#66](https://github.com/qwer120158285/marathon-hud/issues/66)。
+- **范围收敛**：先以广州马拉松起点周边代表性路段制作离线样例，不在本阶段构建完整 42.195 km 高精度城市模型。
+- **重要未覆盖项继续保留**：硬件 GPU/显存基准、显式 PGID/真实 3D 子进程崩溃验证、素材齐备环境下的 HUD-only `accept:video`。这些不得在报告中误记为 Phase 0 已通过。
+- **实施计划**：`docs/3d-race-video-implementation-plan.md` 已更新为 Phase 0 完成、Phase 1 当前阶段。
