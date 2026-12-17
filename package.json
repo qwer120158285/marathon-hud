@@ -23,7 +23,10 @@
     "race3d:scene:verify": "node scripts/race-3d-scene-build.mjs --verify-only",
     "race3d:scene:benchmark": "node scripts/race-3d-scene-benchmark.mjs",
     "race3d:camera:build": "node scripts/race-3d-camera-build.mjs",
-    "race3d:camera:benchmark": "node scripts/race-3d-camera-benchmark.mjs"
+    "race3d:camera:benchmark": "node scripts/race-3d-camera-benchmark.mjs",
+    "race3d:replay:build": "node scripts/race-3d-replay-build.mjs",
+    "race3d:replay": "node cli/race-3d-replay.mjs",
+    "race3d:replay:benchmark": "node scripts/race-3d-replay-benchmark.mjs"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.100",
