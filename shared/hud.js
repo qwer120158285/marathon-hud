@@ -245,8 +245,9 @@ function planMetrics(ctx, { preset, component, metrics }) {
 
   const availability = metrics?.availability ?? {};
   const rows = METRIC_ROWS.filter((row) => rowEnabled(component, row, availability)
-    // 可选行的单位位置依赖数值宽度，参考帧取不到值就不排这一行（不画标签配空数字）。
-    // 基础三行不依赖参考帧的具体取值：帧循环会传入只带 availability 的 metrics。
+    // 可选行若参考帧取不到值就整行不排（不画标签/单位配空数字），缺值门控见 ADR 0004。
+    // 单位位置现在按固定预留槽位计算、不依赖数值宽度，但「该行是否有数据」仍由参考帧决定：
+    // 基础三行不依赖参考帧的具体取值，帧循环会传入只带 availability 的 metrics。
     && (row.subcomponent === undefined || row.format(metrics?.[row.field]) !== null));
   // 没有一行可画就不画底板：不留空行、不显示 0、不留一块空卡片。
   if (rows.length === 0) return null;

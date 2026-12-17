@@ -42,11 +42,13 @@ export const COLORS = {
 const INTENSITY_COLORS = ['#2ECC71', '#B4D34A', '#F2C14E', '#F28C3C', '#FF4D4F'];
 
 export const VALUE_RAMPS = {
-  /** 心率（bpm）：<120 绿 → ≥175 红。 */
+  // 每行的四个阈值对应前四档色（绿/黄绿/琥珀/橙）；第五档纯红在末段等距外推的锚点处才达到：
+  // 心率 195 bpm、步频 200 spm、配速 185 s/km（≈3:05）。阈值处仍是第四档橙，不要按旧注释误调。
+  /** 心率（bpm）：<120 绿，175 橙，195 起纯红。 */
   heartRate: { thresholds: [120, 140, 155, 175], colors: INTENSITY_COLORS, invert: false },
-  /** 步频（spm）：<160 绿 → ≥192 红。 */
+  /** 步频（spm）：<160 绿，192 橙，200 起纯红。 */
   cadence: { thresholds: [160, 176, 184, 192], colors: INTENSITY_COLORS, invert: false },
-  /** 配速（sec/km）：按强度递增（慢→快）排列，≥5:40 绿 → ≤3:40 红。 */
+  /** 配速（sec/km）：按强度递增（慢→快）排列；3:40 橙，3:05 起纯红。 */
   pace: { thresholds: [340, 300, 255, 220], colors: INTENSITY_COLORS, invert: true },
 };
 
