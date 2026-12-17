@@ -27,6 +27,8 @@
 import * as THREE from 'three';
 import { createGeoOrigin } from '/geo/coordinate.mjs';
 import { geoJsonToNormalized } from '/geo/adapter.mjs';
+import { evaluateTimeline, createAnchorContext } from '/camera/evaluator.mjs';
+import { validateCameraTimelineSchema } from '/camera/model.mjs';
 
 const CHUNK_SIZE_METERS = 120;
 const state = {
@@ -35,6 +37,7 @@ const state = {
   chunks: [], lod: 'full', visibleChunks: 0, disposed: false,
   counts: { roads: 0, buildings: 0, landmarks: 0, routeControls: 0, terrainVertices: 0 },
   buildings: [], landmarks: [], materials: [],
+  timeline: null, anchorContext: null,
 };
 
 function paramsFromQuery() {
@@ -42,6 +45,7 @@ function paramsFromQuery() {
   state.width = Math.max(1, Number(q.get('w')) || 320);
   state.height = Math.max(1, Number(q.get('h')) || 180);
   state.fps = Math.max(1, Number(q.get('fps')) || 30);
+  state.cameraPath = q.get('camera');
   return q.get('pkg') || '/pkg/manifest.json';
 }
 
@@ -89,6 +93,21 @@ async function loadPackage(pkgPath) {
     }
   }
   return { manifest, resources };
+}
+
+/**
+ * 载入项目级镜头包（与场景包分离，ADR-0027 决策 4）。镜头包不是场景资源，
+ * 不进 manifest；schema 在浏览器端再次校验，预览与正式渲染共用同一求值器。
+ */
+async function loadCameraTimeline(cameraPath) {
+  const url = new URL(cameraPath, location.href);
+  if (url.origin !== location.origin) throw new Error('镜头包必须来自同源本地文件');
+  const response = await fetch(url.href);
+  if (!response.ok) throw new Error(`镜头包加载失败: ${cameraPath}`);
+  const bundle = await response.json();
+  const issues = validateCameraTimelineSchema(bundle.timeline);
+  if (issues.length > 0) throw new Error(`镜头包 schema 校验失败: ${JSON.stringify(issues)}`);
+  return { timeline: bundle.timeline, anchorContext: createAnchorContext(bundle) };
 }
 
 function material(color) {
@@ -293,12 +312,32 @@ function buildScene(manifest, resources) {
 }
 
 /**
- * 仅为场景包加载验证服务的确定性验证镜头（继承 Phase 0）。
- * 注意与 ADR-0027 决策 1/2「镜头编排独立于路线与地理场景」存在边界冲突：
- * 这里没有 CameraTimeline / CameraShot，也不是可编辑的镜头编排；Phase 2 应由
- * 时间轴求值器替换。保留最小运动只是为了让指定帧画面可区分。
+ * 相机定位（ADR-0027 决策 6）：有 CameraTimeline 时用与 Node 完全相同的
+ * evaluateTimeline 求值；没有时保留 Phase 0 验证镜头，仅为场景包加载验证服务，
+ * 不构成可编辑编排（无镜头包的既有测试与调用方行为不变）。
  */
+function cameraPoseAt(frameIndex) {
+  if (state.timeline !== null) {
+    return evaluateTimeline(state.timeline, (frameIndex / state.fps) * 1000, state.anchorContext);
+  }
+  return null;
+}
+
 function placeCamera(frameIndex) {
+  const pose = cameraPoseAt(frameIndex);
+  if (pose !== null) {
+    const position = scenePoint(pose.position);
+    const target = scenePoint(pose.target);
+    state.camera.position.set(position.x, position.y, position.z);
+    state.camera.fov = pose.fovDegrees;
+    state.camera.up.set(0, 1, 0);
+    state.camera.lookAt(target.x, target.y, target.z);
+    // rollDegrees 绕视线轴旋转相机上方向；Three.js 的 rotateZ 作用于局部 z 轴。
+    state.camera.rotateZ((pose.rollDegrees * Math.PI) / 180);
+    state.camera.updateProjectionMatrix();
+    state.camera.updateMatrixWorld();
+    return;
+  }
   const t = frameIndex / state.fps;
   const angle = -0.6 + t * 0.04;
   const radius = 180 - Math.min(t * 1.5, 60);
@@ -307,6 +346,8 @@ function placeCamera(frameIndex) {
     70 + Math.sin(t * 0.05) * 20,
     Math.sin(angle) * radius,
   );
+  state.camera.fov = 60;
+  state.camera.up.set(0, 1, 0);
   state.camera.lookAt(0, 10, 0);
   state.camera.updateProjectionMatrix();
   state.camera.updateMatrixWorld();
@@ -428,6 +469,11 @@ try {
 
   const { manifest, resources } = await loadPackage(pkgPath);
   buildScene(manifest, resources);
+  if (state.cameraPath !== null) {
+    const camera = await loadCameraTimeline(state.cameraPath);
+    state.timeline = camera.timeline;
+    state.anchorContext = camera.anchorContext;
+  }
   placeCamera(0);
   updateChunkVisibility();
 
@@ -436,10 +482,13 @@ try {
     stats,
     dispose,
     setLod,
+    cameraPose: cameraPoseAt,
     meta: {
       packageId: manifest.packageId,
       packageVersion: manifest.version,
       schemaVersion: manifest.schemaVersion,
+      cameraMode: state.timeline === null ? 'verification' : 'timeline',
+      cameraTimelineId: state.timeline?.id ?? null,
       renderer: state.gl.getParameter(
         state.gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? state.gl.RENDERER,
       ),

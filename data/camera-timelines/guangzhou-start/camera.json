@@ -1,0 +1,438 @@
+{
+  "schemaVersion": "1.0",
+  "projectId": "guangzhou-marathon-start",
+  "scenePackageId": "guangzhou-marathon-start",
+  "timeline": {
+    "schemaVersion": "1.0",
+    "id": "guangzhou-marathon-start-preview",
+    "name": "广州马拉松起点赛事预览初稿",
+    "shots": [
+      {
+        "id": "shot-01-cityPanorama",
+        "kind": "cityPanorama",
+        "label": "城市全景",
+        "startMs": 0,
+        "durationMs": 4000.0000000000005,
+        "keyframes": [
+          {
+            "atMs": 0,
+            "position": {
+              "type": "point",
+              "e": -200,
+              "n": -260,
+              "u": 240
+            },
+            "target": {
+              "type": "point",
+              "e": 0,
+              "n": 0,
+              "u": 0
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          },
+          {
+            "atMs": 4000.0000000000005,
+            "position": {
+              "type": "point",
+              "e": -120,
+              "n": -160,
+              "u": 200
+            },
+            "target": {
+              "type": "point",
+              "e": 0,
+              "n": 0,
+              "u": 0
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          }
+        ],
+        "easing": "easeInOutCubic",
+        "transition": {
+          "kind": "cut"
+        },
+        "constraints": null
+      },
+      {
+        "id": "shot-02-startDive",
+        "kind": "startDive",
+        "label": "起点俯冲",
+        "startMs": 4000.0000000000005,
+        "durationMs": 2500,
+        "keyframes": [
+          {
+            "atMs": 4000.0000000000005,
+            "position": {
+              "type": "point",
+              "e": -40,
+              "n": -40,
+              "u": 90
+            },
+            "target": {
+              "type": "point",
+              "e": 0,
+              "n": 0,
+              "u": 0
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          },
+          {
+            "atMs": 6500,
+            "position": {
+              "type": "point",
+              "e": 0,
+              "n": 0,
+              "u": 12
+            },
+            "target": {
+              "type": "point",
+              "e": 30,
+              "n": 10,
+              "u": 2
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          }
+        ],
+        "easing": "easeInOutCubic",
+        "transition": {
+          "kind": "dissolve",
+          "durationMs": 500
+        },
+        "constraints": null
+      },
+      {
+        "id": "shot-03-routeCruise",
+        "kind": "routeCruise",
+        "label": "路线巡航 1",
+        "startMs": 6500,
+        "durationMs": 5000,
+        "keyframes": [
+          {
+            "atMs": 6500,
+            "position": {
+              "type": "route",
+              "mileageMeters": 0,
+              "offset": {
+                "e": -25,
+                "n": -25,
+                "u": 45
+              }
+            },
+            "target": {
+              "type": "route",
+              "mileageMeters": 0,
+              "offset": {
+                "e": 0,
+                "n": 0,
+                "u": 2
+              }
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          },
+          {
+            "atMs": 11500,
+            "position": {
+              "type": "route",
+              "mileageMeters": 300,
+              "offset": {
+                "e": -25,
+                "n": -25,
+                "u": 45
+              }
+            },
+            "target": {
+              "type": "route",
+              "mileageMeters": 300,
+              "offset": {
+                "e": 0,
+                "n": 0,
+                "u": 2
+              }
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          }
+        ],
+        "easing": "easeInOutCubic",
+        "transition": {
+          "kind": "dissolve",
+          "durationMs": 500
+        },
+        "constraints": null
+      },
+      {
+        "id": "shot-04-routeCruise",
+        "kind": "routeCruise",
+        "label": "路线巡航 2",
+        "startMs": 11500,
+        "durationMs": 5000,
+        "keyframes": [
+          {
+            "atMs": 11500,
+            "position": {
+              "type": "route",
+              "mileageMeters": 300,
+              "offset": {
+                "e": -25,
+                "n": -25,
+                "u": 45
+              }
+            },
+            "target": {
+              "type": "route",
+              "mileageMeters": 300,
+              "offset": {
+                "e": 0,
+                "n": 0,
+                "u": 2
+              }
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          },
+          {
+            "atMs": 16500,
+            "position": {
+              "type": "route",
+              "mileageMeters": 950,
+              "offset": {
+                "e": -25,
+                "n": -25,
+                "u": 45
+              }
+            },
+            "target": {
+              "type": "route",
+              "mileageMeters": 950,
+              "offset": {
+                "e": 0,
+                "n": 0,
+                "u": 2
+              }
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          }
+        ],
+        "easing": "easeInOutCubic",
+        "transition": {
+          "kind": "dissolve",
+          "durationMs": 500
+        },
+        "constraints": null
+      },
+      {
+        "id": "shot-05-landmarkOrbit",
+        "kind": "landmarkOrbit",
+        "label": "地标环绕",
+        "startMs": 16500,
+        "durationMs": 3000,
+        "keyframes": [
+          {
+            "atMs": 16500,
+            "position": {
+              "type": "landmark",
+              "landmarkId": "tianhe-stadium",
+              "offset": {
+                "e": 45,
+                "n": 0,
+                "u": 25
+              }
+            },
+            "target": {
+              "type": "landmark",
+              "landmarkId": "tianhe-stadium",
+              "offset": {
+                "e": 0,
+                "n": 0,
+                "u": 0
+              }
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          },
+          {
+            "atMs": 19500,
+            "position": {
+              "type": "landmark",
+              "landmarkId": "tianhe-stadium",
+              "offset": {
+                "e": -45,
+                "n": 10,
+                "u": 20
+              }
+            },
+            "target": {
+              "type": "landmark",
+              "landmarkId": "tianhe-stadium",
+              "offset": {
+                "e": 0,
+                "n": 0,
+                "u": 0
+              }
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          }
+        ],
+        "easing": "easeInOutCubic",
+        "transition": {
+          "kind": "dissolve",
+          "durationMs": 500
+        },
+        "constraints": null
+      },
+      {
+        "id": "shot-06-lowFlyby",
+        "kind": "lowFlyby",
+        "label": "低空掠过",
+        "startMs": 19500,
+        "durationMs": 3500.0000000000005,
+        "keyframes": [
+          {
+            "atMs": 19500,
+            "position": {
+              "type": "point",
+              "e": 60,
+              "n": 20,
+              "u": 18
+            },
+            "target": {
+              "type": "point",
+              "e": 160,
+              "n": 60,
+              "u": 6
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          },
+          {
+            "atMs": 23000,
+            "position": {
+              "type": "point",
+              "e": 250.0043332018983,
+              "n": 260.00240610890694,
+              "u": 17.999843045201004
+            },
+            "target": {
+              "type": "point",
+              "e": 310.0043332018983,
+              "n": 290.00240610890694,
+              "u": -0.00015695479899591191
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          }
+        ],
+        "easing": "easeInOutCubic",
+        "transition": {
+          "kind": "dissolve",
+          "durationMs": 500
+        },
+        "constraints": null
+      },
+      {
+        "id": "shot-07-finishRise",
+        "kind": "finishRise",
+        "label": "终点拉升",
+        "startMs": 23000,
+        "durationMs": 2500,
+        "keyframes": [
+          {
+            "atMs": 23000,
+            "position": {
+              "type": "point",
+              "e": 270.0043332018983,
+              "n": 250.00240610890694,
+              "u": 14.999843045201004
+            },
+            "target": {
+              "type": "point",
+              "e": 310.0043332018983,
+              "n": 290.00240610890694,
+              "u": -0.00015695479899591191
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          },
+          {
+            "atMs": 25500,
+            "position": {
+              "type": "point",
+              "e": 310.0043332018983,
+              "n": 290.00240610890694,
+              "u": 49.999843045201004
+            },
+            "target": {
+              "type": "point",
+              "e": 310.0043332018983,
+              "n": 290.00240610890694,
+              "u": 4.999843045201004
+            },
+            "fovDegrees": 60,
+            "rollDegrees": 0
+          }
+        ],
+        "easing": "easeInOutCubic",
+        "transition": {
+          "kind": "dissolve",
+          "durationMs": 500
+        },
+        "constraints": null
+      }
+    ]
+  },
+  "route": [
+    {
+      "mileageMeters": 0,
+      "position": {
+        "e": 0,
+        "n": 0,
+        "u": 0
+      }
+    },
+    {
+      "mileageMeters": 300,
+      "position": {
+        "e": 180,
+        "n": 60,
+        "u": 12
+      }
+    },
+    {
+      "mileageMeters": 950,
+      "position": {
+        "e": 310.0043332018983,
+        "n": 290.00240610890694,
+        "u": -0.00015695479899591191
+      }
+    }
+  ],
+  "landmarks": {
+    "start-tianhe-south-square": {
+      "e": 0,
+      "n": 0,
+      "u": 0
+    },
+    "tianhe-stadium": {
+      "e": 99.99555665318846,
+      "n": -169.99456237979913,
+      "u": -0.000060594684782699915
+    },
+    "teemall": {
+      "e": -80.00012703251767,
+      "n": 289.9994030743102,
+      "u": -0.00012840961505844461
+    },
+    "victoria-plaza": {
+      "e": 310.0043332018983,
+      "n": 290.00240610890694,
+      "u": -0.00015695479899591191
+    }
+  }
+}

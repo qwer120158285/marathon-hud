@@ -19,6 +19,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
 const SCENE_DIR = path.resolve(HERE, '..', 'scene');
 const GEO_DIR = path.resolve(HERE, '..', 'geo');
+const CAMERA_DIR = path.resolve(HERE, '..', 'camera');
 const THREE_BUILD = path.join(REPO_ROOT, 'node_modules', 'three', 'build');
 
 export const DEFAULT_CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -39,9 +40,9 @@ const MIME = {
 
 /**
  * 本地静态文件服务：白名单路由，Scene Package 目录（若提供）只能经 /pkg/ 读取。
- * @param {{packageDir?: string|null}} [options]
+ * @param {{packageDir?: string|null, timelinePath?: string|null}} [options]
  */
-export function createSceneServer({ packageDir = null } = {}) {
+export function createSceneServer({ packageDir = null, timelinePath = null } = {}) {
   const fixedRoutes = new Map([
     ['/scene.html', path.join(SCENE_DIR, 'scene.html')],
     ['/package-scene.html', path.join(SCENE_DIR, 'package-scene.html')],
@@ -50,7 +51,10 @@ export function createSceneServer({ packageDir = null } = {}) {
     ['/geo/coordinate.mjs', path.join(GEO_DIR, 'coordinate.mjs')],
     ['/geo/model.mjs', path.join(GEO_DIR, 'model.mjs')],
     ['/geo/adapter.mjs', path.join(GEO_DIR, 'adapter.mjs')],
+    ['/camera/model.mjs', path.join(CAMERA_DIR, 'model.mjs')],
+    ['/camera/evaluator.mjs', path.join(CAMERA_DIR, 'evaluator.mjs')],
   ]);
+  if (timelinePath !== null) fixedRoutes.set('/camera/camera.json', path.resolve(timelinePath));
   const packageRoot = packageDir === null ? null : path.resolve(packageDir);
 
   function resolveRoute(pathname) {
@@ -91,6 +95,7 @@ export function createSceneServer({ packageDir = null } = {}) {
  * @param {{
  *   chromePath?: string, headless?: boolean|string, puppeteerImpl?: object,
  *   serverImpl?: object, scenePage?: string, packageDir?: string|null,
+ *   timelinePath?: string|null,
  *   pageSetup?: (page: object) => Promise<void>|void,
  * }} [options]
  */
@@ -102,10 +107,11 @@ export async function createChromiumRenderer(spec, options = {}) {
     serverImpl = null,
     scenePage = 'scene.html',
     packageDir = null,
+    timelinePath = null,
     pageSetup = null,
   } = options;
 
-  const server = serverImpl ?? createSceneServer({ packageDir });
+  const server = serverImpl ?? createSceneServer({ packageDir, timelinePath });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -124,6 +130,7 @@ export async function createChromiumRenderer(spec, options = {}) {
     await page.setViewport({ width: spec.width, height: spec.height, deviceScaleFactor: 1 });
     const query = new URLSearchParams({ w: String(spec.width), h: String(spec.height), fps: String(spec.fps) });
     if (packageDir !== null) query.set('pkg', '/pkg/manifest.json');
+    if (timelinePath !== null) query.set('camera', '/camera/camera.json');
     await page.goto(`http://127.0.0.1:${port}/${scenePage}?${query}`, { waitUntil: 'load' });
     await page.waitForFunction(
       'window.__race3dReady && (window.__race3dReady().ready === true || window.__race3dReady().error)',
@@ -153,6 +160,11 @@ export async function createChromiumRenderer(spec, options = {}) {
 
       stats() {
         return { framesRendered };
+      },
+
+      /** 指定帧的相机位姿，与 Node 端 evaluateTimeline 共用求值器。 */
+      cameraPose(frameIndex) {
+        return page.evaluate((index) => window.__race3d.cameraPose(index), frameIndex);
       },
 
       /** 场景包加载后的规模统计（分块/可见块/对象/三角形）。 */
